@@ -222,15 +222,15 @@ describe('the inputs panel of the new editor (IMM-3199)', () => {
 		expect(set.classList.contains('unset')).toBe(false);
 	});
 
-	it('edits a multi-line description: Enter adds a line, Ctrl+Enter saves, Escape cancels', async () => {
+	it('edits a multi-line description: Shift+Enter adds a line, Enter saves, Escape cancels (IMM-3275)', async () => {
 		const onchange = live([input('a', 'issue')]);
 		await fireEvent.click(screen.getByRole('button', { name: 'Edit description of issue' }));
 		const text = screen.getByRole('textbox', { name: 'Input description' });
 		expect(text.tagName).toBe('TEXTAREA');
 		await fireEvent.input(text, { target: { value: 'Line one\nLine two\n' } });
-		await fireEvent.keyDown(text, { key: 'Enter' });
+		await fireEvent.keyDown(text, { key: 'Enter', shiftKey: true });
 		expect(onchange).not.toHaveBeenCalled();
-		await fireEvent.keyDown(text, { key: 'Enter', ctrlKey: true });
+		await fireEvent.keyDown(text, { key: 'Enter' });
 		expect(onchange).toHaveBeenLastCalledWith([input('a', 'issue', { description: 'Line one\nLine two' })]);
 		await fireEvent.click(screen.getByRole('button', { name: 'Edit description of issue' }));
 		const again = screen.getByRole('textbox', { name: 'Input description' });
