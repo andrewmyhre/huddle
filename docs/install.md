@@ -428,10 +428,9 @@ differences and are not needed for an install.
 To let projects use a StorageClass outside the default `[longhorn, nfs]` for sessions, repository workspaces and extra volumes (the Volumes integration):
 
 1. Add the class to `admittedStorageClasses` in the platform values, for example `[longhorn, nfs, fast]`, and sync the platform (`helm upgrade huddle-platform`, or the `huddle-platform` Argo Application). A prod deploy carries it.
-2. Add the class to the app chart value `api.volumes.extraStorageClasses` (default `longhorn,nfs`, the API's `HUDDLE_VOLUMES_EXTRA_STORAGE_CLASSES`) so the API offers it.
-3. List it in the Volumes integration's global config (`classes`).
+2. List it in the Volumes integration's global config (`classes`).
 
-The admin's class list (`GET /api/v1/admin/integrations/volumes/storage-classes`) shows every class the cluster has and whether the platform admits it. A volumes config that names a class the platform does not admit is refused with a 422 that names the class. Against a platform older than this value, the API cannot read the list and takes only `longhorn` as admitted, and says so in the reason. The API's ServiceAccount also needs `list` on `storageclasses` for the full list (granted by the platform chart); without it the list shows only the classes named in `HUDDLE_VOLUMES_EXTRA_STORAGE_CLASSES`.
+The admin's class list (`GET /api/v1/admin/integrations/volumes/storage-classes`) shows every class the cluster has and whether the platform admits it. A volumes config that names a class the platform does not admit is refused with a 422 that names the class. Against a platform older than this value, the API cannot read the list and takes only `longhorn` as admitted, and says so in the reason. The API's ServiceAccount also needs `list` on `storageclasses` for the full list (granted by the platform chart); without it the list, and the classes a project may pick, are an error (the API reports it and offers none). A project is offered the cluster's classes that the platform admits and the global Volumes `classes` lists. `HUDDLE_VOLUMES_EXTRA_STORAGE_CLASSES` and the chart value `api.volumes.extraStorageClasses` are retired: a set variable is ignored with one warning at startup.
 
 ### Values reference: huddle
 
@@ -469,7 +468,6 @@ The admin's class list (`GET /api/v1/admin/integrations/volumes/storage-classes`
 | `api.volumes.sessionsAccessMode` | `ReadWriteMany` | Access mode of those claims (`ReadWriteOnce` is allowed). Immutable on a claim: see "Session and project volume storage class" in `docs/deploy-config.md` to replace existing ones. |
 | `api.volumes.repoWorkspaceClass` | `longhorn` | Default StorageClass of each session's repository workspace. |
 | `api.volumes.repoWorkspaceSize` | `10Gi` | Default size of each session's repository workspace. |
-| `api.volumes.extraStorageClasses` | `longhorn,nfs` | Storage classes a project may pick for an extra volume (`HUDDLE_VOLUMES_EXTRA_STORAGE_CLASSES`); empty offers none. A class must also be admitted by the platform and listed in the global Volumes `classes`. Stopgap until IMM-3281. |
 | `api.volumes.sessionsSize` | `1Gi` | Size of each session's volume. |
 | `api.harnessImagePrefix` | `huddle-go-harness-` | Prefix of the harness image repositories. Keep the default: the platform policy hardcodes it. |
 | `api.imageRegistryScheme` | `http` | `http` or `https`, how the api talks to the registry to resolve digests. |

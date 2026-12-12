@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"os"
 	"reflect"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/andrewmyhre/go-web-base/core/app"
 	coredb "github.com/andrewmyhre/go-web-base/core/db"
@@ -339,21 +339,17 @@ func TestBuildWarnsButStartsWhenTheClaudeAuthClassCannotBeRead(t *testing.T) {
 	}
 }
 
-// TestBuildPassesTheExtraStorageClassAllowList: HUDDLE_VOLUMES_EXTRA_STORAGE_CLASSES
-// reaches the provisioner's config as a trimmed list (IMM-3026).
-func TestBuildPassesTheExtraStorageClassAllowList(t *testing.T) {
-	old := newProvisioner
-	var got volumes.Config
-	newProvisioner = func(c volumes.Config) (server.ProjectVolumes, error) {
-		got = c
-		return nil, errors.New("stop here")
+// TestRetiredExtraStorageClassesEnvWarnsOnce: HUDDLE_VOLUMES_EXTRA_STORAGE_CLASSES
+// no longer does anything (IMM-3283); a set value is ignored with one warning.
+func TestRetiredExtraStorageClassesEnvWarnsOnce(t *testing.T) {
+	core, logs := observer.New(zap.WarnLevel)
+	warnRetiredExtraStorageClasses(zap.New(core))
+	if logs.Len() != 0 {
+		t.Fatalf("unset: %d warnings, want none", logs.Len())
 	}
-	t.Cleanup(func() { newProvisioner = old })
-	buildWith(t, map[string]string{
-		"HUDDLE_VOLUMES_ENABLED": "true", "HUDDLE_CREDENTIALS_KEY": validKey,
-		"HUDDLE_VOLUMES_EXTRA_STORAGE_CLASSES": " longhorn, nfs ,",
-	}, app.Deps{Pool: new(pgxpool.Pool)})
-	if want := []string{"longhorn", "nfs"}; !slices.Equal(got.ExtraStorageClasses, want) {
-		t.Errorf("allow-list = %q, want %q", got.ExtraStorageClasses, want)
+	t.Setenv("HUDDLE_VOLUMES_EXTRA_STORAGE_CLASSES", "longhorn,nfs")
+	warnRetiredExtraStorageClasses(zap.New(core))
+	if logs.Len() != 1 || !strings.Contains(logs.All()[0].Message, "retired and ignored") {
+		t.Errorf("set: warnings = %v, want one saying retired and ignored", logs.All())
 	}
 }

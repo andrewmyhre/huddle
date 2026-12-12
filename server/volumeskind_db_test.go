@@ -50,7 +50,7 @@ func newVolumesRig(t *testing.T) *volumesRig {
 		Provisioner: "x"}, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	k, err := kv.New(c, "agents", kv.Config{ExtraStorageClasses: []string{"longhorn"}})
+	k, err := kv.New(c, "agents", kv.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
