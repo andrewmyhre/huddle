@@ -55,9 +55,10 @@ describe('outlineOf (IMM-3257)', () => {
 		]);
 	});
 
-	it('lists the rows above the first section as Untitled, and has no sections heading without sections', () => {
+	it('lists the rows above the first section as the initial section, and has no sections heading without sections', () => {
 		const o = outlineOf(flow, [{ key: 's2', name: 'Ship', color: 'amber', first: 'c' }]);
-		expect(o.map((s) => s.label)).toEqual(['Untitled', 'Ship']);
+		expect(o.map((s) => s.label)).toEqual(['Section 1', 'Ship']);
+		expect(o[0].sectionKey).toBe('__initial');
 		expect(outlineOf(flow, []).map((i) => i.label)).toEqual(['Parallel: Plan, Build, …', 'For each: Draft']);
 	});
 });

@@ -127,18 +127,62 @@ describe('workflow editor page: sections (IMM-3259)', () => {
 		expect(tools().getByRole('button', { name: 'Undo' }).hasAttribute('disabled')).toBe(true);
 	});
 
-	it('shows no band for an unnamed default, and "Name this section" starts the first one', async () => {
+	it('shows no section label or band with no sections, and adding one at the first step names it "Section 1"', async () => {
 		const server = setup(flow);
 		render(Page);
-		await screen.findByRole('button', { name: 'Name this section' });
+		await screen.findByRole('button', { name: 'Add a section with a new step' });
 		expect(screen.queryAllByTestId('section-band')).toHaveLength(0);
-		await fireEvent.click(screen.getByRole('button', { name: 'Name this section' }));
-		const box = await screen.findByRole('textbox', { name: 'Section name' });
-		await fireEvent.input(box, { target: { value: 'Gather data' } });
-		await fireEvent.keyDown(box, { key: 'Enter' });
+		expect(screen.queryAllByTestId('section-label')).toHaveLength(0);
+		expect(screen.queryByRole('button', { name: 'Name this section' })).toBeNull();
+		await fireEvent.click(within(await menuOf('Plan')).getByRole('menuitem', { name: 'New section here' }));
+		await fireEvent.keyDown(await screen.findByRole('textbox', { name: 'Section name' }), { key: 'Enter' });
+		await waitFor(() => expect(stored(server)).toEqual([['Section 1', 'blue', 'a']]));
 		await saved();
-		await waitFor(() => expect(stored(server)).toEqual([['Gather data', 'blue', 'a']]));
-		expect(bandNames()).toEqual(['Gather data']);
+		// A second one counts the sections shown.
+		await fireEvent.click(within(await menuOf('Ship')).getByRole('menuitem', { name: 'New section here' }));
+		await fireEvent.keyDown(await screen.findByRole('textbox', { name: 'Section name' }), { key: 'Enter' });
+		await waitFor(() => expect(stored(server).map((x) => x[0])).toEqual(['Section 1', 'Section 2']));
+	});
+
+	it('shows the rows above the first section as an initial section once any exists; naming it makes it real and its label stays when another is added', async () => {
+		const server = setup(flow);
+		render(Page);
+		await screen.findByRole('button', { name: 'Add a section with a new step' });
+		await fireEvent.click(within(await menuOf('Ship')).getByRole('menuitem', { name: 'New section here' }));
+		await fireEvent.keyDown(await screen.findByRole('textbox', { name: 'Section name' }), { key: 'Enter' });
+		await waitFor(() => expect(stored(server)).toEqual([['Section 2', 'blue', 'c']]));
+		await saved();
+		// The initial section above it is shown with its own label.
+		expect(bandNames()).toEqual(['Section 1', 'Section 2']);
+		expect(screen.getAllByTestId('section-band')).toHaveLength(2);
+		await fireEvent.click(within(screen.getByTestId('workflow-graph')).getByText('Section 1'));
+		const box = screen.getByRole('textbox', { name: 'Section name' });
+		await fireEvent.input(box, { target: { value: 'Intro' } });
+		await fireEvent.keyDown(box, { key: 'Enter' });
+		await waitFor(() => expect(stored(server)).toEqual([['Intro', 'gray', 'a'], ['Section 2', 'blue', 'c']]));
+		await saved();
+		// Its label stays, and is still editable, with another section added.
+		await fireEvent.click(within(await menuOf('Check')).getByRole('menuitem', { name: 'New section here' }));
+		await fireEvent.keyDown(await screen.findByRole('textbox', { name: 'Section name' }), { key: 'Enter' });
+		await waitFor(() => expect(stored(server).map((x) => x[0])).toEqual(['Intro', 'Section 2', 'Section 3']));
+		expect(bandNames()).toEqual(['Intro', 'Section 2', 'Section 3']);
+	});
+
+	it('names the next section "Section 2" after the initial one is named and a section is added', async () => {
+		const server = setup(flow);
+		render(Page);
+		await screen.findByRole('button', { name: 'Add a section with a new step' });
+		// One section over every row: the initial one, named.
+		await fireEvent.click(within(await menuOf('Plan')).getByRole('menuitem', { name: 'New section here' }));
+		const box = await screen.findByRole('textbox', { name: 'Section name' });
+		await fireEvent.input(box, { target: { value: 'Intro' } });
+		await fireEvent.keyDown(box, { key: 'Enter' });
+		await waitFor(() => expect(stored(server)).toEqual([['Intro', 'blue', 'a']]));
+		await saved();
+		await fireEvent.click(within(await menuOf('Ship')).getByRole('menuitem', { name: 'New section here' }));
+		await fireEvent.keyDown(await screen.findByRole('textbox', { name: 'Section name' }), { key: 'Enter' });
+		await waitFor(() => expect(stored(server).map((x) => x[0])).toEqual(['Intro', 'Section 2']));
+		expect(bandNames()).toEqual(['Intro', 'Section 2']);
 	});
 
 	it('renames in place and saves through the workflow PATCH; undo and redo each go back and forth and save', async () => {
@@ -182,12 +226,12 @@ describe('workflow editor page: sections (IMM-3259)', () => {
 		await fireEvent.click(within(await menuOf('Check')).getByRole('menuitem', { name: 'New section here' }));
 		// Its name opens for editing; Enter keeps the default.
 		await fireEvent.keyDown(await screen.findByRole('textbox', { name: 'Section name' }), { key: 'Enter' });
-		await waitFor(() => expect(stored(server)).toEqual([['Gather data', 'teal', 'a'], ['Consolidate', 'amber', 'c'], ['Section 4', 'red', 'd']]));
+		await waitFor(() => expect(stored(server)).toEqual([['Gather data', 'teal', 'a'], ['Consolidate', 'amber', 'c'], ['Section 3', 'red', 'd']]));
 		await saved();
 		unmount();
 		render(Page);
 		await screen.findAllByTestId('section-band');
-		expect(names()).toEqual(['Gather data', 'Consolidate', 'Section 4']);
+		expect(names()).toEqual(['Gather data', 'Consolidate', 'Section 3']);
 	});
 
 	it('adds a section with a new step from "+ Section" at the end, in one undo entry', async () => {
@@ -253,7 +297,8 @@ describe('workflow editor page: sections (IMM-3259)', () => {
 		await waitFor(() => expect(server.state().steps).toHaveLength(3));
 		await saved();
 		expect(stored(server)).toEqual([['Two', 'red', 'c']]);
-		expect(bandNames()).toEqual(['Two']);
+		// Two now starts after Plan: the rows above it are shown as the initial section.
+		expect(bandNames()).toEqual(['Section 1', 'Two']);
 	});
 
 	/** Holds the page's read of the workflow (after its step writes) until `release`, so a test can edit while a save awaits. */
@@ -312,7 +357,7 @@ describe('workflow editor page: sections (IMM-3259)', () => {
 		await waitFor(() => expect(stored(server)).toEqual([['Second', 'red', 'c']]));
 		await saved();
 		expect(server.state().steps).toHaveLength(3);
-		expect(bandNames()).toEqual(['Second']);
+		expect(bandNames()).toEqual(['Section 1', 'Second']);
 	});
 
 	it('undoes a step delete after a save in which the server moved a section, putting it back at the restored step', async () => {

@@ -1,5 +1,5 @@
 import { bodyOf, isGate, modeOf, type Flow, type Row } from './flow';
-import { bandsOf, type SectionDraft } from './sections';
+import { shownBands, type SectionDraft } from './sections';
 
 /**
  * IMM-3260: the navigator's Overview: a minimap of the whole graph. The layout is worked out from the flow in abstract
@@ -100,7 +100,7 @@ export function overviewOf(flow: Flow, sections: SectionDraft[]): Overview {
 	const placed = placeRows(flow.rows, PAD, PAD, OVERVIEW_WIDTH - 2 * PAD, tops);
 	const height = Math.max(placed.height + 2 * PAD, STEP_H);
 	const bands: BandBox[] = [];
-	const bs = bandsOf(flow, sections);
+	const bs = shownBands(flow, sections);
 	bs.forEach((b, i) => {
 		const start = i === 0 ? 0 : tops[b.index] - GAP / 2;
 		const next = bs[i + 1];
