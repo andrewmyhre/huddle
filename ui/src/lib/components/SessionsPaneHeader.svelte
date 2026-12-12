@@ -348,7 +348,7 @@
 	/>
 {/if}
 {#if running}
-	<WorkflowRunForm projectID={running.project.id} workflow={running.workflow} onstarted={started} oncancel={() => ((running = null), void backToPlus())} />
+	<WorkflowRunForm projectID={running.project.id} workflow={running.workflow} canReadMode={running.project.canReadMode} canChooseMode={running.project.canChooseMode} onstarted={started} oncancel={() => ((running = null), void backToPlus())} />
 {/if}
 
 <style>

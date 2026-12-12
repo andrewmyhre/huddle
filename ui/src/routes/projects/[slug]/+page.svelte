@@ -41,6 +41,15 @@
 		return p !== null && projectAccess(me).canReadWorkflowRuns(p.id, p.organization_id);
 	});
 	const mayWorkflows = $derived(mayRunWorkflows || mayReadRuns);
+	/** IMM-3236: the run form's Permission mode choice: the default is named with PermissionRules: Read, Auto needs Create. */
+	const mayReadMode = $derived.by(() => {
+		const p: Project | null = project;
+		return p !== null && projectAccess(me).canReadPermissionRules(p.id, p.organization_id);
+	});
+	const mayChooseMode = $derived.by(() => {
+		const p: Project | null = project;
+		return p !== null && projectAccess(me).canCreatePermissionRules(p.id, p.organization_id);
+	});
 	const wanted = $derived(page.url.searchParams.get('tab'));
 	const tab = $derived(wanted === 'files' && mayReadFiles ? 'files' : wanted === 'workflows' && mayWorkflows ? 'workflows' : 'sessions');
 	const runID = $derived(page.url.searchParams.get('run') ?? '');
@@ -184,7 +193,7 @@
 		</nav>
 		{#if tab === 'workflows'}
 			{#key project.id}
-				<ProjectWorkflows {project} run={runID} canRun={mayRunWorkflows} canRead={mayReadRuns} />
+				<ProjectWorkflows {project} run={runID} canRun={mayRunWorkflows} canRead={mayReadRuns} canReadMode={mayReadMode} canChooseMode={mayChooseMode} />
 			{/key}
 		{:else if tab === 'files'}
 			<ProjectFiles projectID={project.id} slug={project.slug} organization={project.organization_slug} path={filesPath} file={filesFile} />

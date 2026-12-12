@@ -33,7 +33,7 @@
 
 {#if picked}
 	{@const project = picked}
-	<WorkflowRunForm projectID={project.id} {workflow} requireInputs beforeStart={flush} onstarted={(r) => onstarted(project, r)} {oncancel} />
+	<WorkflowRunForm projectID={project.id} {workflow} canReadMode={project.canReadMode} canChooseMode={project.canChooseMode} requireInputs beforeStart={flush} onstarted={(r) => onstarted(project, r)} {oncancel} />
 {:else}
 	<ConfirmDialog title="Run {workflow.name}" confirmLabel="Next" busyLabel="Next" danger={false} confirmDisabled={chosen === ''} {oncancel} onconfirm={() => (picked = projects.find((p) => p.id === chosen) ?? null)}>
 		<label class="field" for="{uid}-project">
