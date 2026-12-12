@@ -1070,6 +1070,8 @@
 		if (view.kind !== 'ready' || runTarget || askStop) return;
 		const at = document.activeElement;
 		if (!editorEl || !at || at === document.body || !editorEl.contains(at)) return;
+		// A dialog or menu open in the editor (the Run dialog, a run step's menu) keeps the key.
+		if (editorEl.querySelector('[role=dialog], [aria-modal="true"]')) return;
 		e.preventDefault();
 		if (!searchOpen) openSearch();
 		else document.getElementById(SEARCH_FIELD)?.focus();

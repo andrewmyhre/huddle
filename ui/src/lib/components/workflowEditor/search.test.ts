@@ -40,8 +40,9 @@ describe('editor search matching (IMM-3256)', () => {
 		expect(find('email')).toEqual([stepKey('Plan')]);
 	});
 
-	it('matches group, for-each and Repeat labels', () => {
-		expect(find('sequential')).toEqual([rowKey('row-2')]);
+	it('matches for-each and Repeat labels, but not a group, which shows no name', () => {
+		expect(find('sequential')).toEqual([]);
+		expect(find('parallel group')).toEqual([]);
 		expect(find('every task')).toEqual([rowKey('row-5')]);
 		expect(find('for each')).toEqual([rowKey('row-5')]);
 		expect(find('looks good')).toEqual([rowKey('row-4'), stepKey('Draft')]);
@@ -64,7 +65,7 @@ describe('editor search matching (IMM-3256)', () => {
 	});
 
 	it('lists matches in drawn order: a container’s label, its steps, then its body', () => {
-		expect(find('e')).toEqual([stepKey('Plan'), rowKey('row-2'), stepKey('Left'), stepKey('Gate'), rowKey('row-4'), rowKey('row-5'), rowKey('row-6'), stepKey('Fix'), stepKey('Call')]);
+		expect(find('e')).toEqual([stepKey('Plan'), stepKey('Left'), stepKey('Gate'), rowKey('row-4'), rowKey('row-5'), stepKey('Fix'), stepKey('Call')]);
 	});
 
 	it('matches a call form loaded as its one Workflow step as the for-each, by the workflow’s name', () => {

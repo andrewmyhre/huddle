@@ -4884,7 +4884,9 @@ describe('workflow editor page: search (IMM-3256)', () => {
 		const search = screen.getByTestId('editor-search');
 		expect(search.parentElement).toBe(panel);
 		expect(search.previousElementSibling?.classList.contains('float-tools')).toBe(true);
-		expect(search.nextElementSibling?.classList.contains('inputs-panel')).toBe(true);
+		// The always-mounted live region follows the search; the inputs come next.
+		expect(search.nextElementSibling?.getAttribute('role')).toBe('status');
+		expect(search.nextElementSibling?.nextElementSibling?.classList.contains('inputs-panel')).toBe(true);
 	});
 
 	it('finds steps, says n of m, and goes round the matches with Enter and Shift+Enter', async () => {
@@ -4975,6 +4977,24 @@ describe('workflow editor page: search (IMM-3256)', () => {
 		expect(document.activeElement).toBe(field());
 	});
 
+	it('leaves Ctrl+F to the browser while a dialog is open in the editor', async () => {
+		setup();
+		render(Page);
+		const button = await searchButton();
+		button.focus();
+		const dialog = document.createElement('div');
+		dialog.setAttribute('role', 'dialog');
+		screen.getByTestId('workflow-editor-page').appendChild(dialog);
+		const blocked = new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true });
+		button.dispatchEvent(blocked);
+		expect(blocked.defaultPrevented).toBe(false);
+		expect(field()).toBeNull();
+		dialog.remove();
+		const open = new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true });
+		button.dispatchEvent(open);
+		expect(open.defaultPrevented).toBe(true);
+	});
+
 	it('works in run mode, keeping each card’s run state', async () => {
 		setup();
 		render(Page);
@@ -4998,5 +5018,108 @@ describe('workflow editor page: search (IMM-3256)', () => {
 		await fireEvent.click(await searchButton());
 		await fireEvent.input(field()!, { target: { value: 'ship' } });
 		await waitFor(() => expect(count()).toBe('1 of 1'));
+	});
+});
+
+describe('workflow editor page: conditions on outputs (IMM-3244)', () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		orgsMock.mockResolvedValue([acme]);
+		registry(vi.fn().mockResolvedValue(flow));
+		localStorage.clear();
+	});
+
+	const YES = '00000000-0000-4000-8000-0000000032a1';
+	const NO = '00000000-0000-4000-8000-0000000032a2';
+	function setup() {
+		const server = workflowStepsServer([
+			step('a', 'Review', 0, { answers: [{ id: YES, label: 'Approved', condition: 'When it is fine' }, { id: NO, label: 'Rejected', condition: '' }] } as Partial<WorkflowStep>)
+		]);
+		stepsMock.mockReturnValue(server.steps);
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		return server;
+	}
+	const tools = () => within(screen.getByRole('group', { name: 'Editor' }));
+	const held = (server: ReturnType<typeof setup>) => server.state().steps[0].answers!.map((a) => a.condition);
+	const saved = () => waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+
+	it('shows a condition under its output, and a save with no edit writes nothing', async () => {
+		const server = setup();
+		render(Page);
+		const line = await screen.findByRole('button', { name: 'Edit when to pick Approved: When it is fine' });
+		expect(line.textContent).toBe('if When it is fine');
+		expect(screen.getByRole('button', { name: 'Add when to pick Rejected' })).toBeTruthy();
+		await fireEvent.blur(window);
+		await new Promise((r) => setTimeout(r, 50));
+		expect(server.calls).toEqual([]);
+	});
+
+	it('edits, adds and clears conditions, saved with undo and redo, and reloads them', async () => {
+		const server = setup();
+		const { unmount } = render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Edit when to pick Approved: When it is fine' }));
+		let box = screen.getByRole('textbox', { name: 'When to pick Approved' });
+		await fireEvent.input(box, { target: { value: 'When it looks good' } });
+		await fireEvent.blur(box);
+		await waitFor(() => expect(held(server)).toEqual(['When it looks good', '']));
+		await saved();
+		// The patch sends the answers by id, the changed condition only.
+		expect(server.calls.at(-1)).toEqual(['patch', 'a', { answers: [{ id: YES, label: 'Approved', condition: 'When it looks good' }, { id: NO, label: 'Rejected' }] }]);
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Add when to pick Rejected' }));
+		box = screen.getByRole('textbox', { name: 'When to pick Rejected' });
+		await fireEvent.input(box, { target: { value: 'When it is broken' } });
+		await fireEvent.keyDown(box, { key: 'Enter', ctrlKey: true });
+		await waitFor(() => expect(held(server)).toEqual(['When it looks good', 'When it is broken']));
+		await saved();
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit when to pick Approved: When it looks good' }));
+		box = screen.getByRole('textbox', { name: 'When to pick Approved' });
+		await fireEvent.input(box, { target: { value: '' } });
+		await fireEvent.blur(box);
+		await waitFor(() => expect(held(server)).toEqual(['', 'When it is broken']));
+		await saved();
+		expect(screen.queryByRole('button', { name: /^Edit when to pick Approved/ })).toBeNull();
+
+		// Undo the clear, the add and the edit; redo them all.
+		await fireEvent.click(tools().getByRole('button', { name: 'Undo' }));
+		await waitFor(() => expect(held(server)).toEqual(['When it looks good', 'When it is broken']));
+		await fireEvent.click(tools().getByRole('button', { name: 'Undo' }));
+		await waitFor(() => expect(held(server)).toEqual(['When it looks good', '']));
+		await fireEvent.click(tools().getByRole('button', { name: 'Undo' }));
+		await waitFor(() => expect(held(server)).toEqual(['When it is fine', '']));
+		expect(screen.getByRole('button', { name: 'Edit when to pick Approved: When it is fine' })).toBeTruthy();
+		for (let i = 0; i < 3; i++) await fireEvent.click(tools().getByRole('button', { name: 'Redo' }));
+		await waitFor(() => expect(held(server)).toEqual(['', 'When it is broken']));
+		await saved();
+		unmount();
+
+		const writes = server.calls.length;
+		render(Page);
+		expect((await screen.findByRole('button', { name: 'Edit when to pick Rejected: When it is broken' })).textContent).toBe('if When it is broken');
+		expect(screen.getByRole('button', { name: 'Add when to pick Approved' })).toBeTruthy();
+		await fireEvent.blur(window);
+		await new Promise((r) => setTimeout(r, 50));
+		expect(server.calls.length).toBe(writes);
+	});
+
+	it('pauses saving on a condition the server refuses, in its words, and saves once it is fixed', async () => {
+		const server = setup();
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Edit when to pick Approved: When it is fine' }));
+		let box = screen.getByRole('textbox', { name: 'When to pick Approved' });
+		await fireEvent.input(box, { target: { value: 'x'.repeat(1001) } });
+		expect(screen.getByRole('alert').textContent).toBe("An answer's condition must be at most 1000 characters.");
+		await fireEvent.blur(box);
+		await fireEvent.blur(window);
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain("Output “Approved”: an answer's condition must be at most 1000 characters."));
+		expect(server.calls).toEqual([]);
+		await fireEvent.click(screen.getByRole('button', { name: /^Edit when to pick Approved/ }));
+		box = screen.getByRole('textbox', { name: 'When to pick Approved' });
+		await fireEvent.input(box, { target: { value: 'x'.repeat(1000) } });
+		await fireEvent.blur(box);
+		await fireEvent.blur(window);
+		await waitFor(() => expect(held(server)).toEqual(['x'.repeat(1000), '']));
 	});
 });

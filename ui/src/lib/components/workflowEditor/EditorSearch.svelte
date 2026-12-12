@@ -48,6 +48,8 @@
 	/** IMM-3256: the slide's length, as the CSS transition's. */
 	const SLIDE_MS = 160;
 	let timer: ReturnType<typeof setTimeout> | undefined;
+	let frames: number[] = [];
+	const frame = (fn: () => void) => frames.push(requestAnimationFrame(fn));
 
 	$effect(() => {
 		const now = open;
@@ -59,7 +61,7 @@
 				// Drawn closed first, then opened, so the rows transition runs.
 				tick().then(() => {
 					// Two frames: the closed rows are painted once before they open.
-					if (sliding) requestAnimationFrame(() => requestAnimationFrame(() => (sliding = false)));
+					if (sliding) frame(() => frame(() => (sliding = false)));
 					field?.focus();
 				});
 			} else if (shown) {
@@ -69,7 +71,10 @@
 			}
 		});
 	});
-	onMount(() => () => clearTimeout(timer));
+	onMount(() => () => {
+		clearTimeout(timer);
+		for (const f of frames) cancelAnimationFrame(f);
+	});
 
 	const said = $derived((term ?? query).trim() === '' ? '' : count === 0 ? 'No matches' : `${index + 1} of ${count}`);
 
@@ -103,7 +108,7 @@
 					oninput={() => oninput?.()}
 					onkeydown={key}
 					data-testid="editor-search-field" />
-				<span class="count" role="status" aria-live="polite" data-testid="editor-search-count">{said}</span>
+				<span class="count" aria-hidden="true">{said}</span>
 				<button type="button" class="tool" aria-label="Previous match" title="Previous match (Shift+Enter)" disabled={count === 0} onclick={onprev}>
 					<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 10l4-4 4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" fill="none" /></svg>
 				</button>
@@ -117,6 +122,9 @@
 		</div>
 	</div>
 {/if}
+
+<!-- IMM-3256: always mounted, so a change of its text is announced; the drawn count beside the field is hidden from readers. -->
+<span class="live" role="status" aria-live="polite" data-testid="editor-search-count">{said}</span>
 
 <style>
 	/* IMM-3256: slides by its rows, 0fr closed to 1fr open, so it pushes what is under it down as it opens. */
@@ -162,6 +170,15 @@
 	input:focus-visible {
 		outline: 2px solid var(--accent);
 		outline-offset: 1px;
+	}
+
+	.live {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
 	}
 
 	.count {

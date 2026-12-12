@@ -3,7 +3,7 @@
  * the graph marks it (`step:<id>` on a card, `row:<id>` on a container's top label), in the order they are drawn: a
  * container's label, its steps, then a for-each's body. Matching ignores case and accents and finds a substring.
  */
-import { bodyOf, fieldsOf, forEachSource, isWorkflowStep, modeOf, untilOf, type Flow, type ForEach, type Row, type StepNode } from './flow';
+import { bodyOf, fieldsOf, forEachSource, isWorkflowStep, untilOf, type Flow, type ForEach, type Row, type StepNode } from './flow';
 import { callFormView } from './serverFlow';
 
 /** IMM-3256: the key a step card carries for the search. */
@@ -29,7 +29,7 @@ function stepText(step: StepNode, callee: CalleeName): string[] {
 	return out;
 }
 
-/** IMM-3256: a container's label words: a for-each's list and name (and a call form's workflow), a Repeat's until, a group's mode. */
+/** IMM-3256: a container's label words: a for-each's list and name (and a call form's workflow), a Repeat's until. A plain group has no name on screen (a glyph and an aria-label only), so it matches nothing. */
 function rowText(flow: Flow, row: Row, fe: ForEach | undefined, callee: CalleeName): string[] {
 	if (fe) {
 		const out = ['For each', fe.name, forEachSource(flow, row)?.field.label ?? ''];
@@ -37,7 +37,6 @@ function rowText(flow: Flow, row: Row, fe: ForEach | undefined, callee: CalleeNa
 		return out;
 	}
 	if (row.repeat) return ['Repeat until', untilOf(row)?.label ?? ''];
-	if (row.steps.length > 1) return [`${modeOf(row) === 'parallel' ? 'Parallel' : 'Sequential'} group`];
 	return [];
 }
 

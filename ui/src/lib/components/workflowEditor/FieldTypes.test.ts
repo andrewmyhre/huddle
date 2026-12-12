@@ -139,7 +139,8 @@ describe('Yes/no and List of objects (IMM-3245)', () => {
 	});
 
 	it('gives every new control a 44px touch target and uses no literal colours', () => {
-		for (const sel of ['.subs-toggle', '.sub-type', '.sub-tool', '.sub-add', '.description.editable'])
+		// IMM-3244: and the names and conditions pressed to edit them.
+		for (const sel of ['.subs-toggle', '.sub-type', '.sub-tool', '.sub-add', '.description.editable', '.sub-name.editable', '.name.editable', '.condition.editable'])
 			expect(source).toMatch(new RegExp(`@media \\(pointer: coarse\\) \\{[^@]*${sel.replace(/\./g, '\\.')}[^@]*min-height: var\\(--touch, 44px\\)`));
 		expect(source).toMatch(/@media \(pointer: coarse\) \{[^@]*\.tool \{\s*min-width: var\(--touch, 44px\);\s*min-height: var\(--touch, 44px\);/);
 		const style = source.slice(source.indexOf('<style>'));

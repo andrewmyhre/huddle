@@ -1449,7 +1449,7 @@
 	}
 
 	.cell[data-search='dim'] > .card-wrap {
-		opacity: 0.35;
+		opacity: 0.5;
 	}
 
 	/* IMM-3256 (run mode): the card's frame keeps its run tone and the badge stays clear; only its content fades. */

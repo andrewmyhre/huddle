@@ -5,7 +5,7 @@ import { workflowLinkErrorText, type WorkflowLinksRegistry, type WorkflowStepLin
 import { ANY_ANSWER, workflowStepErrorText, type AnswerInput, type StepFields, type WorkflowStep, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 import { allRows, bodyOf, callKey, forEachSource, rowEntry, thenTarget, isWorkflowStep, forEachWarning, GATE_COMMENT, isGate, MAX_SHOW_OUTPUTS, modeOf, NO_SETTINGS, settingsOf, showOutputProblem, repeatLast, steps as flowSteps, UNTITLED, untilChoices, untilOf, type Flow, type ForEach, type GroupMode, type Outcome, type OutputType, type Row, type SubFieldType, type StepNode, type StepSettings, type Then, type WaitFor, waitForOf } from './flow';
 import { templateProblem } from './prompts';
-import { declarationProblem } from './fieldRules';
+import { conditionProblem, declarationProblem } from './fieldRules';
 import { inputMapProblem } from './inputMap';
 import { hasSettings, settingsProblem, trimSettings } from './settings';
 import { RESERVED_VARIABLES } from './variables';
@@ -812,7 +812,7 @@ export function fromServer(
 			answersOf(s).map((a): Outcome => {
 				const id = `saved-answer-${a.id}`;
 				ids.answers.set(id, a.id);
-				return { id, label: a.label, fields: [], saved: true };
+				return { id, label: a.label, fields: [], saved: true, condition: a.condition ?? '' };
 			});
 		if (kindOf(s) === 'approval') {
 			// IMM-3230: a gate's answers as named outcomes with no fields, and its fields shared, whatever is answered.
@@ -827,12 +827,12 @@ export function fromServer(
 		if (entry) resumed.push(s.id);
 		if (answersOf(s).length > 0 && (outcomesFit(s) || entry)) {
 			// Its answers as named outcomes in order, each with its own fields (IMM-3197): by answer_id, or by the
-			// journal's labels for a step half way. Conditions stay on the server, unshown.
+			// journal's labels for a step half way. IMM-3244: each with its condition.
 			const mine = (f: OutputField, a: { id: string; label: string }) => (entry ? entry[f.name].toLowerCase() === a.label.toLowerCase() : f.answer_id === a.id);
 			outcomes = answersOf(s).map((a) => {
 				const id = `saved-answer-${a.id}`;
 				ids.answers.set(id, a.id);
-				return { id, label: a.label, fields: drafts(fieldsOf(s).filter((f) => mine(f, a))), saved: true };
+				return { id, label: a.label, fields: drafts(fieldsOf(s).filter((f) => mine(f, a))), saved: true, condition: a.condition ?? '' };
 			});
 		} else {
 			// Its fields as the implicit outcome (IMM-3196); a step whose answers do not fit is read-only and shows them so.
@@ -1071,6 +1071,8 @@ function withConditions(answers: AnswerInput[], keys: string[], record: Workflow
 	const had = answersOf(record);
 	return answers.map((a, i) => {
 		const old = had.find((x) => x.id === ids.answers.get(keys[i])) ?? had.find((x) => x.label.toLowerCase() === a.label.toLowerCase());
+		// IMM-3244: a condition the outcome holds wins over the record's.
+		if (a.condition !== undefined) return a;
 		return old?.condition ? { ...a, condition: old.condition } : a;
 	});
 }
@@ -1194,8 +1196,9 @@ interface Output {
  * The output declaration of a step, or a problem in the person's words. The implicit outcome's fields are shared (no
  * answer_id, IMM-3196); a named outcome is an answer, kept by its id when it has one on the server, and its fields
  * name that answer (IMM-3197). Saving pauses while an outcome is being named: left out, an implicit outcome just made
- * Done by Add outcome would be saved as an answer, then reverted if the naming is cancelled. Conditions are never
- * sent, so the server keeps those set in the classic editor.
+ * Done by Add outcome would be saved as an answer, then reverted if the naming is cancelled. IMM-3244: an answer's
+ * condition is sent only where it differs from the stored one (a new answer's when it has one), so an unchanged one is
+ * kept by omission and a save with no edits writes nothing.
  */
 function outputOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids, noun = 'output'): Output | { problem: string } {
 	const Noun = noun[0].toUpperCase() + noun.slice(1);
@@ -1214,6 +1217,9 @@ function outputOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids, nou
 		if (label !== undefined && Array.from(label).length > MAX_ANSWER) return { problem: `${Noun} names are at most ${MAX_ANSWER} characters. Shorten “${label}” to save.` };
 		if (label !== undefined && label.includes('\u0000')) return { problem: `An ${noun} name can't contain a NUL character. Rename it to save.` };
 		if (label !== undefined && label.toLowerCase() === ANY_ANSWER.toLowerCase()) return { problem: `An ${noun} can't be called ${ANY_ANSWER}. Rename it to save.` };
+		// IMM-3244: then its condition, in the server's words.
+		const badCondition = label !== undefined && o.condition ? conditionProblem(o.condition) : '';
+		if (badCondition) return { problem: `${Noun} “${label}”: ${badCondition}.` };
 		outcomes.push(o);
 	}
 	const named = outcomes.filter((o) => o.label !== null);
@@ -1264,7 +1270,11 @@ function outputOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids, nou
 		answers: named.map((o) => {
 			const id = answerId(o);
 			const label = o.label!.trim();
-			return id ? { id, label } : { label };
+			// IMM-3244: the condition, trimmed as the server stores it, only where it differs from the stored one.
+			const condition = o.condition?.trim();
+			const had = id ? (answersOf(saved).find((a) => a.id === id)?.condition ?? '') : '';
+			const send = condition !== undefined && condition !== had;
+			return { ...(id ? { id } : {}), label, ...(send ? { condition } : {}) };
 		}),
 		answerKeys: named.map((o) => o.id),
 		fields,
@@ -1274,9 +1284,9 @@ function outputOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids, nou
 	};
 }
 
-/** Whether the answers to send are the step's own, as they are, in order (IMM-3197). */
+/** Whether the answers to send are the step's own, as they are, in order (IMM-3197). IMM-3244: a condition sent is a change. */
 const sameAnswers = (want: AnswerInput[], have: WorkflowStep['answers']) =>
-	want.length === (have ?? []).length && want.every((a, i) => a.id === have![i].id && a.label === have![i].label);
+	want.length === (have ?? []).length && want.every((a, i) => a.id === have![i].id && a.label === have![i].label && a.condition === undefined);
 
 /** Whether two input mappings hold the same entries (IMM-3191). */
 const sameMap = (a: Record<string, string>, b: Record<string, string>) => {
