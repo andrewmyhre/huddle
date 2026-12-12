@@ -908,3 +908,26 @@ func TestOfferedClassesWithAGetOnlyRoleIsAnError(t *testing.T) {
 		t.Errorf("offered = %v, want an error", got)
 	}
 }
+
+// Where the API's role cannot list StorageClasses, a save that needs no class
+// still succeeds and one that adds a volume fails with the list error.
+func TestSaveWithoutListVerbOnlyFailsWhenAClassIsNeeded(t *testing.T) {
+	r := newRig(t, nil)
+	first, err := r.save(nil, volList(v("a", "1Gi", "longhorn")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.client.PrependReactor("list", "storageclasses", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: "storage.k8s.io", Resource: "storageclasses"}, "", errors.New("no list"))
+	})
+	if _, err := r.save(first, volList(v("a", "1Gi", "longhorn"))); err != nil {
+		t.Errorf("unchanged save = %v, want success", err)
+	}
+	if _, err := r.save(first, nil); err != nil {
+		t.Errorf("save removing a volume = %v, want success", err)
+	}
+	_, err = r.save(first, volList(v("a", "1Gi", "longhorn"), v("b", "1Gi", "longhorn")))
+	if err == nil || !strings.Contains(err.Error(), "list storage classes") {
+		t.Errorf("save adding a volume = %v, want the list error", err)
+	}
+}

@@ -584,18 +584,31 @@ func (i *Integration) GuardProjectConfig(ctx context.Context, in integrations.Pr
 	if !on {
 		return nil, integrations.Refusal("project volumes are not turned on for this installation")
 	}
-	offered, err := i.offered(ctx, l)
-	if err != nil {
-		return nil, fmt.Errorf("list storage classes: %w", err)
-	}
-	admitted := i.admittedOrLegacy(ctx)
-	offeredSet := map[string]bool{}
-	defaultClass := ""
-	for _, c := range offered {
-		offeredSet[c.Name] = true
-		if ok, _ := admitted(c.Name); ok && c.Default {
-			defaultClass = c.Name
+	// The cluster's classes are listed only when a new volume needs one, so a
+	// save that adds none (a rename, an unchanged list) succeeds even where the
+	// API cannot list StorageClasses.
+	var (
+		offeredSet   map[string]bool
+		defaultClass string
+		admitted     func(string) (bool, string)
+	)
+	loadClasses := func() error {
+		if offeredSet != nil {
+			return nil
 		}
+		offered, err := i.offered(ctx, l)
+		if err != nil {
+			return fmt.Errorf("list storage classes: %w", err)
+		}
+		admitted = i.admittedOrLegacy(ctx)
+		offeredSet = map[string]bool{}
+		for _, c := range offered {
+			offeredSet[c.Name] = true
+			if ok, _ := admitted(c.Name); ok && c.Default {
+				defaultClass = c.Name
+			}
+		}
+		return nil
 	}
 	want, err := volsOf(in.New, "volumes")
 	if err != nil {
@@ -641,6 +654,9 @@ func (i *Integration) GuardProjectConfig(ctx context.Context, in integrations.Pr
 			delete(retained, v.Name)
 			provision = append(provision, v)
 		default:
+			if err := loadClasses(); err != nil {
+				return nil, err
+			}
 			if useDefault {
 				if defaultClass == "" {
 					return nil, integrations.Refusal(fmt.Sprintf("volume %q asks for the default class, but the cluster's default storage class is not one of the allowed ones", v.Name))
