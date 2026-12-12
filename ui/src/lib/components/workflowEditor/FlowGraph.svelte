@@ -38,10 +38,12 @@
 	import { targetAt, type Box, type Snapshot } from './dropZones';
 	import { callFormView, callKey } from './serverFlow';
 	import { NAMING, type Naming, type Unnamed } from './history';
+	import SectionLabel from './SectionLabel.svelte';
+	import { bandAt, bandsOf, MAX_SECTIONS, type SectionDraft, type SectionOps } from './sections';
 	import { branches as branchesOf, parseRoute, takenRoutes, type Branch } from './branches';
 	import { BRANCHES, BranchView, type ConnectSource } from './branchView.svelte';
 	import { connectKey, connectThen, goesTo, type ConnectResult, type ConnectTarget } from './connect';
-	import { rowKey, stepKey } from './search';
+	import { rowKey, sectionKey, stepKey } from './search';
 	import {
 		allRows,
 		bodyOf,
@@ -160,7 +162,10 @@
 		readonly = false,
 		run,
 		phone = false,
-		search
+		search,
+		sections = [],
+		sectionOps,
+		sectionFocus
 	}: {
 		flow: Flow;
 		/** IMM-3201: `unnamed` as StepCard's. */
@@ -209,6 +214,14 @@
 		phone?: boolean;
 		/** IMM-3256: the search's matches (search.ts keys) and the current one; unset, or no query, marks nothing. */
 		search?: { hits: ReadonlySet<string>; current: string | null };
+		/**
+		 * IMM-3259: the workflow's sections, drawn as bands behind the top-level rows (also in run mode and read-only). With
+		 * `sectionOps` they can be renamed, recoloured, added, moved and deleted; `sectionFocus` is a section just added,
+		 * whose name opens for editing.
+		 */
+		sections?: SectionDraft[];
+		sectionOps?: SectionOps;
+		sectionFocus?: string | null;
 	} = $props();
 
 	/** IMM-3256: how the search marks a card or label: the current match, another match, dimmed (a card only), or not at all. */
@@ -519,7 +532,8 @@
 		// them mid-move: measure again once they end, as the effect does (a connector drawn over its own node blocked it).
 		ro = new ResizeObserver(() => {
 			measure(drag ? [] : branchList);
-			if (list) settled(list).then((moved) => moved && measure(drag ? [] : branchList));
+			measureBands();
+			if (list) settled(list).then((moved) => moved && (measure(drag ? [] : branchList), measureBands()));
 		});
 		ro.observe(wrap);
 		if (list) ro.observe(list);
@@ -556,6 +570,63 @@
 
 	/** What is drawn: the flow, or during a drag with a target, the flow as it would be after the drop. */
 	const shown = $derived(!drag?.target ? flow : drag.kind === 'row' ? moveRow(flow, drag.id, drag.target) : moveStep(flow, drag.id, drag.target));
+
+	/** IMM-3259: the sections placed on the rows shown, and each band's top and height as measured (from its boundary line). */
+	const bands = $derived(bandsOf(shown, sections));
+	const bandStarts = $derived(new Set(bands.map((b) => b.rowId)));
+	let bandBoxes = $state<Record<string, { top: number; height: number }>>({});
+
+	/**
+	 * IMM-3259: each band starts at a line across the gap above its first row (midway between the last row of the section
+	 * before and this one) and runs to the next band's line, the last to the graph's end. The code is direction-neutral
+	 * in what it reads: a start offset and a length along the flow, so a left-to-right layout would swap the axis.
+	 */
+	function measureBands() {
+		if (!wrap) return;
+		const base = wrap.getBoundingClientRect().top;
+		const els = [...wrap.querySelectorAll<HTMLElement>('[data-row-id]')];
+		const starts = bands.map((b) => {
+			const el = els.find((e) => e.dataset.rowId === b.rowId);
+			if (!el) return 0;
+			const prev = el.previousElementSibling?.getBoundingClientRect();
+			const top = el.getBoundingClientRect().top;
+			return (prev ? (prev.bottom + top) / 2 : top) - base;
+		});
+		const end = wrap.getBoundingClientRect().height;
+		const next: Record<string, { top: number; height: number }> = {};
+		bands.forEach((b, i) => (next[b.section.key] = { top: starts[i], height: Math.max(0, (starts[i + 1] ?? end) - starts[i]) }));
+		if (JSON.stringify(next) !== JSON.stringify(bandBoxes)) bandBoxes = next;
+	}
+
+	$effect(() => {
+		void shown;
+		void bands;
+		void phone;
+		let live = true;
+		tick().then(() => {
+			if (!live) return;
+			measureBands();
+			if (list) settled(list).then((moved) => moved && live && measureBands());
+		});
+		return () => {
+			live = false;
+		};
+	});
+
+	/** IMM-3259: a top-level step's menu items for sections: start one here, or move a neighbouring boundary here. */
+	function sectionItemsOf(rowId: string): { label: string; run: () => void }[] | undefined {
+		if (!sectionOps || readonly || run) return undefined;
+		const index = shown.rows.findIndex((r) => r.id === rowId);
+		if (index < 0) return undefined;
+		const here = bands.find((b) => b.index === index);
+		const above = bandAt(bands, index);
+		const below = bands.find((b) => b.index > index);
+		const items: { label: string; run: () => void }[] = [];
+		if (!here && sections.length < MAX_SECTIONS) items.push({ label: 'New section here', run: () => sectionOps.add(rowId) });
+		if (above && !here) items.push({ label: `Start “${above.section.name}” here`, run: () => sectionOps.move(above.section.key, rowId) });
+		if (below && !here) items.push({ label: `Start “${below.section.name}” here`, run: () => sectionOps.move(below.section.key, rowId) });
+		return items;
+	}
 
 	const DRAG_AFTER = 4;
 
@@ -922,6 +993,10 @@
 		<button type="button" class="add" aria-label={name ? `Add a step to ${name}` : 'Add a step'} title="Add a step" onclick={() => onadd(scope)}>
 			<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" /></svg>
 		</button>
+		{#if scope === null && sectionOps && sections.length < MAX_SECTIONS}
+			<!-- IMM-3259: a new step at the end that starts a new section. -->
+			<button type="button" class="add add-section" aria-label="Add a section with a new step" title="Add a section" onclick={() => sectionOps.addAtEnd()}>+ Section</button>
+		{/if}
 	</li>
 {/snippet}
 
@@ -956,7 +1031,7 @@
 			class:sequential={(group && mode === 'sequential') || !!rp}
 			data-row-id={row.id}
 			data-scope={scope ?? undefined}
-			style:--room-above={roomAbove(rows[i - 1]?.id)}
+			style:--room-above={scope === null && bandStarts.has(row.id) ? `max(3.5rem, ${roomAbove(rows[i - 1]?.id) ?? '0px'})` : roomAbove(rows[i - 1]?.id)}
 			data-foreach={fe ? '' : undefined}
 			data-repeat={rp ? '' : undefined}
 			data-mode={group ? mode : undefined}
@@ -1136,7 +1211,7 @@
 								<!-- IMM-3227: a Workflow step: picker, preview, input mapping and answers. -->
 								<WorkflowStepCard {step} {readonly} {calls} inBody={scope !== null} callForm={scope !== null && step.id === callKey(scope)} onyield={onyield && scope !== null ? (on) => onyield(step.id, on) : undefined} onkind={onkind && !readonly ? (k) => onkind(step.id, k) : undefined} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} thens={onthen ? thenChoices(flow, step.id) : undefined} ownThens={onthen ? (canRouteAny(flow, step.id) ? thenChoices(flow, step.id) : []) : undefined} repeatRoute={repeatLast(row)?.id === step.id ? loopRoute : undefined} onthen={onthen ? (o, t) => onthen(step.id, o, t) : undefined} />
 							{:else}
-							<StepCard {step} {readonly} onkind={onkind && !readonly && !run ? (k) => onkind(step.id, k) : undefined} run={run?.graph.cards[step.id]} now={run?.now} runMenu={run?.menu} streaming={run?.streaming !== undefined && run.streaming === step.id && run.graph.cards[step.id]?.runID === run.streamingRun} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} onforeach={canAddForEach(flow, step.id) ? (fieldId) => onforeach(step.id, fieldId) : undefined} onrepeat={onrepeat && canRepeat(flow, step.id) ? () => onrepeat(step.id) : undefined} onyield={onyield && scope !== null ? (on) => onyield(step.id, on) : undefined} repeats={rp !== undefined && repeatLast(row)?.id === step.id} thens={onthen ? thenChoices(flow, step.id) : undefined} ownThens={onthen ? (canRouteAny(flow, step.id) ? thenChoices(flow, step.id) : []) : undefined} repeatRoute={repeatLast(row)?.id === step.id ? loopRoute : undefined} onthen={onthen ? (o, t) => onthen(step.id, o, t) : undefined} />
+							<StepCard {step} {readonly} onkind={onkind && !readonly && !run ? (k) => onkind(step.id, k) : undefined} run={run?.graph.cards[step.id]} now={run?.now} runMenu={run?.menu} streaming={run?.streaming !== undefined && run.streaming === step.id && run.graph.cards[step.id]?.runID === run.streamingRun} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} onforeach={canAddForEach(flow, step.id) ? (fieldId) => onforeach(step.id, fieldId) : undefined} onrepeat={onrepeat && canRepeat(flow, step.id) ? () => onrepeat(step.id) : undefined} sectionItems={scope === null ? sectionItemsOf(row.id) : undefined} onyield={onyield && scope !== null ? (on) => onyield(step.id, on) : undefined} repeats={rp !== undefined && repeatLast(row)?.id === step.id} thens={onthen ? thenChoices(flow, step.id) : undefined} ownThens={onthen ? (canRouteAny(flow, step.id) ? thenChoices(flow, step.id) : []) : undefined} repeatRoute={repeatLast(row)?.id === step.id ? loopRoute : undefined} onthen={onthen ? (o, t) => onthen(step.id, o, t) : undefined} />
 							{/if}
 						</div>
 					{/if}
@@ -1148,6 +1223,31 @@
 {/snippet}
 
 <div class="graph" bind:this={wrap} data-branches-cramped={cramped ? '' : undefined} data-run-shown={run ? '' : undefined}>
+	<!-- IMM-3259: the sections: a full-width band behind the rows from its boundary line to the next one, and its name over them. -->
+	<div class="bands" aria-hidden="true">
+		{#each bands as b (b.section.key)}
+			<div class="band" data-testid="section-band" data-color={b.section.color} style:--tone="var(--tone-{b.section.color})" style:top="{bandBoxes[b.section.key]?.top ?? 0}px" style:height="{bandBoxes[b.section.key]?.height ?? 0}px"></div>
+		{/each}
+	</div>
+	<div class="band-labels">
+		{#each bands as b (b.section.key)}
+			<div class="band-label" style:top="{(bandBoxes[b.section.key]?.top ?? 0) + 4}px" data-search={searchMark(sectionKey(b.section.key), false)} data-search-key={search ? sectionKey(b.section.key) : undefined}>
+				<SectionLabel
+					section={b.section}
+					editable={!!sectionOps && !readonly && !run}
+					autofocus={sectionFocus === b.section.key}
+					onrename={(name) => sectionOps?.rename(b.section.key, name)}
+					onrecolor={(color) => sectionOps?.recolor(b.section.key, color)}
+					onremove={() => sectionOps?.remove(b.section.key)}
+				/>
+			</div>
+		{/each}
+		{#if sectionOps && !readonly && !run && sections.length === 0 && shown.rows.length > 0}
+			<div class="band-label name-this">
+				<button type="button" class="name-section" onclick={() => sectionOps.add(shown.rows[0].id)}>Name this section</button>
+			</div>
+		{/if}
+	</div>
 	<ol class="flow" class:dragging={drag !== null} class:connecting={connecting !== null} aria-label="Workflow steps" bind:this={list}>
 		<li class="start-item" data-testid="flow-node" data-kind="start" data-start>
 			<div class="start">Start</div>
@@ -1224,6 +1324,78 @@
 	/* IMM-3238: the graph with its branches drawn over it. */
 	.graph {
 		position: relative;
+		isolation: isolate;
+	}
+
+	/* IMM-3259: the section bands sit behind the rows (negative z-index inside the graph's own stacking context), edge to edge. */
+	.bands {
+		position: absolute;
+		inset: 0;
+		z-index: -1;
+		overflow: hidden;
+		pointer-events: none;
+	}
+
+	.band {
+		position: absolute;
+		inset-inline: 0;
+		box-sizing: border-box;
+		border-top: 1.5px solid color-mix(in srgb, var(--tone) 50%, transparent);
+		background: color-mix(in srgb, var(--tone) 9%, transparent);
+	}
+
+	/* The names are above the rows (their own layer), over the band's top-left; only the names take the pointer. */
+	.band-labels {
+		position: absolute;
+		inset: 0;
+		z-index: 3;
+		pointer-events: none;
+	}
+
+	.band-label {
+		position: absolute;
+		inset-inline: 0.5rem;
+		display: flex;
+		min-width: 0;
+		pointer-events: none;
+	}
+
+	.band-label :global(.label),
+	.name-section {
+		pointer-events: auto;
+	}
+
+	.band-label.name-this {
+		top: 0.5rem;
+	}
+
+	.name-section {
+		padding: 0.1rem 0.4rem;
+		border: 1px dashed var(--border);
+		border-radius: 999px;
+		background: none;
+		color: var(--ink-dim);
+		font: inherit;
+		font-size: var(--text-s);
+		cursor: pointer;
+		opacity: 0.8;
+	}
+
+	.name-section:hover,
+	.name-section:focus-visible {
+		opacity: 1;
+	}
+
+	.add.add-section {
+		padding: 0 0.9rem;
+		font-size: var(--text-s);
+	}
+
+	@media (pointer: coarse) {
+		.name-section {
+			min-height: var(--touch, 44px);
+			min-width: var(--touch, 44px);
+		}
 	}
 
 	.branches {
@@ -1427,7 +1599,8 @@
 	/* IMM-3256: the search. A match gets a soft accent outline, the current one a strong ring; any other card fades. An
 	   outline, not a border or a background, so a run's tone down the card's edge and its badge keep their colours. */
 	.cell[data-search='match'] > .card-wrap,
-	.group-label[data-search='match'] {
+	.group-label[data-search='match'],
+	.band-label[data-search='match'] :global(.label) {
 		outline: 2px solid color-mix(in srgb, var(--accent) 40%, transparent);
 		outline-offset: 3px;
 		border-radius: var(--radius-xs);
@@ -1438,7 +1611,8 @@
 	}
 
 	.cell[data-search='current'] > .card-wrap,
-	.group-label[data-search='current'] {
+	.group-label[data-search='current'],
+	.band-label[data-search='current'] :global(.label) {
 		outline: 3px solid var(--accent);
 		outline-offset: 3px;
 		border-radius: var(--radius-xs);

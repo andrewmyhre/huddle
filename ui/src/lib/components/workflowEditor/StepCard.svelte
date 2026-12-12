@@ -65,6 +65,7 @@
 		ondragstart,
 		onforeach,
 		onrepeat,
+		sectionItems,
 		onyield,
 		repeats = false,
 		readonly = false,
@@ -88,6 +89,8 @@
 		onforeach?: (fieldId: string) => void;
 		/** Wrap it in a new Repeat container (IMM-3194); unset where it may not repeat. */
 		onrepeat?: () => void;
+		/** IMM-3259: the section actions its menu offers ("New section here", "Start a section here"); none when unset. */
+		sectionItems?: { label: string; run: () => void }[];
 		/** IMM-3228: mark it yield or not; unset (no toggle) outside a for-each body. */
 		onyield?: (on: boolean) => void;
 		/** IMM-3230: the last step of a Repeat, whose answers choose between going round and leaving. Elsewhere a gate's every answer continues. */
@@ -603,6 +606,10 @@
 					{#if onrepeat}
 						<button type="button" class="menu-item" role="menuitem" onpointerdown={keepFocus} onclick={repeat}>Repeat</button>
 					{/if}
+					{#each sectionItems ?? [] as item (item.label)}
+						<!-- IMM-3259 -->
+						<button type="button" class="menu-item" role="menuitem" onpointerdown={keepFocus} onclick={() => { menuOpen = false; item.run(); }}>{item.label}</button>
+					{/each}
 					{#if hasOutputs && !gate}
 						<button type="button" class="menu-item" role="menuitem" onpointerdown={keepFocus} onclick={removeOutputs}>Remove all outputs</button>
 					{/if}

@@ -6,8 +6,11 @@ import { overrideBounds, parseQuantity, type ResourceLimits } from '$lib/api/res
 import type { AnswerInput, StepFields, WorkflowStep, WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 import type { WorkflowLinksRegistry, WorkflowStepLink } from '$lib/api/workflowLinks';
 import type { GroupColor, WorkflowGroup, WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
-import type { Workflow, WorkflowDeclaredInput, WorkflowDeclaredInputIn, WorkflowDeclaredOutput, WorkflowDeclaredOutputIn, WorkflowsRegistry } from '$lib/api/workflows';
+import type { Workflow, WorkflowDeclaredInput, WorkflowDeclaredInputIn, WorkflowDeclaredOutput, WorkflowDeclaredOutputIn, WorkflowSectionIn, WorkflowsRegistry } from '$lib/api/workflows';
 import type { WorkflowRunDetail, WorkflowRunsRegistry } from '$lib/api/workflowRuns';
+
+/** IMM-3259: the section palette (the server's sectionColors, IMM-3258). */
+const SECTION_COLORS = ['gray', 'blue', 'green', 'amber', 'red', 'orange', 'purple', 'teal', 'pink'];
 
 /** The server's default group colour token, not a CSS colour (IMM-3190, server/workflow_groups.go defaultGroupColor). */
 const DEFAULT_GROUP_TOKEN = 'gray' as GroupColor;
@@ -141,6 +144,20 @@ export function workflowStepsServer(
 	const ordered = () => [...steps.values()].sort((a, b) => a.position - b.position);
 	/** IMM-3225: the for_each whose body holds a step, null at the top level. */
 	const parentOf = (s: WorkflowStep) => s.parent_step_id ?? null;
+	/**
+	 * IMM-3259: as the server's sectionMoves and reanchorSections (IMM-3258): before a step is deleted, or a top-level step
+	 * moves into a body, the section it starts moves to the next top-level step by position; with none, or one that
+	 * already starts a section, it is dropped (its steps join the section above).
+	 */
+	function reanchorSection(id: string) {
+		if (!workflow?.sections) return;
+		const sec = workflow.sections.find((x) => x.first_step_id === id);
+		const cur = steps.get(id);
+		if (!sec || !cur) return;
+		const next = ordered().find((s) => parentOf(s) === null && s.id !== id && s.position > cur.position);
+		if (!next || workflow.sections.some((x) => x.first_step_id === next.id)) workflow.sections = workflow.sections.filter((x) => x !== sec);
+		else sec.first_step_id = next.id;
+	}
 
 	/** IMM-3225: the server's checkStepScope, for what step `id` will be: its kind, callee, parent, group and yield (IMM-3222). */
 	function checkScope(id: string, kind: string, callee: string | null, parent: string | null, group: string | null, yields = false) {
@@ -356,6 +373,7 @@ export function workflowStepsServer(
 		checkVariables(id, step.output_fields ?? [], yields);
 		step.parent_step_id = parent;
 		step.yield = yields;
+		if (parentOf(cur) === null && parent !== null) reanchorSection(id);
 		steps.set(id, step);
 		if (parent !== parentOf(cur))
 			links = links.filter((l) => (l.from_step_id !== id && l.to_step_id !== id) || l.to_step_id === null || parentOf(steps.get(l.from_step_id)!) === parentOf(steps.get(l.to_step_id)!));
@@ -412,6 +430,7 @@ export function workflowStepsServer(
 		async remove(id) {
 			write(['remove', id]);
 			if (!steps.has(id)) throw new ApiError(404, 'DELETE');
+			reanchorSection(id);
 			dropUnder(id, true);
 		},
 		async setLayout() {
@@ -644,18 +663,47 @@ export function workflowStepsServer(
 		});
 	}
 
+	/** IMM-3259: as server/workflow_sections.go checks a PATCH's whole sections list, in its words, returned in step order. */
+	function cleanSections(list: WorkflowSectionIn[]) {
+		if (list.length > 50) throw refuse('a workflow takes at most 50 sections');
+		const had = new Set((workflow?.sections ?? []).map((x) => x.id));
+		const seenIds = new Set<string>();
+		const seenSteps = new Set<string>();
+		const out = list.map((x, i) => {
+			const where = `sections[${i}]: `;
+			const name = x.name.trim();
+			if (name === '' || Array.from(name).length > 60 || name.includes('\u0000')) throw refuse(`${where}name must be 1 to 60 characters`);
+			if (!SECTION_COLORS.includes(x.color)) throw refuse(`${where}color must be one of ${SECTION_COLORS.join(', ')}`);
+			const first = steps.get(x.first_step_id);
+			if (!first || parentOf(first) !== null) throw refuse(`${where}first_step_id must be a top-level step of this workflow`);
+			if (seenSteps.has(first.id)) throw refuse(`${where}another section already starts at this step`);
+			seenSteps.add(first.id);
+			if (x.id !== undefined) {
+				if (!had.has(x.id)) throw refuse(`${where}id is not a section of this workflow`);
+				if (seenIds.has(x.id)) throw refuse(`${where}id is listed twice`);
+				seenIds.add(x.id);
+			}
+			return { id: x.id ?? uuid(), name, color: x.color, first_step_id: first.id };
+		});
+		return out.sort((a, b) => steps.get(a.first_step_id)!.position - steps.get(b.first_step_id)!.position);
+	}
+
 	const workflowApi = {
 		async get(id: string) {
 			if (!workflow || workflow.id !== id) throw new ApiError(404, 'GET');
-			return clone(workflow);
+			// IMM-3259: the sections in step order, as the server lists them.
+			const at = (x: { first_step_id: string }) => steps.get(x.first_step_id)?.position ?? 0;
+			return clone({ ...workflow, ...(workflow.sections ? { sections: [...workflow.sections].sort((a, b) => at(a) - at(b)) } : {}) });
 		},
-		async patch(id: string, body: { inputs?: WorkflowDeclaredInputIn[] | null; outputs?: WorkflowDeclaredOutputIn[] | null }) {
+		async patch(id: string, body: { inputs?: WorkflowDeclaredInputIn[] | null; outputs?: WorkflowDeclaredOutputIn[] | null; sections?: WorkflowSectionIn[] | null }) {
 			write(['workflow', body]);
 			if (!workflow || workflow.id !== id) throw new ApiError(404, 'PATCH');
 			if (body.inputs === null) throw refuse('inputs may be left out but not null');
 			if (body.outputs === null) throw refuse('outputs may be left out but not null');
+			if (body.sections === null) throw refuse('sections may be left out but not null');
 			const next = {
 				...workflow,
+				...(body.sections !== undefined ? { sections: cleanSections(body.sections) } : {}),
 				...(body.inputs !== undefined ? { inputs: cleanInputs(body.inputs) } : {}),
 				...(body.outputs !== undefined ? { outputs: cleanOutputs(body.outputs) } : {})
 			};
