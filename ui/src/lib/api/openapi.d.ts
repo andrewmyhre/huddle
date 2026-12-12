@@ -6825,7 +6825,7 @@ export interface components {
              * @enum {string}
              */
             kind?: "prompt" | "join" | "sub_workflow" | "for_each" | "approval";
-            /** @description for_each only: the bare path of the list, steps.<step>.<path> with the step named as a slug (Assess size is assess_size), no braces. */
+            /** @description for_each only: the bare path of the list, steps.<step>.<path> with the step named as a slug (Assess size is assess_size), or a variable's name (IMM-3233), no braces. */
             list_path?: string;
             /** @description Optional memory limit of the step's pod, a Kubernetes quantity at most 8Gi (IMM-3094). It overrides the profile's, which overrides the image's. Omitted keeps those. */
             memory_limit?: string;
@@ -6844,7 +6844,7 @@ export interface components {
             profile?: string;
             /** @description At most 20000 characters. Omitted is empty. */
             prompt?: string;
-            /** @description Approval steps only (422 on the other kinds): at most 10 bare paths to earlier outputs, steps.<step>.output or one field of it, shown beside the message. */
+            /** @description Approval steps only (422 on the other kinds): at most 10 bare paths to earlier outputs, steps.<step>.output or one field of it, or a variable's name (IMM-3233), shown beside the message. */
             show_outputs?: string[] | null;
             /** @description The name of a skill the step invokes: lowercase letters, digits and single hyphens, at most 64 characters. Omitted is none. */
             skill?: string;
@@ -7282,10 +7282,10 @@ export interface components {
         };
         GraphWarning: {
             /**
-             * @description no_steps: the workflow has no step. unreachable: no path from the first step reaches the step. no_exit: no path from the step reaches an output that ends the run (a loop with no way out). An unlinked output ends the run, so there is no dead-end warning. missing_workflow: a sub-workflow step has no called workflow (never set, or deleted). no_list_path: a for-each step has no list path, or a top-level for-each runs over item.<path>. join_single_branch: only one branch of a split upstream can reach the join, so it waits for nothing. join_without_split: no split is upstream of the join, so it passes through. joins_disagree: the branches of one split can reach different joins. unknown_step_ref: an input mapping or list path names a step that is not in the workflow. ambiguous_step_ref: it names a step name two steps share. missing_input: a required input of the called workflow has no mapping. undeclared_input: the mapping names an input the called workflow does not declare. unknown_field: an input mapping or list path reads a field a prompt step does not declare (a step with free output is not checked). not_a_list: a for-each list path names a declared field that is not a list. gate_without_answers: an approval step declares no answer for the person to choose. An approval step's message and shown outputs are checked for unknown_step_ref, ambiguous_step_ref and unknown_field too. missing_output_source: a declared output of the workflow is taken from a step or field that is gone, or that has changed type; the output is empty in a run until it is chosen again. For-each bodies: unreachable, no_exit, the join warnings and the references are checked per scope (the top level, and each body from its first step). cross_scope_link: a link joins steps in different scopes. empty_body: a for-each has neither body steps nor a called workflow (the workflow it called may have been deleted). body_and_call: a for-each has both. body_step_ref: a template names a step inside a for-each body it is not in, which resolves empty. item_outside_body: a top-level template uses item.<path> or item_index (a top-level for-each over item.<path> is no_list_path). deep_body: bodies nest more than 4 deep. The blocking kinds, which refuse a run, are no_steps, no_exit, missing_workflow, no_list_path, missing_input, undeclared_input, gate_without_answers, cross_scope_link, empty_body and body_and_call.
+             * @description no_steps: the workflow has no step. unreachable: no path from the first step reaches the step. no_exit: no path from the step reaches an output that ends the run (a loop with no way out). An unlinked output ends the run, so there is no dead-end warning. missing_workflow: a sub-workflow step has no called workflow (never set, or deleted). no_list_path: a for-each step has no list path, or a top-level for-each runs over item.<path>. join_single_branch: only one branch of a split upstream can reach the join, so it waits for nothing. join_without_split: no split is upstream of the join, so it passes through. joins_disagree: the branches of one split can reach different joins. unknown_step_ref: an input mapping or list path names a step that is not in the workflow. ambiguous_step_ref: it names a step name two steps share. missing_input: a required input of the called workflow has no mapping. undeclared_input: the mapping names an input the called workflow does not declare. unknown_field: an input mapping or list path reads a field a prompt step does not declare (a step with free output is not checked). not_a_list: a for-each list path names a declared field that is not a list. gate_without_answers: an approval step declares no answer for the person to choose. An approval step's message and shown outputs are checked for unknown_step_ref, ambiguous_step_ref and unknown_field too. missing_output_source: a declared output of the workflow is taken from a step or field that is gone, or that has changed type; the output is empty in a run until it is chosen again. For-each bodies: unreachable, no_exit, the join warnings and the references are checked per scope (the top level, and each body from its first step). cross_scope_link: a link joins steps in different scopes. empty_body: a for-each has neither body steps nor a called workflow (the workflow it called may have been deleted). body_and_call: a for-each has both. body_step_ref: a template names a step inside a for-each body it is not in, or a variable a step in such a body promotes (IMM-3233), which resolves empty. item_outside_body: a top-level template uses item.<path> or item_index (a top-level for-each over item.<path> is no_list_path). deep_body: bodies nest more than 4 deep. variable_not_upstream: a step reads a variable (IMM-3233) whose promoting step is not upstream of it (no path of links leads from that step to the reader, or to the for-each whose body holds it), so the value is empty when it runs; not_a_list also covers a for-each that runs over a variable that is not a list. The blocking kinds, which refuse a run, are no_steps, no_exit, missing_workflow, no_list_path, missing_input, undeclared_input, gate_without_answers, cross_scope_link, empty_body and body_and_call.
              * @enum {string}
              */
-            kind: "no_steps" | "unreachable" | "no_exit" | "missing_workflow" | "no_list_path" | "join_single_branch" | "join_without_split" | "joins_disagree" | "unknown_step_ref" | "ambiguous_step_ref" | "missing_input" | "undeclared_input" | "unknown_field" | "not_a_list" | "gate_without_answers" | "missing_output_source" | "cross_scope_link" | "empty_body" | "body_and_call" | "body_step_ref" | "item_outside_body" | "deep_body";
+            kind: "no_steps" | "unreachable" | "no_exit" | "missing_workflow" | "no_list_path" | "join_single_branch" | "join_without_split" | "joins_disagree" | "unknown_step_ref" | "ambiguous_step_ref" | "missing_input" | "undeclared_input" | "unknown_field" | "not_a_list" | "gate_without_answers" | "missing_output_source" | "cross_scope_link" | "empty_body" | "body_and_call" | "body_step_ref" | "item_outside_body" | "deep_body" | "variable_not_upstream";
             /** @description A sentence a person can read. */
             message: string;
             /**
@@ -8225,6 +8225,8 @@ export interface components {
              * @enum {string}
              */
             type: "text" | "number" | "yes_no" | "text_list" | "object_list";
+            /** @description Promote the field to a workflow variable (IMM-3233): any later step reads it as {{name}}, the field's name, which resolves as steps.<step>.output.<name> does (the latest finished execution of this step the reading step can see; empty before it has run). A variable of a for-each body step is visible only inside that body. 422 when the name is item, item_index or steps, is the name of one of the workflow's inputs, or is promoted by another field of the workflow, and on a step that yields. Omitted is false. */
+            variable?: boolean;
         };
         OutputSubField: {
             /** @description Tells the agent what to put in the field: at most 500 characters. Empty when there is none. */
@@ -8405,7 +8407,7 @@ export interface components {
         PatchWorkflowInputBody: {
             /** @description Omit to keep. Null or an empty string clears it. */
             description?: string;
-            /** @description Omit to keep. Not null; the whole new list (an empty list removes every input), validated as on create. */
+            /** @description Omit to keep. Not null; the whole new list (an empty list removes every input), validated as on create. 422 for a name a step's output field promotes as a variable (IMM-3233). */
             inputs?: components["schemas"]["WorkflowDeclaredInputIn"][] | null;
             /** @description Omit to keep. Not null; the same rules as on create. */
             name?: string;
@@ -10572,7 +10574,7 @@ export interface components {
              * @enum {string}
              */
             kind: "prompt" | "join" | "sub_workflow" | "for_each" | "approval";
-            /** @description For for_each: the bare path of the list to run over, such as steps.split.output.children; empty on the other kinds. */
+            /** @description For for_each: the bare path of the list to run over, such as steps.split.output.children, or a variable's name (IMM-3233); empty on the other kinds. */
             list_path: string;
             /** @description The memory limit of the step's pod, a Kubernetes quantity such as 6Gi. Empty means the profile's, else the image's (or the driver's default). */
             memory_limit: string;
@@ -10596,7 +10598,7 @@ export interface components {
             profile: string;
             /** @description The prompt the step sends to the agent harness, at most 20000 characters; empty while the step is a draft. */
             prompt: string;
-            /** @description For approval steps: up to 10 bare paths to earlier outputs (steps.<step>.output, or one field of it) shown to the person beside the message. Empty on the other kinds. */
+            /** @description For approval steps: up to 10 bare paths to earlier outputs (steps.<step>.output, or one field of it), or a variable's name (IMM-3233), shown to the person beside the message. Empty on the other kinds. */
             show_outputs: string[] | null;
             /** @description The name of a skill the step's prompt invokes, or empty for none. Resolved when the workflow runs, against the running project's skills (project, then organization, then install); the server does not check that it exists. */
             skill: string;

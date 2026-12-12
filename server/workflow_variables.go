@@ -189,15 +189,34 @@ func latestVariable(execs []sqlc.WorkflowRunStep, id, name string) (any, bool) {
 	return nil, false
 }
 
+// bodyVariables adds to into the names the steps of the bodies under steps
+// promote, nested bodies included.
+func bodyVariables(steps []RunSnapshotStep, into map[string]bool) {
+	for i := range steps {
+		if b := steps[i].Body; b != nil {
+			for j := range b.Steps {
+				for _, n := range promotedFields(b.Steps[j].OutputFields) {
+					into[n] = true
+				}
+			}
+			bodyVariables(b.Steps, into)
+		}
+	}
+}
+
 // variables is the variable lookup of b's templates: the snapshot's own
 // variables over the executions b can see, then, in a body's item run, the
-// outer variables its for-each froze.
+// outer variables its for-each froze. A variable of a body below is a
+// variable with no value here (it is not visible outside its body), so a
+// prompt writes it empty rather than as written.
 func (w *runWalk) variables(b *runBranch) varLookup {
 	own := snapshotVariables(w.snap)
 	input := map[string]bool{}
 	for _, in := range w.snap.Inputs {
 		input[in.Name] = true
 	}
+	below := map[string]bool{}
+	bodyVariables(w.snap.Steps, below)
 	var vis []sqlc.WorkflowRunStep
 	seen := false
 	return func(name string) (any, bool, bool) {
@@ -208,12 +227,12 @@ func (w *runWalk) variables(b *runBranch) varLookup {
 			v, has := latestVariable(vis, id, name)
 			return v, has, true
 		}
-		if input[name] || w.outer == nil {
+		if input[name] {
 			return nil, false, false
 		}
 		raw, ok := w.outer[frozenVarPrefix+name]
 		if !ok {
-			return nil, false, false
+			return nil, false, below[name]
 		}
 		var v any
 		if json.Unmarshal(raw, &v) != nil || v == nil {
@@ -232,8 +251,16 @@ func (w *runWalk) freezeVariables(b *runBranch, body []RunSnapshotStep, frozen m
 	if len(names) == 0 {
 		return
 	}
+	own := snapshotVariables(w.snap)
 	vars := w.variables(b)
 	for n := range names {
+		// Only a variable visible here: the snapshot's own, or one frozen
+		// further out. A body's own variable is the body's to resolve.
+		if _, mine := own[n]; !mine {
+			if _, outer := w.outer[frozenVarPrefix+n]; !outer {
+				continue
+			}
+		}
 		v, ok, isVar := vars(n)
 		if !isVar {
 			continue

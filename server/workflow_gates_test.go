@@ -395,7 +395,7 @@ func TestShowOutputsAreCheckedAndCleaned(t *testing.T) {
 	}
 	for name, in := range map[string][]string{
 		"not an output": {"steps.design.answer"},
-		"not a path":    {"design"},
+		"not a path":    {"Design"}, // a bare lowercase name is a variable (IMM-3233)
 		"twice":         {"steps.a.output", "steps.a.output"},
 		"too many":      {"steps.a.output.1", "steps.a.output.2", "steps.a.output.3", "steps.a.output.4", "steps.a.output.5", "steps.a.output.6", "steps.a.output.7", "steps.a.output.8", "steps.a.output.9", "steps.a.output.10", "steps.a.output.11"},
 		"with braces":   {"{{steps.a.output}}"},
