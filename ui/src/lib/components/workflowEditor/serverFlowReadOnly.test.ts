@@ -247,8 +247,10 @@ describe('steps left by the walk load in position order (IMM-3247)', () => {
 	it.each([
 		// A jumps over B to C; B is reached by nothing and ends the run.
 		['a step reached by nothing, before the walk’s last', [link('l1', 'a', 'c')], [{ step: 'c' }, 'end', undefined]],
-		// A jumps over B; B goes on to C (a merge at C).
-		['a merge of two plain steps', [link('l1', 'a', 'c'), link('l2', 'b', 'c')], [{ step: 'c' }, undefined, undefined]]
+		// A jumps over B; B goes on to C (a merge at C): B keeps its link as a target, so a move keeps it.
+		['a merge of two plain steps', [link('l1', 'a', 'c'), link('l2', 'b', 'c')], [{ step: 'c' }, { step: 'c' }, undefined]],
+		// A goes to C, C goes back to B, B ends: the walk's order, A then C then B, is not the stored one.
+		['a walk out of position order', [link('l1', 'a', 'c'), link('l2', 'c', 'b')], [{ step: 'c' }, 'end', { loop: 'b' }]]
 	])('%s: loads editable, and a save with no edit writes nothing', async (_, links, then) => {
 		const server = workflowStepsServer(abc(), links);
 		const { flow, ids, saved, editable, reasons } = reload(server);
@@ -263,6 +265,19 @@ describe('steps left by the walk load in position order (IMM-3247)', () => {
 		const back = reload(server);
 		expect(back.editable).toBe(true);
 		expect(flowSteps(back.flow).map((s) => s.then)).toEqual(then);
+	});
+
+	it('keeps a merge’s link when its target moves above the step that links to it', async () => {
+		// A jumps over B to C; B goes on to C. Moving C above B must keep the link from B to C.
+		const server = workflowStepsServer(abc(), [link('l1', 'a', 'c'), link('l2', 'b', 'c')]);
+		const { flow, ids, saved } = reload(server);
+		await save(moveStep(flow, 'c', { kind: 'row', before: flow.rows[1].id }), saved, ids, server);
+		const links = server.state().links.filter((l) => !l.answer_id).map((l) => [l.from_step_id, l.to_step_id]);
+		expect(links).toContainEqual(['b', 'c']);
+		const back = reload(server);
+		expect(back.editable).toBe(true);
+		expect(back.flow.rows.map((r) => r.steps[0].id)).toEqual(['a', 'c', 'b']);
+		expect(flowSteps(back.flow).map((s) => s.then)).toEqual([undefined, undefined, { loop: 'c' }]);
 	});
 
 	it('keeps a parallel group in place when a gap comes before it', async () => {

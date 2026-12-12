@@ -393,9 +393,10 @@ export type LoadedRoute = 'next' | 'end' | { step: string } | { loop: string };
  *
  * IMM-3247: every read-only shape pushes a reason naming it to `notes`. Two shapes once read-only now load:
  * - a group of one whose step is entered like a plain row's is a plain row (`solo`), its group kept by a save;
- * - when the walk ends with steps left, the rows are put in position order (as they must be for a save to move
- *   nothing), and each plain row's Any that no longer goes to the next row becomes its own target (End, forward or
- *   back). Any other row must still lead to the row after it.
+ * - the rows are always put in position order (as they must be for a save to move nothing), and each plain row's Any
+ *   that no longer goes to the next row becomes its own target (End, forward or back); one that does, but whose next
+ *   row is not the one the walk found after it (a merge after a gap), keeps that target too, so a move keeps the link.
+ *   Any other row must still lead to the row after it.
  */
 export function rowsOf(
 	steps: WorkflowStep[],
@@ -509,16 +510,12 @@ export function rowsOf(
 		entries = targets(first);
 		if (entries.length < 2) return fail(`“${first.name}” starts as a join that splits to fewer than two steps, ${cant}`);
 	}
-	let reorder = false;
 	for (;;) {
 	while (entries.length > 0) {
 		const head = entries[0];
 		// IMM-3247: a row (not a plain one: its loop is its exit, below) going on to a row entry already placed: a merge
 		// or a loop, which only the rows in position order can tell apart (below).
-		if (entries.length === 1 && seen.has(head.id) && rows.some((r) => entryOf(r) === head)) {
-			reorder = true;
-			break;
-		}
+		if (entries.length === 1 && seen.has(head.id) && rows.some((r) => entryOf(r) === head)) break;
 		// IMM-3247: a group of one entered alone is a plain row.
 		const solo = head.group_id && entries.length === 1 && members(head.group_id).length === 1 ? head.group_id : undefined;
 		if (entries.length === 1 && (!head.group_id || solo)) {
@@ -603,33 +600,35 @@ export function rowsOf(
 	// position order below, so a save moves nothing, and the rows' exits are worked out again there.
 	const rest = ordered.find((s) => !seen.has(s.id));
 	if (!rest) break;
-	reorder = true;
 	entries = [rest];
 	}
 	// IMM-3247: unreachable (the walk goes on until every step is seen), kept as a guard.
 	if (seen.size !== ordered.length) return fail(`Some steps can't be reached from the first step, ${cant}`);
 	const entriesIn = (r: LoadedRow) => (r.mode === 'parallel' ? r.steps : [r.steps[0]]);
-	if (reorder) {
-		// IMM-3247: rows in position order, each row's steps (and a parallel group's start and join) together.
-		const firstOf = (r: LoadedRow) => (r.start ?? r.steps[0]).position;
-		rows.sort((a, b) => firstOf(a) - firstOf(b));
-		const flat = rows.flatMap((r) => [...(r.start ? [r.start] : []), ...r.steps, ...(r.join ? [r.join] : [])]);
-		if (flat.some((s, i) => s !== ordered[i])) return fail(`The steps are stored in an order the new editor can't show without moving them, ${cant}`);
-		for (let i = 0; i < rows.length; i++) {
-			const r = rows[i];
-			const to = after.get(r) ?? [];
-			const nat = i + 1 < rows.length ? entriesIn(rows[i + 1]) : [];
-			delete r.exit;
-			if (to.length === nat.length && nat.every((n) => to.includes(n))) continue;
-			// Only a plain row's step has a target of its own for its Any (flow.ts Then).
-			const target = to.length === 1 ? rows.findIndex((x) => entryOf(x) === to[0]) : -1;
-			if (!plain(r) || (to.length > 0 && target < 0)) {
-				const last = r.steps[r.steps.length - 1];
-				if (target >= 0 && target <= i) return fail(`“${last.name}” goes back to “${to[0].name}”, which only a single step can do in the new editor.`);
-				return fail(`“${last.name}” leads somewhere other than the step stored after it, which only a single step can do in the new editor.`);
-			}
-			r.exit = to.length === 0 ? 'end' : target > i ? { step: to[0].id } : { loop: to[0].id };
+	// IMM-3247: rows in position order, each row's steps (and a parallel group's start and join) together.
+	const firstOf = (r: LoadedRow) => (r.start ?? r.steps[0]).position;
+	const walked = [...rows];
+	rows.sort((a, b) => firstOf(a) - firstOf(b));
+	const flat = rows.flatMap((r) => [...(r.start ? [r.start] : []), ...r.steps, ...(r.join ? [r.join] : [])]);
+	if (flat.some((s, i) => s !== ordered[i])) return fail(`The steps are stored in an order the new editor can't show without moving them, ${cant}`);
+	for (let i = 0; i < rows.length; i++) {
+		const r = rows[i];
+		const to = after.get(r) ?? [];
+		const nat = i + 1 < rows.length ? entriesIn(rows[i + 1]) : [];
+		delete r.exit;
+		if (to.length === nat.length && nat.every((n) => to.includes(n))) {
+			// A plain row whose next row is not the one the walk found after it keeps its target, so a move keeps the link.
+			if (plain(r) && to.length === 1 && walked[walked.indexOf(r) + 1] !== rows[i + 1]) r.exit = { step: to[0].id };
+			continue;
 		}
+		// Only a plain row's step has a target of its own for its Any (flow.ts Then).
+		const target = to.length === 1 ? rows.findIndex((x) => entryOf(x) === to[0]) : -1;
+		if (!plain(r) || (to.length > 0 && target < 0)) {
+			const last = r.steps[r.steps.length - 1];
+			if (target >= 0 && target <= i) return fail(`“${last.name}” goes back to “${to[0].name}”, which only a single step can do in the new editor.`);
+			return fail(`“${last.name}” leads somewhere other than the step stored after it, which only a single step can do in the new editor.`);
+		}
+		r.exit = to.length === 0 ? 'end' : target > i ? { step: to[0].id } : { loop: to[0].id };
 	}
 	// IMM-3237: every answer's own links (see above).
 	const place = new Map<string, [number, number]>();
@@ -703,8 +702,9 @@ interface LoadedScope {
  * IMM-3225 (ADR 0006): each scope loads through rowsOf on its own: the top level, then each for-each's body from the
  * steps whose `parent_step_id` names it, at any depth. A call-form for-each (`call_workflow_id`, no body steps) loads as
  * a body holding one yielding Workflow step, `callKey(row id)`; one with neither has an empty body. `reasons` says why
- * a read-only flow is read-only, one entry per scope that does not load (naming its for-each), a for-each with both a
- * body and a call, or a step in a body no for-each has. Top-level rows are numbered first, then each body's.
+ * a read-only flow is read-only, one entry per scope that does not load (a body's reason starts In the body of “X”:,
+ * naming its for-each), a for-each with both a body and a call, or a step in a body no for-each has. Top-level rows
+ * are numbered first, then each body's.
  */
 export function fromServer(
 	steps: WorkflowStep[],
@@ -733,7 +733,7 @@ export function fromServer(
 		// IMM-3237: a scope that does not load for a reason rowsOf can name (an answer split) says so.
 		const notes: string[] = [];
 		const rows = rowsOf(mine, linksOf.get(parent?.id ?? null) ?? [], journal, outer, steps, notes);
-		if (!rows) reason(notes[0] ?? (parent ? `The body of “${parent.name}” has parts the new editor can't show yet.` : TOP_REASON));
+		if (!rows) reason(notes[0] === undefined ? (parent ? `The body of “${parent.name}” has parts the new editor can't show yet.` : TOP_REASON) : parent ? `In the body of “${parent.name}”: ${notes[0]}` : notes[0]);
 		// Each for-each's body, with the steps shown before the for-each; in a scope that does not load, for its reasons only.
 		const forEaches: [WorkflowStep, WorkflowStep[]][] = rows
 			? rows.flatMap((r, i) => (r.source ? [[r.steps[0], [...outer, ...rows.slice(0, i).flatMap((x) => x.steps)]] as [WorkflowStep, WorkflowStep[]]] : []))

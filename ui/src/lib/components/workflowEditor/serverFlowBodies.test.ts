@@ -307,9 +307,9 @@ describe('sub_workflow steps as Workflow steps (IMM-3225)', () => {
 describe('bodies the editor can’t show (IMM-3225)', () => {
 	const fe = 'For each fe';
 	it.each([
-		['a body step with an output the editor can’t show', (s: WorkflowStep[]) => s.map((x) => (x.id === 'b' ? { ...x, output_fields: [{ name: 'ok', label: 'OK', type: 'yes_no' as const, description: '' }] } : x)), [], ["“B” has an output of a type the new editor can't show yet."]],
-		['a link out of the body', (s: WorkflowStep[]) => s, [link('x', 'c', 'z')], ["“C” links to a step in another part of the workflow (into or out of a for-each body), which the new editor can't show yet."]],
-		['a split in the body', (s: WorkflowStep[]) => [...s, step('d', 5, inBody('fe'))], [link('x', 'b', 'd')], ["“C”, “D” start at once without being exactly one parallel group, which the new editor can't show yet."]],
+		['a body step with an output the editor can’t show', (s: WorkflowStep[]) => s.map((x) => (x.id === 'b' ? { ...x, output_fields: [{ name: 'ok', label: 'OK', type: 'yes_no' as const, description: '' }] } : x)), [], [`In the body of “${fe}”: “B” has an output of a type the new editor can't show yet.`]],
+		['a link out of the body', (s: WorkflowStep[]) => s, [link('x', 'c', 'z')], [`In the body of “${fe}”: “C” links to a step in another part of the workflow (into or out of a for-each body), which the new editor can't show yet.`]],
+		['a split in the body', (s: WorkflowStep[]) => [...s, step('d', 5, inBody('fe'))], [link('x', 'b', 'd')], [`In the body of “${fe}”: “C”, “D” start at once without being exactly one parallel group, which the new editor can't show yet.`]],
 		['a body and a call together', (s: WorkflowStep[]) => s.map((x) => (x.id === 'fe' ? { ...x, call_workflow_id: W } : x)), [], [`“${fe}” has both a body and a workflow it calls: a for-each has one or the other.`]],
 		['a step under a prompt step', (s: WorkflowStep[]) => [...s, step('d', 5, inBody('z'))], [], ["Some steps are in a for-each body the new editor can't find."]],
 		['a step under a missing parent', (s: WorkflowStep[]) => [...s, step('d', 5, inBody('nope'))], [], ["Some steps are in a for-each body the new editor can't find."]],
@@ -334,12 +334,12 @@ describe('bodies the editor can’t show (IMM-3225)', () => {
 			step('c', 4, { kind: 'join', prompt: '', ...inBody('inner') })
 		];
 		const { reasons } = fromServer(steps, [link('l1', 'a', 'outer'), link('l2', 'b', 'inner')]);
-		expect(reasons).toEqual(["“C” starts as a join that splits to fewer than two steps, which the new editor can't show yet."]);
+		expect(reasons).toEqual(["In the body of “For each inner”: “C” starts as a join that splits to fewer than two steps, which the new editor can't show yet."]);
 	});
 
 	it('is read-only for a nested for-each over an item’s list, which the editor can’t draw yet', () => {
 		const steps = [source(), forEach('outer', 1), forEach('inner', 2, { list_path: 'item.issues', ...inBody('outer') })];
-		expect(fromServer(steps, [link('l1', 'a', 'outer')]).reasons).toEqual(["“For each inner” runs over a list the new editor can't find in an earlier step."]);
+		expect(fromServer(steps, [link('l1', 'a', 'outer')]).reasons).toEqual(["In the body of “For each outer”: “For each inner” runs over a list the new editor can't find in an earlier step."]);
 	});
 });
 
