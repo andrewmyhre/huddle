@@ -4505,6 +4505,49 @@ describe('workflow editor page: outputs, Export YAML and the back link (IMM-3246
 		await expect(server.workflow.patch(flow.id, { outputs: [{ name: 'p', label: 'P', from: 'steps.fix.answer' }] })).rejects.toMatchObject({ status: 422 });
 	});
 
+	it('a step renamed takes its outputs’ sources with it, saved after the step; one undo takes back both (IMM-3249)', async () => {
+		const server = setup();
+		render(Page);
+		const list = await outputsList();
+		await fireEvent.click(await screen.findByRole('button', { name: 'Edit title: Plan' }));
+		const input = screen.getByRole('textbox', { name: 'Step title' });
+		await fireEvent.input(input, { target: { value: 'Design' } });
+		await fireEvent.keyDown(input, { key: 'Enter' });
+		await saved();
+		expect(server.calls.map((c) => c[0])).toEqual(['patch', 'workflow']);
+		expect(stored(server).map((o) => o.from)).toEqual(['steps.design.output.summary']);
+		expect((within(list).getByRole('combobox', { name: 'Source of output summary' }) as HTMLSelectElement).value).toBe('steps.design.output.summary');
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+		await saved();
+		await waitFor(() => expect(stored(server).map((o) => o.from)).toEqual(['steps.plan.output.summary']));
+		expect(server.state().steps.map((st) => st.name)).toEqual(['Plan', 'Ship']);
+	});
+
+	it('an output whose step comes back in the same save is sent after the step create (IMM-3249)', async () => {
+		const server = setup();
+		render(Page);
+		const list = await outputsList();
+		await fireEvent.click(within(list).getByRole('button', { name: 'Remove output summary' }));
+		await waitFor(() => expect(stored(server)).toEqual([]));
+		await saved();
+		await fireEvent.click(await screen.findByRole('button', { name: 'Delete Plan' }));
+		await waitFor(() => expect(server.state().steps.map((st) => st.name)).toEqual(['Ship']));
+		await saved();
+		// The first undo's create fails, so the second undo saves the step and the outputs together.
+		server.failNext(new ApiError(500, 'POST'), 'create');
+		await fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy());
+		const from = server.calls.length;
+		await fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+		await saved();
+		const kinds = server.calls.slice(from).map((c) => c[0]);
+		expect(kinds).toContain('create');
+		expect(kinds.lastIndexOf('create')).toBeLessThan(kinds.indexOf('workflow'));
+		expect(server.state().steps.map((st) => st.name)).toEqual(['Plan', 'Ship']);
+		expect(stored(server).map((o) => [o.name, o.from])).toEqual([['summary', 'steps.plan.output.summary']]);
+	});
+
 	it('Export YAML saves the edits first, then downloads the file under the server’s filename', async () => {
 		const server = setup();
 		const create = vi.fn(() => 'blob:export');
@@ -4515,7 +4558,7 @@ describe('workflow editor page: outputs, Export YAML and the back link (IMM-3246
 		});
 		render(Page);
 		const list = await outputsList();
-		// Held on a problem so the edit is still waiting when Export is pressed.
+		// The PATCH fails once (a 500) so the edit is still waiting, on Retry, when Export is pressed.
 		server.failNext(new ApiError(500, 'PATCH'), 'workflow');
 		await rename(list, 'summary', 'plan_summary');
 		await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy());

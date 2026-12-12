@@ -104,3 +104,41 @@ export function toServerOutputs(outputs: OutputDraft[], sources: ValueOption[]):
 export function outputWarning(warnings: GraphWarning[], o: OutputDraft): string {
 	return warnings.find((w) => w.kind === 'missing_output_source' && w.message.includes(`output "${o.name}"`) && w.message.includes(`"${o.from}"`))?.message ?? '';
 }
+
+/** IMM-3249: the slug each top-level step and for-each saves under, by its id (a body step is never a source). */
+function topSlugs(flow: Flow): Map<string, string> {
+	const out = new Map<string, string>();
+	for (const r of flow.rows) {
+		if (r.forEach) out.set(r.id, slugOf(r.forEach.name.trim()));
+		else for (const s of r.steps) out.set(s.id, slugOf(s.title.trim() || UNTITLED));
+	}
+	return out;
+}
+
+/**
+ * IMM-3249: the outputs after an edit from `before` to `after`: a source on a top-level step or for-each whose name
+ * changed (`steps.<old>...`) follows it to `steps.<new>...`, as an input rename rewrites the prompts. Only a rename
+ * that is unambiguous: one step had the old slug, none has it now and one has the new. The same list when none moves.
+ */
+export function renameOutputSources(outputs: OutputDraft[], before: Flow, after: Flow): OutputDraft[] {
+	if (outputs.length === 0 || before === after) return outputs;
+	const was = topSlugs(before);
+	const now = topSlugs(after);
+	const count = (m: Map<string, string>, slug: string) => [...m.values()].filter((v) => v === slug).length;
+	const moves = new Map<string, string>();
+	for (const [id, from] of was) {
+		const to = now.get(id);
+		if (!to || !from || to === from) continue;
+		if (count(was, from) === 1 && count(now, from) === 0 && count(now, to) === 1) moves.set(from, to);
+	}
+	if (moves.size === 0) return outputs;
+	let moved = false;
+	const next = outputs.map((o) => {
+		const m = /^steps\.([a-z0-9_]+)(\..+)$/.exec(o.from);
+		const to = m ? moves.get(m[1]) : undefined;
+		if (!m || !to) return o;
+		moved = true;
+		return { ...o, from: `steps.${to}${m[2]}` };
+	});
+	return moved ? next : outputs;
+}

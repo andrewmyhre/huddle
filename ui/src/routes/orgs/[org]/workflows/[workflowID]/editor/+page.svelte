@@ -32,7 +32,7 @@
 	import type { ForEachCalls } from '$lib/components/workflowEditor/ForEachBody.svelte';
 	import { addApproval, addForEach, addRepeat, addStep, addWorkflowStep, allRows, deleteStep, emptyFlow, forEachSource, giveRepeatOutcomes, isWorkflowStep, ITEM, moveRow, moveStep, removeForEach, scopeOfStep, setRowYield, setThen, setYield, fixTargets, unyieldCall, steps as flowSteps, UNTITLED, updateRow, updateStep, type Flow, type StepChange, type StepNode } from '$lib/components/workflowEditor/flow';
 	import { keepMap } from '$lib/components/workflowEditor/inputMap';
-	import { fromServerOutputs, outputProblems, outputsKey, outputSources, toServerOutputs, type OutputDraft } from '$lib/components/workflowEditor/outputs';
+	import { fromServerOutputs, outputProblems, outputsKey, outputSources, renameOutputSources, toServerOutputs, type OutputDraft } from '$lib/components/workflowEditor/outputs';
 	import { renameVariableInFlow, settleVariables, variableProblem, variablesOf } from '$lib/components/workflowEditor/variables';
 	import { applyPlan, forgetGone, fromServer, goneRecords, markSaved, planSave, SaveFailed, storedInputs, storedJournal, storedRenames, type Ids, type InputsJournal, type Rename, type RenameJournal, type Saved, type SaveJournal } from '$lib/components/workflowEditor/serverFlow';
 
@@ -343,6 +343,8 @@
 		if (!api || runMode) return;
 		// IMM-3237: a target whose step has gone or moved out of reach falls back to next in the same edit (one undo entry).
 		next = fixTargets(next);
+		// IMM-3249: a top-level step or for-each renamed takes the outputs' sources with it, in the same edit (one undo entry).
+		nextOutputs = renameOutputSources(nextOutputs, flow, next);
 		if (!rename && sameValue(next, flow) && sameValue(nextInputs, inputs) && sameValue(nextOutputs, outputs)) return;
 		if (draft === 'drop' && unnamed) {
 			unnamed = null;
@@ -524,6 +526,8 @@
 	/** Writes what changed since the last save. One save at a time: an edit during it saves again after. */
 	async function save() {
 		if (!api || !dirty) return;
+		// IMM-3249: an Export YAML refusal is about the edits as they were; the next save clears it.
+		exportError = '';
 		if (running) {
 			again = true;
 			return;

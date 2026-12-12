@@ -406,4 +406,20 @@ func TestWorkflowYAMLExportDropsWhatImportRefuses(t *testing.T) {
 	if e.Workflow != "" || len(e.Inputs) > 0 || len(e.Steps) != 1 {
 		t.Errorf("for-each kept workflow %q inputs %v with %d body steps", e.Workflow, e.Inputs, len(e.Steps))
 	}
+	// The legitimate case (IMM-3249): a for-each whose callee was cleared
+	// (null) but whose input_map was left behind, with a body. The leftover
+	// mapping is dropped, so the file imports.
+	bare := stepRow{WorkflowStep: sqlc.WorkflowStep{ID: yid(12), Name: "Bare", Kind: kindForEach, ListPath: "steps.top.output.l", InputMap: inputMapJSON(map[string]string{"a": "{{item}}"}), Concurrency: 1}}
+	under := stepRow{WorkflowStep: sqlc.WorkflowStep{ID: yid(21), Name: "Under", Kind: kindPrompt, ParentStepID: yid(12), Concurrency: 1}}
+	got, err = ExportWorkflowYAML(w, []stepRow{top, bare, under}, nil, nil, groups)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, probs = ImportWorkflowYAML(got)
+	if len(probs) > 0 {
+		t.Fatalf("import refused the export of a leftover input_map: %v\n%s", probs, got)
+	}
+	if b := doc.Steps[1]; b.Workflow != "" || len(b.Inputs) > 0 || len(b.Steps) != 1 {
+		t.Errorf("for-each with a null callee kept workflow %q inputs %v with %d body steps", b.Workflow, b.Inputs, len(b.Steps))
+	}
 }

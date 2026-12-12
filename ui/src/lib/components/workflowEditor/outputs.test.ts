@@ -2,7 +2,8 @@ import { describe, it, expect } from 'vitest';
 import type { GraphWarning } from '$lib/api/workflowLinks';
 import type { WorkflowDeclaredOutput } from '$lib/api/workflows';
 import type { Flow, StepNode } from './flow';
-import { fromServerOutputs, newOutput, outputProblems, outputSources, outputsKey, outputWarning, toServerOutputs, type OutputDraft } from './outputs';
+import { fromServerOutputs, newOutput, outputProblems, outputSources, outputsKey, outputWarning, renameOutputSources, toServerOutputs, type OutputDraft } from './outputs';
+import { updateRow, updateStep } from './flow';
 
 /** IMM-3246: the new editor's outputs model. */
 const stepOf = (id: string, title: string, fields: { id: string; label: string; type: 'text' | 'number' | 'list' }[] = [], extra: Partial<StepNode> = {}): StepNode => ({
@@ -104,5 +105,26 @@ describe('the outputs of the new editor (IMM-3246)', () => {
 		expect(outputWarning(warnings, out('a', 'steps.gone.answer'))).toContain('choose its source again');
 		expect(outputWarning(warnings, out('a', 'steps.plan.answer'))).toBe('');
 		expect(outputWarning(warnings, out('b', 'steps.gone.answer'))).toBe('');
+	});
+});
+
+describe('a step rename and the outputs (IMM-3249)', () => {
+	const outs = [out('summary', 'steps.plan.output.summary'), out('done', 'steps.each_id.output.count'), out('shipped', 'steps.ship.answer')];
+
+	it('rewrites the sources on a renamed top-level step and for-each, and leaves the others alone', () => {
+		const f = flow();
+		const renamed = updateStep(f, 'a', { title: 'Design' });
+		expect(renameOutputSources(outs, f, renamed).map((o) => o.from)).toEqual(['steps.design.output.summary', 'steps.each_id.output.count', 'steps.ship.answer']);
+		const fe = f.rows[1].forEach!;
+		const each = updateRow(f, 'fe', { forEach: { ...fe, name: 'Every id' } });
+		expect(renameOutputSources(outs, f, each).map((o) => o.from)).toEqual(['steps.plan.output.summary', 'steps.every_id.output.count', 'steps.ship.answer']);
+	});
+
+	it('returns the same list when no source moves: no rename, a name to the same slug, or an ambiguous slug', () => {
+		const f = flow();
+		expect(renameOutputSources(outs, f, updateStep(f, 'c', { prompt: 'x' }))).toBe(outs);
+		expect(renameOutputSources(outs, f, updateStep(f, 'a', { title: 'PLAN' }))).toBe(outs);
+		// Ship renamed onto Plan's name: two steps are called plan, so neither is followed.
+		expect(renameOutputSources(outs, f, updateStep(f, 'c', { title: 'Plan' }))).toBe(outs);
 	});
 });

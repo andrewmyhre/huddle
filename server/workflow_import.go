@@ -452,6 +452,12 @@ func planImport(doc *WorkflowDoc, org pgtype.UUID, actor string, existing map[st
 // checkPlanScopes runs checkStepScope on every step and checkLinkEnds on
 // every link of the plan, as create and link do (IMM-3223), each error a
 // problem at the step's path.
+//
+// The depth cap of checkStepScope does not bite here (IMM-3249): each row is
+// already at its planned parent, so its "already that deep" exception always
+// applies and a too deep body passes. The import's real cap is
+// docScopes.index, which refuses a body nested deeper than maxBodyDepth before
+// a plan is built.
 func checkPlanScopes(plan *importPlan) []Problem {
 	rows := make([]stepRow, 0, len(plan.Steps))
 	paths := make(map[pgtype.UUID]string, len(plan.Steps))
