@@ -92,3 +92,24 @@ describe('drop zones in for-each bodies (IMM-3224)', () => {
 		expect(targetAt(nested, 900, 50, true)).toBeNull();
 	});
 });
+
+describe('drop zones at a section boundary (IMM-3277)', () => {
+	const sectioned: Snapshot = {
+		width: 440,
+		cards: [],
+		rows: [
+			{ rowId: 'row-1', centre: 50 },
+			{ rowId: 'row-2', centre: 250, section: 'two', labelBottom: 170 }
+		]
+	};
+
+	it('is in the section above above the label, and in the section below it, below the label', () => {
+		expect(targetAt(sectioned, 200, 150)).toEqual({ kind: 'row', before: 'row-2' });
+		expect(targetAt(sectioned, 200, 190)).toEqual({ kind: 'row', before: 'row-2', section: 'two' });
+	});
+
+	it('is the end of the last section past the last row', () => {
+		expect(targetAt(sectioned, 200, 400)).toEqual({ kind: 'row', before: null });
+	});
+});
+

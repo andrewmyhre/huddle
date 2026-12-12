@@ -187,6 +187,55 @@ export function settleSections(sections: SectionDraft[], before: Flow, after: Fl
 	return kept.length === out.length ? out : kept;
 }
 
+/** The top-level row a step was dropped into a row of its own, in the flow after its move: its single-step row, or null (it joined a group or a body). */
+export function placedRow(after: Flow, stepId: string): string | null {
+	return after.rows.find((r) => !r.forEach && r.steps.length === 1 && r.steps[0].id === stepId)?.id ?? null;
+}
+
+/**
+ * IMM-3277: the drafts after a step or row was dropped at a top-level place. A section owns the rows from its first to the
+ * next section's, so the owners are worked out by position: a row not moved keeps its section; the moved row (`placed`, a
+ * row of `after`) joins `section` (the section whose first row it now precedes, a drop below that label; INITIAL_KEY
+ * for the unnamed top), else the section of the row above it (the row below, at the very top). Each section then starts
+ * at the first row it owns: a section whose first row moved away starts at its next row, and one left with no rows is removed
+ * (not handed on to the next section, as when its first step is deleted, which for a section with no rows left comes to the
+ * same). A move that does not change the rows' order keeps the owners, unless a `section` is named (a drop at either side of a label names one, so the row can change section where it stands). Nothing moved: unchanged.
+ */
+export function settleMove(sections: SectionDraft[], before: Flow, after: Flow, placed: string | null, section?: string): SectionDraft[] {
+	if (sections.length === 0 || (before === after && section === undefined)) return sections;
+	const bands = bandsOf(before, sections);
+	const ownerOf = (index: number): string | null => {
+		const b = bands.filter((x) => x.index <= index).at(-1);
+		return b ? b.section.key : null;
+	};
+	const owners = new Map<string, string | null>(before.rows.map((r, i) => [r.id, ownerOf(i)]));
+	const sameOrder = before.rows.length === after.rows.length && before.rows.every((r, i) => r.id === after.rows[i].id);
+	const mine: (string | null)[] = [];
+	after.rows.forEach((r, i) => {
+		if (r.id === placed && section !== undefined) mine.push(section === INITIAL_KEY ? null : section);
+		else if (r.id === placed && !sameOrder) {
+			const next = after.rows[i + 1];
+			mine.push(i > 0 ? mine[i - 1] : next ? (owners.get(next.id) ?? null) : null);
+		} else mine.push(owners.has(r.id) ? owners.get(r.id)! : (mine[i - 1] ?? null));
+	});
+	let changed = false;
+	const out: SectionDraft[] = [];
+	for (const s of sections) {
+		const at = mine.indexOf(s.key);
+		if (at < 0) {
+			changed = true;
+			continue;
+		}
+		const first = entryKey(after.rows[at], at);
+		if (rowIndexOf(after, s.first) === at) out.push(s);
+		else {
+			changed = true;
+			out.push({ ...s, first });
+		}
+	}
+	return changed ? out : sections;
+}
+
 /** The sections as the editor draws them, from the workflow read: each starts at the editor key of its server step. */
 export function fromServerSections(list: WorkflowSection[] | null | undefined, ids: Map<string, string>): SectionDraft[] {
 	const editorOf = new Map<string, string>();
