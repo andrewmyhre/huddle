@@ -140,6 +140,16 @@ describe('the outputs form', () => {
 		expect((within(menu).getByRole('option', { name: 'Comment (text)' }) as HTMLOptionElement).value).toBe('steps.sign_off.output.comment');
 	});
 
+	it('does not offer the comment of a gate inside a for-each body (IMM-3253)', async () => {
+		list.mockResolvedValue([...steps, { id: 's5', name: 'Sign off', kind: 'approval', parent_step_id: 'loop', output_fields: [] }]);
+		render(WorkflowOutputs, { props: { orgID: 'o', workflowID: 'w', outputs: [], canManage: true } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Add output' }));
+		const menu = screen.getByLabelText(/Taken from/);
+		await waitFor(() => expect(list).toHaveBeenCalled());
+		await waitFor(() => expect(within(menu).getAllByRole('option').length).toBeGreaterThan(1));
+		expect(within(menu).queryByRole('option', { name: 'Comment (text)' })).toBeNull();
+	});
+
 	it('marks an output whose step was deleted and is read-only without manage rights', async () => {
 		const gone = { name: 'a', label: 'A', description: '', from: 'steps.deleted.output.x', type: 'text' as const };
 		render(WorkflowOutputs, { props: { orgID: 'o', workflowID: 'w', outputs: [gone], canManage: true } });
