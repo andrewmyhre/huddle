@@ -350,6 +350,8 @@ export interface SwitchEntry {
 }
 
 export interface SwitchJournal {
+	/** The workflow it journals: the name of the switch lock (applyPlan takes it when a plan has switches). */
+	workflowId?: string;
 	read(): SwitchEntry[];
 	/** The switches still to finish; none removes the entry. */
 	write(entries: SwitchEntry[]): void;
@@ -396,6 +398,7 @@ export function storedSwitches(workflowId: string, storage?: Pick<Storage, 'getI
 		}
 	};
 	return {
+		workflowId,
 		claim(owner, now, ttlMs) {
 			try {
 				const h = holder();
@@ -2348,6 +2351,29 @@ export async function applyPlan(
 	/** IMM-3261: false once the page that applies the plan is superseded; checked before each write. */
 	current?: () => boolean
 ): Promise<void> {
+	// IMM-3261: a plan with switches holds the switch lock for all of it, so a resume in another tab (which takes the
+	// same lock) waits or skips while this switch is live, and never sees its entry half written. The plans a resume
+	// itself applies have no `switching` and run under the lock the resume already holds.
+	const lockId = switches?.workflowId;
+	if (!switches || lockId === undefined || !ops.some((o) => o.op === 'create' && o.switching)) {
+		return applyPlanLocked(ops, saved, ids, stepsApi, linksApi, journal, groupsApi, switches, current);
+	}
+	const ran = await withSwitchLock(lockId, switches, () => applyPlanLocked(ops, saved, ids, stepsApi, linksApi, journal, groupsApi, switches, current), { wait: current ?? (() => true) });
+	if (!ran) throw new SaveFailed('Something went wrong. Please try again.');
+}
+
+async function applyPlanLocked(
+	ops: Op[],
+	saved: Saved,
+	ids: Ids,
+	stepsApi: WorkflowStepsRegistry,
+	linksApi: WorkflowLinksRegistry,
+	journal?: SaveJournal,
+	groupsApi?: WorkflowGroupsRegistry,
+	switches?: SwitchJournal,
+	/** IMM-3261: false once the page that applies the plan is superseded; checked before each write. */
+	current?: () => boolean
+): Promise<void> {
 	// IMM-3261: every switch of the plan is journalled before the plan's first write.
 	const starting = ops.flatMap((o) => (o.op === 'create' && o.switching ? [o.switching] : []));
 	if (switches && starting.length > 0) switches.write([...switches.read().filter((e) => !starting.some((m) => m.from === e.from)), ...starting]);
@@ -2693,24 +2719,38 @@ export async function resumeSwitches(
 const CLAIM_TTL = 30_000;
 
 /**
- * IMM-3261: runs `run` as the only resume of this workflow's switches: under a Web Lock when the browser has them,
- * else under a short claim (owner id and timestamp) in the journal. False, without running, when another page holds it.
+ * IMM-3261: runs `run` as the only holder of this workflow's switch lock: a switch's plan and a resume both take it.
+ * Whoever holds it is the live owner of the journal's entries: nobody else resumes, adopts or drops one while it is held.
+ * - With Web Locks (`navigator.locks`): the lock is held until `run` ends, and it goes with the tab if it dies.
+ * - Without them: a claim (owner id and timestamp) in the journal. An unexpired claim by another owner means "live,
+ *   leave it alone". A claim only outlasts a long plan if its owner keeps it fresh, so it is renewed every third of
+ *   its life while `run` goes (a holder that dies stops renewing and its claim expires after CLAIM_TTL).
+ * Without `wait` it is taken only if free: false, without running, when another page holds it. With `wait` (a plan, which
+ * must run) it waits for the holder, and gives up (false) when `wait()` goes false or, for a claim, after a TTL has gone
+ * by (any live holder has renewed since, so a claim that still blocks is not renewed and has expired by then).
  */
-export async function withSwitchLock(workflowId: string, journal: SwitchJournal, run: () => Promise<void>): Promise<boolean> {
+export async function withSwitchLock(workflowId: string, journal: SwitchJournal, run: () => Promise<void>, opts?: { wait: () => boolean }): Promise<boolean> {
 	const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
 	if (locks?.request) {
-		return locks.request(`huddle-switch:${workflowId}`, { ifAvailable: true }, async (lock) => {
+		return locks.request(`huddle-switch:${workflowId}`, opts ? {} : { ifAvailable: true }, async (lock) => {
 			if (!lock) return false;
+			if (opts && !opts.wait()) return false;
 			await run();
 			return true;
 		});
 	}
 	const owner = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-	if (!journal.claim?.(owner, Date.now(), CLAIM_TTL)) return false;
+	const started = Date.now();
+	while (!journal.claim?.(owner, Date.now(), CLAIM_TTL)) {
+		if (!opts || !journal.claim || !opts.wait() || Date.now() - started > CLAIM_TTL + 1000) return false;
+		await new Promise((r) => setTimeout(r, 250));
+	}
+	const renew = setInterval(() => journal.claim?.(owner, Date.now(), CLAIM_TTL), CLAIM_TTL / 3);
 	try {
 		await run();
 		return true;
 	} finally {
+		clearInterval(renew);
 		journal.release?.(owner);
 	}
 }
@@ -2727,33 +2767,41 @@ export async function settleSwitches(
 	state: { steps: WorkflowStep[]; groups: WorkflowGroup[] | null; editable: boolean },
 	current: () => boolean
 ): Promise<{ unfinished: boolean; attempted: boolean }> {
+	// Dropping an entry is a write to the journal, so it only happens under the lock: an entry whose owner holds the lock
+	// is live (its plan may not have written yet), and is neither resumed nor dropped here.
 	const sort = (entries: SwitchEntry[], steps: WorkflowStep[]) => {
 		const open = openSwitches(entries, steps);
 		const conflicts = conflictedSwitches(entries, steps);
 		if (current()) removeSwitches(journal, entries.filter((e) => !open.includes(e)).map((e) => e.from));
 		return { open, conflicts };
 	};
-	const first = sort(journal.read(), state.steps);
-	if (first.open.length === 0) return { unfinished: first.conflicts.length > 0, attempted: false };
-	if (!state.editable || state.groups === null) return { unfinished: true, attempted: false };
-	let unfinished = true;
+	const entries = journal.read();
+	if (entries.length === 0) return { unfinished: false, attempted: false };
+	const first = { open: openSwitches(entries, state.steps), conflicts: conflictedSwitches(entries, state.steps) };
+	let unfinished = first.open.length > 0 || first.conflicts.length > 0;
 	let attempted = false;
 	try {
-		await withSwitchLock(workflowId, journal, async () => {
-			attempted = true;
+		const ran = await withSwitchLock(workflowId, journal, async () => {
 			// Under the lock another page may have finished or changed it: the journal and the server are read again.
-			const [steps, links] = await Promise.all([apis.steps.list(), apis.links.list()]);
+			const resume = first.open.length > 0 && state.editable && state.groups !== null;
+			const [steps, links] = resume ? await Promise.all([apis.steps.list(), apis.links.list()]) : [state.steps, undefined];
 			if (!current()) return;
-			const now = sort(journal.read(), steps);
-			if (now.open.length === 0) {
-				unfinished = now.conflicts.length > 0;
+			const now = sort(resume ? journal.read() : entries, steps);
+			unfinished = now.conflicts.length > 0;
+			if (now.open.length === 0) return;
+			if (!resume || !links) {
+				unfinished = true;
 				return;
 			}
+			attempted = true;
+			unfinished = true;
 			await resumeSwitches(now.open, { steps: [...steps], links: [...links.links], groups: state.groups ?? [] }, apis.steps, apis.links, apis.groups, journal, current);
 			if (!current()) return;
 			removeSwitches(journal, now.open.map((e) => e.from));
 			unfinished = now.conflicts.length > 0;
 		});
+		// Held by a live owner: left alone, and the notice stands while an entry looks open.
+		if (!ran) attempted = false;
 	} catch {
 		// Left as it is, the journal kept: loaded as the server holds it, with the notice.
 	}

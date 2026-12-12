@@ -5,7 +5,7 @@ import type { WorkflowStepLink } from '$lib/api/workflowLinks';
 import type { WorkflowGroup } from '$lib/api/workflowGroups';
 import { steps as stepsOf, switchKind, updateStep, type CardKind, type Flow } from './flow';
 import { workflowStepsServer } from '$lib/testing/workflowStepsServer';
-import { applyPlan, conflictedSwitches, forgetGone, fromServer, goneRecords, markSaved, openSwitches, planSave, removeSwitches, resumeSwitches, settleSwitches, storedSwitches, type Ids, type Op, type Saved } from './serverFlow';
+import { applyPlan, conflictedSwitches, forgetGone, fromServer, goneRecords, markSaved, openSwitches, planSave, removeSwitches, resumeSwitches, settleSwitches, storedSwitches, type Ids, type SwitchEntry, type Op, type Saved } from './serverFlow';
 
 // IMM-3252: a step's type switch saved as a replacement on the fake server: create the new step, move every link and
 // answer link to it, remove the old one; what each direction keeps and drops; a failure part way, then a retry.
@@ -427,5 +427,124 @@ describe('a resume never changes or deletes what the person made (IMM-3261)', ()
 		const mid = w.server.state().links.filter((l) => l.from_step_id === 'a' && l.answer_id === null).map((l) => l.to_step_id);
 		expect(mid.sort()).toEqual([made.id, 'd'].sort());
 		expect(w.server.state().steps.some((s) => s.id === 'b')).toBe(false);
+	});
+});
+
+// IMM-3261: a switch that is live in one tab (its plan holds the switch lock) is left alone by a load in another.
+describe('a load in another tab leaves a live switch alone (IMM-3261)', () => {
+	afterEach(() => vi.unstubAllGlobals());
+
+	/** Web Locks as one browser has them: a named lock is held by one callback at a time; `ifAvailable` skips, else waits. */
+	function webLocks() {
+		const tails = new Map<string, Promise<unknown>>();
+		const held = new Set<string>();
+		return {
+			request: async (name: string, o: { ifAvailable?: boolean }, cb: (l: object | null) => Promise<boolean>) => {
+				if (o.ifAvailable && held.has(name)) return cb(null);
+				const before = tails.get(name) ?? Promise.resolve();
+				const mine = before.then(async () => {
+					held.add(name);
+					try {
+						return await cb({});
+					} finally {
+						held.delete(name);
+					}
+				});
+				tails.set(name, mine.catch(() => undefined));
+				return mine;
+			}
+		};
+	}
+
+	/** Pauses the first call of `names` on the steps api until `open()`. */
+	function gated(server: Server, names: string[]) {
+		let open!: () => void;
+		let reached!: () => void;
+		const gate = new Promise<void>((r) => (open = r));
+		const at = new Promise<void>((r) => (reached = r));
+		let done = false;
+		const steps = new Proxy(server.steps, {
+			get(t, p, r) {
+				const f = Reflect.get(t, p, r);
+				if (typeof f !== 'function' || !names.includes(String(p))) return f;
+				return async (...a: unknown[]) => {
+					if (!done) {
+						done = true;
+						reached();
+						await gate;
+					}
+					return f.apply(t, a);
+				};
+			}
+		});
+		return { steps, open, at };
+	}
+
+	for (const mode of ['navigator.locks', 'claim']) {
+		for (const [label, pause] of [['never started', 'patch'], ['started', 'create']] as const) {
+			it(`${mode}: tab B loads while tab A's plan is live (${label}): B neither resumes nor drops it; A's finish removes it`, async () => {
+				if (mode === 'navigator.locks') vi.stubGlobal('navigator', { locks: webLocks() });
+				const server = workflowStepsServer(graph().steps, graph().links);
+				const st = open(server);
+				edit(st, switchKind(st.flow, 'b', 'approval'));
+				const storage = memory();
+				const a = gated(server, [pause]);
+				const planA = applyPlan(plan(st), st.saved, st.ids, a.steps, server.links, undefined, server.groups, storedSwitches(W, storage));
+				await a.at;
+				// Tab B loads: the server as it is now, the journal A wrote.
+				const journalB = storedSwitches(W, storage);
+				expect(journalB.read()).toHaveLength(1);
+				const s = server.state();
+				const writes = server.calls.length;
+				const r = await settleSwitches(W, journalB, { steps: server.steps, links: server.links, groups: server.groups }, { steps: s.steps, groups: s.groups ?? [], editable: true }, () => true);
+				expect(r.attempted).toBe(false);
+				expect(server.calls.length).toBe(writes);
+				expect(journalB.read()).toHaveLength(1);
+				a.open();
+				await planA;
+				expect(journalB.read()).toEqual([]);
+				expect(server.state().steps.filter((x) => x.name === 'Review')).toHaveLength(1);
+				expect(review(server).kind).toBe('approval');
+			});
+		}
+	}
+
+	it('claim: a never-started entry whose owner holds an unexpired claim is not dropped, and an expired one is', async () => {
+		const server = workflowStepsServer(graph().steps, graph().links);
+		const st = open(server);
+		edit(st, switchKind(st.flow, 'b', 'approval'));
+		const storage = memory();
+		const journal = storedSwitches(W, storage);
+		journal.write([(plan(st).find((o) => o.op === 'create' && o.switching) as unknown as { switching: SwitchEntry }).switching]);
+		expect(journal.claim!('tab-a', Date.now(), 30_000)).toBe(true);
+		const s = server.state();
+		const run = () => settleSwitches(W, storedSwitches(W, storage), { steps: server.steps, links: server.links, groups: server.groups }, { steps: s.steps, groups: s.groups ?? [], editable: true }, () => true);
+		await run();
+		expect(journal.read()).toHaveLength(1);
+		journal.release!('tab-a');
+		expect(journal.claim!('tab-a', Date.now() - 60_000, 30_000)).toBe(true);
+		await run();
+		expect(journal.read()).toEqual([]);
+	});
+
+	it('claim: the claim is renewed while a long plan goes, so it outlasts its ttl', async () => {
+		vi.useFakeTimers();
+		try {
+			const server = workflowStepsServer(graph().steps, graph().links);
+			const st = open(server);
+			edit(st, switchKind(st.flow, 'b', 'approval'));
+			const storage = memory();
+			const a = gated(server, ['create']);
+			const planA = applyPlan(plan(st), st.saved, st.ids, a.steps, server.links, undefined, server.groups, storedSwitches(W, storage));
+			await vi.advanceTimersByTimeAsync(0);
+			await a.at;
+			await vi.advanceTimersByTimeAsync(100_000);
+			expect(storedSwitches(W, storage).claim!('tab-b', Date.now(), 30_000)).toBe(false);
+			a.open();
+			await planA;
+			expect(storedSwitches(W, storage).claim!('tab-b', Date.now(), 30_000)).toBe(true);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });
