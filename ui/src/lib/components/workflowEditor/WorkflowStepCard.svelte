@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { getContext } from 'svelte';
-	import { addOutcome, UNTITLED, type StepChange, type StepNode } from './flow';
+	import { addOutcome, UNTITLED, type StepChange, type StepNode, type Then, type ThenChoice } from './flow';
 	import type { ForEachCalls } from './calls';
 	import type { Unnamed } from './history';
 	import { PROMPT_HELP, type PromptHelp } from './prompts';
@@ -22,7 +22,9 @@
 		readonly = false,
 		onchange,
 		ondelete,
-		ondragstart
+		ondragstart,
+		thens,
+		onthen
 	}: {
 		step: StepNode;
 		calls?: ForEachCalls;
@@ -33,6 +35,9 @@
 		onchange: (change: StepChange, unnamed?: Unnamed) => void;
 		ondelete: () => void;
 		ondragstart?: (e: PointerEvent) => void;
+		/** IMM-3237: where each answer may lead, and an answer's target picked (see Outcomes). */
+		thens?: ThenChoice[];
+		onthen?: (outcomeId: string, then: Then) => void;
 	} = $props();
 
 	const help = getContext<PromptHelp | undefined>(PROMPT_HELP);
@@ -85,7 +90,7 @@
 	{/if}
 </div>
 {#if showOutcomes}
-	<Outcomes {readonly} mode="answers" keepOne={false} stepTitle={step.title} outcomes={step.outcomes} onchange={(outcomes, unnamed) => onchange({ outcomes }, unnamed)} />
+	<Outcomes {readonly} mode="answers" keepOne={false} stepTitle={step.title} outcomes={step.outcomes} onchange={(outcomes, unnamed) => onchange({ outcomes }, unnamed)} {thens} {onthen} />
 {/if}
 </div>
 

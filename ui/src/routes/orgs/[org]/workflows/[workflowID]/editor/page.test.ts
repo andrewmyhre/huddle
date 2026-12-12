@@ -3325,3 +3325,75 @@ describe('workflow editor page: approval steps (IMM-3230)', () => {
 		expect(screen.getByTestId('editor-run-bar').textContent).toContain('Run running');
 	}, 15000);
 });
+
+describe('workflow editor page: route by answer (IMM-3237)', () => {
+	const APPROVE = 'aaaaaaaa-0000-4000-8000-000000000001';
+	const CHANGES = 'aaaaaaaa-0000-4000-8000-000000000002';
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		orgsMock.mockResolvedValue([acme]);
+		localStorage.clear();
+		registry(vi.fn().mockResolvedValue(flow));
+	});
+
+	/** Plan, then a classic gate: Approve on to Ship (by Any), Request changes back to Plan, on the fake server. */
+	function setup() {
+		const gate = step('g', 'Sign off', 1, {
+			kind: 'approval',
+			prompt: 'Ship it?',
+			answers: [
+				{ id: APPROVE, label: 'Approve', condition: '' },
+				{ id: CHANGES, label: 'Request changes', condition: '' }
+			]
+		} as Partial<WorkflowStep>);
+		const server = workflowStepsServer(
+			[step('plan', 'Plan', 0, { prompt: 'Plan it' }), gate, step('ship', 'Ship', 2, { prompt: 'Ship it' })],
+			[link('l1', 'plan', 'g'), link('l2', 'g', 'ship'), { ...link('l3', 'g', 'plan'), answer_id: CHANGES }]
+		);
+		stepsMock.mockReturnValue(server.steps);
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		return server;
+	}
+
+	const then = (label: string) => screen.findByRole('combobox', { name: `Then, after ${label}` }) as Promise<HTMLSelectElement>;
+
+	it('loads a classic gate editable, saves a changed target as one link, and a reload then a save with no edit writes nothing', async () => {
+		const server = setup();
+		const { unmount } = render(Page);
+		const approve = await then('Approve');
+		expect(screen.queryByRole('note')).toBeNull();
+		expect(approve.value).toBe('next');
+		expect((await then('Request changes')).value).toBe('to:plan');
+		// Each answer says where it goes, so the gate does not claim every answer continues.
+		expect(screen.queryByTestId('gate-continues')).toBeNull();
+
+		await fireEvent.change(approve, { target: { value: 'end' } });
+		await waitFor(() => expect(server.calls).toEqual([['link', 'g', APPROVE, null]]));
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+		unmount();
+
+		const writes = server.calls.length;
+		render(Page);
+		expect((await then('Approve')).value).toBe('end');
+		expect((await then('Request changes')).value).toBe('to:plan');
+		await fireEvent.blur(window);
+		await new Promise((r) => setTimeout(r, 50));
+		expect(server.calls.length).toBe(writes);
+	});
+
+	it('undoes and redoes a target change, saving each', async () => {
+		const server = setup();
+		render(Page);
+		const changes = await then('Request changes');
+		await fireEvent.change(changes, { target: { value: 'next' } });
+		await waitFor(() => expect(server.state().links.some((l) => l.answer_id === CHANGES)).toBe(false));
+		const tools = within(screen.getByRole('group', { name: 'Editor' }));
+		await fireEvent.click(tools.getByRole('button', { name: 'Undo' }));
+		await waitFor(() => expect(server.state().links.find((l) => l.answer_id === CHANGES)?.to_step_id).toBe('plan'));
+		expect((await then('Request changes')).value).toBe('to:plan');
+		await fireEvent.click(tools.getByRole('button', { name: 'Redo' }));
+		await waitFor(() => expect(server.state().links.some((l) => l.answer_id === CHANGES)).toBe(false));
+	});
+});
