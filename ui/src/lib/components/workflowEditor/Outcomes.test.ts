@@ -460,4 +460,57 @@ describe('outputs as nodes (IMM-3250)', () => {
 		render(Outcomes, { stepTitle: 'Sign off', mode: 'fields', outcomes: implicit(field('r', 'Risk')), onchange: vi.fn(), stepId: 'g' });
 		expect(screen.queryByTestId('output-node')).toBeNull();
 	});
+
+	it('sets the outputs side by side in one row, each its label, fields and node stacked, "other" the last column', () => {
+		render(Outcomes, { stepTitle: 'Triage', stepId: 't', outcomes: [named('o1', 'Approved', field('s', 'Summary')), named('o2', 'Rejected')], onchange: vi.fn(), own: true, ownThen: 'end', ownThens: choices, thens: choices, onthen: vi.fn() });
+		const row = document.querySelector<HTMLElement>('.cols')!;
+		expect([...row.children].map((c) => c.getAttribute('aria-label'))).toEqual(['Output Approved', 'Output Rejected', 'Other output of Triage']);
+		// The row runs across and wraps; each column stacks and centres, its node pushed to the foot on the bottom edge.
+		expect(source).toMatch(/\.cols \{[^}]*display: flex;[^}]*flex-wrap: wrap;[^}]*justify-content: center;/);
+		expect(source).toMatch(/\.outcome \{[^}]*flex: 1 1 0;[^}]*flex-direction: column;[^}]*align-items: center;/);
+		expect(source).toMatch(/\.node-row \{[^}]*margin-top: auto;/);
+		// Three columns keep the card's usual width; a fourth lets it grow, so 4 to 6 outputs stay on one row.
+		expect(row.classList.contains('wide')).toBe(false);
+		expect(source).toMatch(/:global\(\.step:has\(\.outcomes > \.cols\.wide\)\) \{\s*max-width: max\(var\(--node-max, 24rem\), 44rem\);/);
+		cleanup();
+		render(Outcomes, { stepTitle: 'Triage', outcomes: ['a', 'b', 'c', 'd'].map((x) => named(x, x.toUpperCase())), onchange: vi.fn() });
+		expect(document.querySelector('.cols')!.classList.contains('wide')).toBe(true);
+	});
+
+	it('merges the lines from each node that goes on to the next step under the card’s centre', async () => {
+		// jsdom lays nothing out: the section 0-300 across, its bottom edge (the merge's top) at 100, and three nodes along
+		// it, centres 50, 150 and 250, 82-98 down. The first two go on; the third ends the run.
+		vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+			const el = this as HTMLElement;
+			const at = (left: number, top: number, width: number, height: number) => ({ x: left, y: top, left, top, width, height, right: left + width, bottom: top + height, toJSON: () => ({}) }) as DOMRect;
+			const x = { 't:o1': 42, 't:o2': 142, 't:o3': 242 }[el.dataset?.route ?? ''];
+			if (x !== undefined) return at(x, 82, 16, 16);
+			if (el.dataset?.testid === 'outcomes') return at(0, 0, 300, 100);
+			if (el.getAttribute('data-testid') === 'output-merge') return at(0, 100, 300, 1);
+			return at(0, 0, 0, 0);
+		});
+		const outcomes = [{ ...named('o1', 'A'), then: 'next' as const }, named('o2', 'B'), { ...named('o3', 'C'), then: 'end' as const }];
+		render(Outcomes, { stepTitle: 'Triage', stepId: 't', outcomes, onchange: vi.fn(), thens: choices, onthen: vi.fn() });
+		const path = () => screen.getByTestId('output-merge').querySelector('path')?.getAttribute('d');
+		// Each down to MERGE (6) under the edge, then one line across from the leftmost to the centre (150).
+		await vi.waitFor(() => expect(path()).toBe('M50 -2V6M150 -2V6M50 6H150'));
+		vi.restoreAllMocks();
+	});
+
+	it('draws merge lines only from the bottom line of a row that wrapped, never across the labels below', async () => {
+		// A, B and C wrapped: A on the line above (its node 40 higher), B and C on the bottom edge; all three go on.
+		vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+			const el = this as HTMLElement;
+			const at = (left: number, top: number, width: number, height: number) => ({ x: left, y: top, left, top, width, height, right: left + width, bottom: top + height, toJSON: () => ({}) }) as DOMRect;
+			const n = { 't:o1': at(142, 42, 16, 16), 't:o2': at(42, 82, 16, 16), 't:o3': at(242, 82, 16, 16) }[el.dataset?.route ?? ''];
+			if (n) return n;
+			if (el.dataset?.testid === 'outcomes') return at(0, 0, 300, 100);
+			if (el.getAttribute('data-testid') === 'output-merge') return at(0, 100, 300, 1);
+			return at(0, 0, 0, 0);
+		});
+		render(Outcomes, { stepTitle: 'Triage', stepId: 't', outcomes: [named('o1', 'A'), named('o2', 'B'), named('o3', 'C')], onchange: vi.fn(), thens: choices, onthen: vi.fn() });
+		const path = () => screen.getByTestId('output-merge').querySelector('path')?.getAttribute('d');
+		await vi.waitFor(() => expect(path()).toBe('M50 -2V6M250 -2V6M50 6H250'));
+		vi.restoreAllMocks();
+	});
 });

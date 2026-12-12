@@ -115,9 +115,9 @@
 	 * IMM-3238: each outcome, answer or step's own route that leads somewhere other than next is drawn over the graph
 	 * (branches.ts): a forward jump runs down a lane on the right of its scope into the target row's right edge, a loop
 	 * back up a lane on the left into its left edge, and End is a short stub with a bar beside the card. IMM-3250: each
-	 * starts at its output node (OutputNode, centred under the output's label and fields) and runs out sideways past the
-	 * card's edge. Lanes sit outside the widest row of the scope, one per connector where spans touch, so they never
-	 * cross a card; a source in the middle of a sequential group leaves through the gap under its row. A for-each body's
+	 * starts at its output node (OutputNode, one of a row along the card's bottom edge, under its label and fields),
+	 * drops below the card and runs out sideways past its edge. Lanes sit outside the widest row of the scope, one per
+	 * connector where spans touch, so they never cross a card; a source in the middle of a sequential group leaves through the gap under its row. A for-each body's
 	 * lanes run inside its frame, which widens for them, and its outer scope's lanes outside it. Each is labelled with
 	 * its outcome's name. On a phone, or when the lanes do not fit beside the cards, nothing is drawn: each node says its
 	 * target as text ("→ Plan", BranchView `textTargets`). Hovering a connector or a node highlights the target card; in
@@ -217,7 +217,8 @@
 
 	const LANE = 10;
 	const ROOM = 12;
-	/** IMM-3238: how far below its row a mid-group exit runs, stepped by lane (back half a step lower) so none share a y. */
+	/** IMM-3238: how far below its row a mid-group exit runs, stepped by lane (back half a step lower) so none share a y.
+	 * IMM-3250: a card's own exits drop 2 steps below it (clear of the next-step merge, one step down), then one per rank. */
 	const EXIT = 6;
 	/** IMM-3238: the longest wait for the cards' move animations (animate:flip, 160ms) before measuring again anyway. */
 	const SETTLE_MS = 400;
@@ -256,8 +257,27 @@
 		const routes = [...wrap.querySelectorAll<HTMLElement>('[data-route]')];
 		const out: Drawn[] = [];
 		let fits = true;
+		// IMM-3250: a card's nodes sit side by side along its bottom edge, so each connector drops from its node to below
+		// the card before it turns. Each card's exits on one side (right: a jump or End, left: a loop) are ranked from that
+		// side inwards, and a nearer one turns higher, so a turn never runs under a node whose own line drops further.
+		const srcOf = (b: Branch) => routes.find((el) => el.dataset.route === b.key);
+		const rightward = (b: Branch) => b.kind !== 'back';
+		const rank = new Map<string, number>();
+		const sides = new Map<string, { b: Branch; x: number }[]>();
 		for (const b of branchesNow) {
-			const src = routes.find((el) => el.dataset.route === b.key);
+			const src = srcOf(b);
+			const cellId = src?.closest<HTMLElement>('[data-step-id]')?.dataset.stepId;
+			if (!src || cellId === undefined) continue;
+			const r = rel(src);
+			const k = `${cellId} ${rightward(b) ? 'r' : 'l'}`;
+			sides.set(k, [...(sides.get(k) ?? []), { b, x: (r.left + r.right) / 2 }]);
+		}
+		for (const list of sides.values()) {
+			list.sort((p, q) => (rightward(p.b) ? q.x - p.x : p.x - q.x));
+			list.forEach((p, i) => rank.set(p.b.key, i));
+		}
+		for (const b of branchesNow) {
+			const src = srcOf(b);
 			const cell = src?.closest<HTMLElement>('[data-step-id]');
 			const row = src?.closest<HTMLElement>('[data-row-id]');
 			if (!src || !cell || !row) continue;
@@ -269,13 +289,15 @@
 			const cells = [...row.querySelectorAll<HTMLElement>(':scope > [data-step-id]')].map(rel);
 			const lastRight = Math.max(c.right, ...cells.map((x) => x.right));
 			const firstLeft = Math.min(c.left, ...cells.map((x) => x.left));
-			const sy = (s.top + s.bottom) / 2;
+			const sx = (s.left + s.right) / 2;
+			// IMM-3250: below the card, clear of the lines merging into the next step (Outcomes, MERGE under the card).
+			const drop = Math.max(c.bottom, s.bottom) + 2 * EXIT + (rank.get(b.key) ?? 0) * EXIT;
 			if (b.kind === 'end') {
-				const x = c.right;
-				// IMM-3250: from the node out past the card's right edge. Labelled with the outcome's name, "End" kept as the
-				// marker; shown only for the last card of its row, where it has room. A step in the middle of a group carries
-				// it on its node instead (its accessible name and tooltip).
-				out.push({ b, line: `M${s.right} ${sy}H${x + ROOM}`, head: `M${x + ROOM} ${sy - 5}v10`, lx: x + ROOM + 4, ly: sy + 4, anchor: 'start', end: c.right >= lastRight - 2 });
+				const x = c.right + ROOM;
+				// IMM-3250: down from the node, then out past the card's right edge. Labelled with the outcome's name, "End"
+				// kept as the marker; shown only for the last card of its row, where it has room. A step in the middle of a
+				// group carries it on its node instead (its accessible name and tooltip).
+				out.push({ b, line: `M${sx} ${s.bottom}V${drop}H${x}`, head: `M${x} ${drop - 5}v10`, lx: x + 4, ly: drop + 4, anchor: 'start', end: c.right >= lastRight - 2 });
 				continue;
 			}
 			const target = rowEls.find((el) => el.dataset.rowId === b.targetRow);
@@ -290,15 +312,15 @@
 				const lane = Math.max(...boxes.map((x) => x.right)) + ROOM + b.lane * LANE;
 				if (base.width > 0 && lane > base.width - 2) fits = false;
 				if (frame && lane > frame.right - 2) fits = false;
-				const exit = c.right < lastRight - 2 ? `h6V${r.bottom + EXIT + b.lane * EXIT}` : '';
-				// IMM-3250: from the node's right side, out past the card's edge.
-				out.push({ b, line: `M${s.right} ${sy}H${c.right}${exit}H${lane}V${ty}H${t.right}`, head: `M${t.right} ${ty}l7 -4v8z`, lx: c.right + 4, ly: sy - 4, anchor: 'start', end: false });
+				// IMM-3250: down from the node, under the row when a card is to its right, then across to the lane.
+				const y = c.right < lastRight - 2 ? r.bottom + EXIT + b.lane * EXIT : drop;
+				out.push({ b, line: `M${sx} ${s.bottom}V${y}H${lane}V${ty}H${t.right}`, head: `M${t.right} ${ty}l7 -4v8z`, lx: c.right + 4, ly: y - 3, anchor: 'start', end: false });
 			} else {
 				const lane = Math.min(...boxes.map((x) => x.left)) - ROOM - b.lane * LANE;
 				if (base.width > 0 && lane < 2) fits = false;
 				if (frame && lane < frame.left + 2) fits = false;
-				const exit = c.left > firstLeft + 2 ? `h-6V${r.bottom + EXIT + b.lane * EXIT + EXIT / 2}` : '';
-				out.push({ b, line: `M${s.left} ${sy}H${c.left}${exit}H${lane}V${ty}H${t.left}`, head: `M${t.left} ${ty}l-7 -4v8z`, lx: c.left - 4, ly: sy - 4, anchor: 'end', end: false });
+				const y = c.left > firstLeft + 2 ? r.bottom + EXIT + b.lane * EXIT + EXIT / 2 : drop + EXIT / 2;
+				out.push({ b, line: `M${sx} ${s.bottom}V${y}H${lane}V${ty}H${t.left}`, head: `M${t.left} ${ty}l-7 -4v8z`, lx: c.left - 4, ly: y - 3, anchor: 'end', end: false });
 			}
 		}
 		cramped = !fits;

@@ -24,8 +24,9 @@
 	 * `reserved` refuses a name with a reason shown under it (a gate's comment).
 	 *
 	 * IMM-3237: with `thens`, each named outcome (or answer) may lead somewhere of its own: Next, End, or a row entry of
-	 * the step's scope to go to or loop back to. IMM-3250: each output is drawn as its label, its fields, then a circular
-	 * node (OutputNode) centred under them, where its connector starts and whose menu picks its target; `stepId` keys its
+	 * the step's scope to go to or loop back to. IMM-3250: the outputs sit side by side in a row along the card's
+	 * bottom edge, centred as a group; each is a column of its label, its fields, then a circular node (OutputNode) on
+	 * the bottom edge, where its connector starts and whose menu picks its target; `stepId` keys its
 	 * route, so FlowGraph draws its branch from the node. The word is Output in the editor (Answer for a gate's), though
 	 * the model still calls them outcomes. With `own`, the step's own (Any) route is a node too: the implicit output's,
 	 * unlabelled, or beside named outputs a subtle "other" node, shown only while it has a target of its own (or once
@@ -113,6 +114,64 @@
 	/** IMM-3250: on a Repeat's last step, the until answer leaves and every other output goes back to the first step. */
 	const repeatOf = (o: Outcome | null) => (!repeatRoute ? undefined : o !== null && o.label !== null && o.id === repeatRoute.until ? ('leave' as const) : { back: repeatRoute.first, name: repeatRoute.name });
 	const routeOf = (o: Outcome) => (stepId === undefined ? undefined : routeKey(stepId, o.label === null ? null : o.id));
+	/** IMM-3250: the columns in the row: each output, and "other" when shown. Past 3, the card may grow wider (see the CSS). */
+	const cols = $derived(outcomes.length + (nodes && showOther ? 1 : 0));
+
+	/** IMM-3250: how far under the card the lines from the next-step nodes meet, on their way down the centre to the next step. */
+	const MERGE = 6;
+	let mergeEl: SVGSVGElement | undefined = $state();
+	/** IMM-3250: the merge lines (an SVG path in the merge's own box, which starts at the section's bottom edge), or ''. */
+	let merge = $state('');
+
+	/**
+	 * IMM-3250: from each node that goes on to the next step, a line down to MERGE under the card, then across to the
+	 * card's centre, where the line into the next step starts. Measured, since the columns are as wide as their contents.
+	 */
+	function measureMerge() {
+		if (!root || !mergeEl) {
+			merge = '';
+			return;
+		}
+		const at = mergeEl.getBoundingClientRect();
+		const box = root.getBoundingClientRect();
+		const cx = (box.left + box.right) / 2 - at.left;
+		const all = [...root.querySelectorAll<HTMLElement>('[data-testid="output-node"]')].map((el) => {
+			const r = el.getBoundingClientRect();
+			return { x: (r.left + r.right) / 2 - at.left, y: r.bottom - at.top, next: el.dataset.thenKind === 'next' };
+		});
+		// A row that wrapped (more outputs than fit) leaves some nodes above others: only the bottom line's are drawn, so
+		// no line crosses the labels below them.
+		const foot = Math.max(...all.map((p) => p.y));
+		const pts = all.filter((p) => p.next && p.y >= foot - 2);
+		if (pts.length === 0) {
+			merge = '';
+			return;
+		}
+		const lo = Math.min(cx, ...pts.map((p) => p.x));
+		const hi = Math.max(cx, ...pts.map((p) => p.x));
+		merge = pts.map((p) => `M${p.x} ${p.y}V${MERGE}`).join('') + (hi - lo > 0.5 ? `M${lo} ${MERGE}H${hi}` : '');
+	}
+
+	$effect(() => {
+		void outcomes;
+		void ownThen;
+		void showOther;
+		void thens;
+		void repeatRoute;
+		void readonly;
+		let live = true;
+		tick().then(() => live && measureMerge());
+		return () => {
+			live = false;
+		};
+	});
+
+	onMount(() => {
+		if (typeof ResizeObserver === 'undefined' || !root) return;
+		const ro = new ResizeObserver(() => measureMerge());
+		ro.observe(root);
+		return () => ro.disconnect();
+	});
 
 	async function askOther() {
 		otherAsked = true;
@@ -349,100 +408,107 @@
 
 <section class="outcomes" class:answers={mode === 'answers'} aria-label="{mode === 'answers' ? 'Answers' : mode === 'fields' ? 'Values to fill in' : 'Outputs'} of {stepTitle}" data-testid={mode === 'outcomes' ? 'outcomes' : `gate-${mode}`} bind:this={root}>
 	{#if mode === 'fields'}<p class="caption">The person fills in</p>{/if}
-	{#each outcomes as o, i (o.id)}
-		<div class="outcome" class:named={o.label !== null} role="group" aria-label={o.label === null ? `Fields of ${stepTitle}` : `${Noun} ${outcomeName(o)}`} data-testid="outcome">
-			{#if o.label !== null}
-				<!-- svelte-ignore a11y_no_static_element_interactions -->
-				<div class="head" class:selected={selected === o.id} onpointerdown={() => (selected = o.id)}>
-					{#if readonly}
-						<span class="label text" class:unset={!o.label}>{outcomeName(o)}</span>
-					{:else if isEditing('outcome', o.id)}
-						<input bind:this={input} bind:value={draft} class="label input" size={Math.max(8, draft.length + 1)} aria-label="{Noun} name" aria-invalid={clash !== ''} aria-describedby="{uid}-clash" placeholder={Noun} oninput={() => (clash = '')} onkeydown={key} onblur={() => commit(true)} />
-						<span id="{uid}-clash" class="visually-hidden" aria-live="polite">{clash}</span>
-					{:else}
-						<button type="button" class="label editable" class:unset={!o.label} aria-label="Edit {noun}: {outcomeName(o)}" onclick={() => edit('outcome', o.id, o.label ?? '')}>{outcomeName(o)}</button>
-					{/if}
-					{#if !readonly && removable}
-						<span class="head-tools">
-							<button type="button" class="tool remove" onpointerdown={keepFocus} aria-label="Remove {noun} {outcomeName(o)}" onclick={() => remove('outcome', o.id)}>
-								<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
-							</button>
-						</span>
-					{/if}
-				</div>
-			{/if}
-			{#if o.fields.length > 0}
-				<ul class="fields" aria-label="Fields">
-					{#each o.fields as f (f.id)}
-						<li class="field" class:selected={selected === f.id} data-testid="output-field" data-type={f.type} onpointerdown={() => (selected = f.id)}>
-							{#if readonly}
-								<span class="name text" class:unset={!f.label}>{nameOf(f)}</span>
-							{:else if isEditing('field', f.id)}
-								<input bind:this={input} bind:value={draft} class="name input" size={Math.max(8, draft.length + 1)} aria-label="Field name" aria-invalid={clash !== ''} aria-describedby="{uid}-clash" placeholder="Name" oninput={() => (clash = '')} onkeydown={key} onblur={() => commit(true)} />
-								<span id="{uid}-clash" class="visually-hidden" aria-live="polite">{clash}</span>
-								{#if refused}<span class="refused" role="alert">{refused}</span>{/if}
-							{:else}
-								<button type="button" class="name editable" class:unset={!f.label} aria-label="Edit field: {nameOf(f)}, {labelOf(f.type)}" onclick={() => edit('field', f.id, f.label)}>{nameOf(f)}</button>
-							{/if}
-							<span class="sep" aria-hidden="true">·</span>
-							<span class="mark" title={labelOf(f.type)} aria-hidden="true">{markOf(f.type)}</span>
-							{#if f.variable && variables}
-								<!-- IMM-3234: a promoted field reads as the variable later steps use. -->
-								{@const vname = variables.name(f.id)}
-								<span class="var-mark" data-testid="variable-mark" title="Variable: later steps read it as {`{{${vname}}}`}">{`{{${vname}}}`}</span>
-							{/if}
-							{#if varRefused?.id === f.id}<span class="refused" role="alert">{varRefused.text}</span>{/if}
-							{#if !readonly}
-								<div class="tools" role="toolbar" aria-label="Field {nameOf(f)}">
-									{#each OUTPUT_TYPES as t (t.value)}
-										<button type="button" class="tool" onpointerdown={keepFocus} aria-pressed={f.type === t.value} aria-label="{t.label} field" onclick={() => retype(f.id, t.value)}>{t.label}</button>
-									{/each}
-									<!-- IMM-3191: a named outcome's list is missing when another outcome is chosen, so no for-each over it. -->
-									{#if f.type === 'list' && o.label === null && onforeach}
-										<button type="button" class="tool foreach" onpointerdown={keepFocus} aria-label="For each item of {nameOf(f)}" title="Run a workflow once for each item of this list" onclick={() => onforeach(f.id)}>⟳ For each</button>
-									{/if}
-									{#if variables}
-										<!-- IMM-3234: promote to a workflow variable; disabled on a yielding step, saying why. -->
-										{@const off = !f.variable && variables.blocked !== ''}
-										<button
-											type="button"
-											class="tool variable"
-											onpointerdown={keepFocus}
-											aria-pressed={f.variable === true}
-											aria-disabled={off || undefined}
-											aria-label="Make {nameOf(f)} a variable"
-											title={off ? variables.blocked : f.variable ? 'A variable: later steps read it by its name. Press to stop.' : 'Make a variable: later steps read it as {{name}}'}
-											onclick={() => !off && toggleVariable(f.id)}>Make variable</button>
-									{/if}
-									<button type="button" class="tool remove" onpointerdown={keepFocus} aria-label="Remove field {nameOf(f)}" onclick={() => remove('field', f.id)}>
-										<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
-									</button>
-								</div>
-							{/if}
-						</li>
-					{/each}
-				</ul>
-			{/if}
-			{#if !readonly && mode !== 'answers'}
-				<button type="button" class="ghost ghost-field" onpointerdown={keepFocus} aria-label={o.label === null ? `Add a field to ${stepTitle}` : `Add a field to output ${outcomeName(o)}`} onclick={() => addField(o.id)}>+ field</button>
-			{/if}
-			{#if nodes && (o.label !== null || own)}
-				<!-- IMM-3250: the output's node, under its label and fields: where its connector starts, and its target menu. -->
-				<div class="node-row" class:edge={i === outcomes.length - 1 && !showOther} data-testid="output-port">
-					<OutputNode name={nodeName(o)} value={thenOf(o)} choices={choicesOf(o)} {readonly} route={routeOf(o)} repeat={repeatOf(o)} onthen={onthen ? (t) => onthen(o.label === null ? null : o.id, t) : undefined} />
-				</div>
-			{/if}
-		</div>
-	{/each}
-	{#if nodes && showOther}
-		<!-- IMM-3250: the step's own (Any) route beside named outputs: any other answer, a missing one, or none. It sits below
-		     the named outputs, not beside them: the outputs stack one per row, so a row of its own keeps it in that column. -->
-		<div class="outcome other" role="group" aria-label="Other output of {title}" data-testid="other-output">
-			<p class="other-label">other</p>
-			<div class="node-row edge" data-testid="output-port">
-				<OutputNode name="Other output of {title}" value={ownThen} choices={ownThens} {readonly} subtle route={stepId === undefined ? undefined : routeKey(stepId, null)} repeat={repeatOf(null)} onthen={onthen ? (t) => onthen(null, t) : undefined} />
+	<!-- IMM-3250: the outputs side by side along the card's bottom edge, each its label, its fields, then its node. -->
+	<div class="cols" class:wide={cols > 3}>
+		{#each outcomes as o (o.id)}
+			<div class="outcome" class:named={o.label !== null} role="group" aria-label={o.label === null ? `Fields of ${stepTitle}` : `${Noun} ${outcomeName(o)}`} data-testid="outcome">
+				{#if o.label !== null}
+					<!-- svelte-ignore a11y_no_static_element_interactions -->
+					<div class="head" class:selected={selected === o.id} onpointerdown={() => (selected = o.id)}>
+						{#if readonly}
+							<span class="label text" class:unset={!o.label}>{outcomeName(o)}</span>
+						{:else if isEditing('outcome', o.id)}
+							<input bind:this={input} bind:value={draft} class="label input" size={Math.max(8, draft.length + 1)} aria-label="{Noun} name" aria-invalid={clash !== ''} aria-describedby="{uid}-clash" placeholder={Noun} oninput={() => (clash = '')} onkeydown={key} onblur={() => commit(true)} />
+							<span id="{uid}-clash" class="visually-hidden" aria-live="polite">{clash}</span>
+						{:else}
+							<button type="button" class="label editable" class:unset={!o.label} aria-label="Edit {noun}: {outcomeName(o)}" onclick={() => edit('outcome', o.id, o.label ?? '')}>{outcomeName(o)}</button>
+						{/if}
+						{#if !readonly && removable}
+							<span class="head-tools">
+								<button type="button" class="tool remove" onpointerdown={keepFocus} aria-label="Remove {noun} {outcomeName(o)}" onclick={() => remove('outcome', o.id)}>
+									<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
+								</button>
+							</span>
+						{/if}
+					</div>
+				{/if}
+				{#if o.fields.length > 0}
+					<ul class="fields" aria-label="Fields">
+						{#each o.fields as f (f.id)}
+							<li class="field" class:selected={selected === f.id} data-testid="output-field" data-type={f.type} onpointerdown={() => (selected = f.id)}>
+								{#if readonly}
+									<span class="name text" class:unset={!f.label}>{nameOf(f)}</span>
+								{:else if isEditing('field', f.id)}
+									<input bind:this={input} bind:value={draft} class="name input" size={Math.max(8, draft.length + 1)} aria-label="Field name" aria-invalid={clash !== ''} aria-describedby="{uid}-clash" placeholder="Name" oninput={() => (clash = '')} onkeydown={key} onblur={() => commit(true)} />
+									<span id="{uid}-clash" class="visually-hidden" aria-live="polite">{clash}</span>
+									{#if refused}<span class="refused" role="alert">{refused}</span>{/if}
+								{:else}
+									<button type="button" class="name editable" class:unset={!f.label} aria-label="Edit field: {nameOf(f)}, {labelOf(f.type)}" onclick={() => edit('field', f.id, f.label)}>{nameOf(f)}</button>
+								{/if}
+								<span class="sep" aria-hidden="true">·</span>
+								<span class="mark" title={labelOf(f.type)} aria-hidden="true">{markOf(f.type)}</span>
+								{#if f.variable && variables}
+									<!-- IMM-3234: a promoted field reads as the variable later steps use. -->
+									{@const vname = variables.name(f.id)}
+									<span class="var-mark" data-testid="variable-mark" title="Variable: later steps read it as {`{{${vname}}}`}">{`{{${vname}}}`}</span>
+								{/if}
+								{#if varRefused?.id === f.id}<span class="refused" role="alert">{varRefused.text}</span>{/if}
+								{#if !readonly}
+									<div class="tools" role="toolbar" aria-label="Field {nameOf(f)}">
+										{#each OUTPUT_TYPES as t (t.value)}
+											<button type="button" class="tool" onpointerdown={keepFocus} aria-pressed={f.type === t.value} aria-label="{t.label} field" onclick={() => retype(f.id, t.value)}>{t.label}</button>
+										{/each}
+										<!-- IMM-3191: a named outcome's list is missing when another outcome is chosen, so no for-each over it. -->
+										{#if f.type === 'list' && o.label === null && onforeach}
+											<button type="button" class="tool foreach" onpointerdown={keepFocus} aria-label="For each item of {nameOf(f)}" title="Run a workflow once for each item of this list" onclick={() => onforeach(f.id)}>⟳ For each</button>
+										{/if}
+										{#if variables}
+											<!-- IMM-3234: promote to a workflow variable; disabled on a yielding step, saying why. -->
+											{@const off = !f.variable && variables.blocked !== ''}
+											<button
+												type="button"
+												class="tool variable"
+												onpointerdown={keepFocus}
+												aria-pressed={f.variable === true}
+												aria-disabled={off || undefined}
+												aria-label="Make {nameOf(f)} a variable"
+												title={off ? variables.blocked : f.variable ? 'A variable: later steps read it by its name. Press to stop.' : 'Make a variable: later steps read it as {{name}}'}
+												onclick={() => !off && toggleVariable(f.id)}>Make variable</button>
+										{/if}
+										<button type="button" class="tool remove" onpointerdown={keepFocus} aria-label="Remove field {nameOf(f)}" onclick={() => remove('field', f.id)}>
+											<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
+										</button>
+									</div>
+								{/if}
+							</li>
+						{/each}
+					</ul>
+				{/if}
+				{#if !readonly && mode !== 'answers'}
+					<button type="button" class="ghost ghost-field" onpointerdown={keepFocus} aria-label={o.label === null ? `Add a field to ${stepTitle}` : `Add a field to output ${outcomeName(o)}`} onclick={() => addField(o.id)}>+ field</button>
+				{/if}
+				{#if nodes && (o.label !== null || own)}
+					<!-- IMM-3250: the output's node, under its label and fields: where its connector starts, and its target menu. -->
+					<div class="node-row" data-testid="output-port">
+						<OutputNode name={nodeName(o)} value={thenOf(o)} choices={choicesOf(o)} {readonly} route={routeOf(o)} repeat={repeatOf(o)} onthen={onthen ? (t) => onthen(o.label === null ? null : o.id, t) : undefined} />
+					</div>
+				{/if}
 			</div>
-		</div>
+		{/each}
+		{#if nodes && showOther}
+			<!-- IMM-3250: the step's own (Any) route beside named outputs: any other answer, a missing one, or none. One more
+			     column at the end of the row. -->
+			<div class="outcome other" role="group" aria-label="Other output of {title}" data-testid="other-output">
+				<p class="other-label">other</p>
+				<div class="node-row" data-testid="output-port">
+					<OutputNode name="Other output of {title}" value={ownThen} choices={ownThens} {readonly} subtle route={stepId === undefined ? undefined : routeKey(stepId, null)} repeat={repeatOf(null)} onthen={onthen ? (t) => onthen(null, t) : undefined} />
+				</div>
+			</div>
+		{/if}
+	</div>
+	{#if nodes}
+		<!-- IMM-3250: the lines from each node that goes on to the next step, merging under the card's centre. -->
+		<svg class="merge" aria-hidden="true" data-testid="output-merge" bind:this={mergeEl}>{#if merge}<path d={merge} />{/if}</svg>
 	{/if}
 	{#if !readonly && mode !== 'fields'}
 		<div class="ghost-outcome-wrap">
@@ -470,8 +536,43 @@
 		box-shadow: 0 1px 2px var(--shadow);
 	}
 
+	/* IMM-3250: the outputs side by side, spread across the card and centred as a group. A card with more than three
+	   columns may grow wider than the graph's usual maximum, so 4 to 6 outputs stay on one row with every node on the
+	   bottom edge; past that the row wraps. On a phone the card keeps the maximum and the columns narrow instead. */
+	.cols {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: center;
+		align-items: stretch;
+		column-gap: 0.25rem;
+	}
+
+	:global(.step:has(.outcomes > .cols.wide)) {
+		max-width: max(var(--node-max, 24rem), 44rem);
+	}
+
+	/* IMM-3250: one output's column: its label, its fields and its node, stacked and centred. The node is pushed to the
+	   column's foot, so every node in the row sits on the same line along the bottom edge. */
 	.outcome {
-		padding: 0.25rem 0.5rem 0;
+		display: flex;
+		flex: 1 1 0;
+		flex-direction: column;
+		align-items: center;
+		box-sizing: border-box;
+		min-width: 5rem;
+		max-width: 100%;
+		padding: 0.25rem 0.25rem 0;
+	}
+
+	/* On a phone the columns are narrower, so 6 outputs still fit one row on a 390px screen. */
+	@media (max-width: 40rem) {
+		:global(.step:has(.outcomes > .cols.wide)) {
+			max-width: var(--node-max, 24rem);
+		}
+
+		.outcome {
+			min-width: 3.5rem;
+		}
 	}
 
 	/* IMM-3230: a gate's answers have no + field under them, so each keeps its own bottom space. */
@@ -496,10 +597,6 @@
 		flex-basis: 100%;
 		color: var(--red);
 		font-size: var(--text-s);
-	}
-
-	.outcome + .outcome {
-		border-top: 1px solid var(--divider);
 	}
 
 	/* IMM-3250: a named output's label, centred over its fields and its node, in the output colour. */
@@ -541,7 +638,9 @@
 	.field {
 		position: relative;
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
+		justify-content: center;
 		gap: 0.25rem;
 		min-width: 0;
 	}
@@ -739,18 +838,40 @@
 		gap: 0.25rem;
 	}
 
-	/* IMM-3250: the node row, centred under the output. The last one sits on the section's bottom edge when it goes on
-	   to the next step, so the connector below starts from it. */
+	/* IMM-3250: the node, centred at the foot of its column on the section's bottom edge, where its connector starts.
+	   Where no lanes are drawn, its target as text sits above it, so the node stays centred. */
 	.node-row {
 		display: flex;
 		justify-content: center;
-		padding: 0.125rem 0;
+		margin-top: auto;
+		padding: 0.125rem 0 0.0625rem;
 	}
 
-	.node-row.edge:has(:global([data-then-kind='next'])) {
-		margin-bottom: -0.75rem;
-		position: relative;
-		z-index: 2;
+	.node-row :global(.port) {
+		flex-direction: column-reverse;
+	}
+
+	.node-row :global(.target) {
+		white-space: normal;
+		text-align: center;
+	}
+
+	/* IMM-3250: the merge lines, drawn from the section's bottom edge down into the gap before the next step. */
+	.merge {
+		position: absolute;
+		top: 100%;
+		left: 0;
+		width: 100%;
+		height: 1px;
+		overflow: visible;
+		pointer-events: none;
+	}
+
+	.merge path {
+		fill: none;
+		stroke: var(--line, var(--border));
+		stroke-width: 2;
+		stroke-linejoin: round;
 	}
 
 	/* IMM-3250: the step's own route beside named outputs, labelled quietly. */

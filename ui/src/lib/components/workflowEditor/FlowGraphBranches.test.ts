@@ -502,14 +502,17 @@ describe('branch geometry (IMM-3238)', () => {
 
 	const line = (key: string) => drawn().find((x) => x.dataset.branch === key)?.querySelector('path.line')?.getAttribute('d');
 
-	/** Plan, Review, Docs, Ship: each row 300-500 across, 60 high, 100 apart; Review's nodes centred (392-408), 10 apart down its card. */
+	/**
+	 * Plan, Review, Docs, Ship: each row 300-500 across, 60 high, 100 apart. IMM-3250: Review's three nodes side by side
+	 * along its bottom edge (centres 340, 400, 460; 242-258 down, the card's bottom at 260).
+	 */
 	const plain = (width?: number): Layout => {
 		const rows = Object.fromEntries([1, 2, 3, 4].map((i) => [`row-${i}`, rect(300, i * 100, 200, 60)]));
 		return {
 			width,
 			rows,
 			cells: { plan: rows['row-1'], review: rows['row-2'], docs: rows['row-3'], ship: rows['row-4'] },
-			routes: { 'review:o-ok': rect(392, 210, 16, 10), 'review:o-again': rect(392, 220, 16, 10), 'review:o-stop': rect(392, 230, 16, 10) }
+			routes: { 'review:o-ok': rect(332, 242, 16, 16), 'review:o-again': rect(392, 242, 16, 16), 'review:o-stop': rect(452, 242, 16, 16) }
 		};
 	};
 
@@ -517,11 +520,16 @@ describe('branch geometry (IMM-3238)', () => {
 		layout(plain());
 		graph(flow());
 		await vi.waitFor(() => expect(drawn()).toHaveLength(3));
-		// IMM-3250: each starts at its node and runs out past the card's edge. Lane 0 is ROOM (12) past the widest row; the
-		// target is met 20 below its row's top.
-		expect(line('review:o-ok')).toBe('M408 215H500H512V420H500');
-		expect(line('review:o-again')).toBe('M392 225H300H288V120H300');
-		expect(line('review:o-stop')).toBe('M408 235H512');
+		// IMM-3250: each drops from its node to below the card (2 EXIT steps, 12, clear of the next-step merge at 6), then
+		// runs out past the card's edge. Lane 0 is ROOM (12) past the widest row; the target is met 20 below its row's top.
+		// Of the two leaving right, End's node is nearer the edge, so it turns first (272) and the jump one step lower (278),
+		// under End's node and never across its line. The loop leaves left alone, half a step lower (275).
+		expect(line('review:o-ok')).toBe('M340 258V278H512V420H500');
+		expect(line('review:o-again')).toBe('M400 258V275H288V120H300');
+		expect(line('review:o-stop')).toBe('M460 258V272H512');
+		// The jump's label sits just past the card's edge, over its turn.
+		const label = drawn().find((x) => x.dataset.branch === 'review:o-ok')!.querySelector('text.label')!;
+		expect([label.getAttribute('x'), label.getAttribute('y')]).toEqual(['504', '275']);
 		expect(document.querySelector('.graph')!.hasAttribute('data-branches-cramped')).toBe(false);
 	});
 
@@ -541,16 +549,17 @@ describe('branch geometry (IMM-3238)', () => {
 		layout({
 			rows: { 'row-1': rect(300, 0, 200, 60), 'row-2': rect(200, 100, 400, 100), 'row-3': rect(300, 300, 200, 60) },
 			cells: { plan: rect(300, 0, 200, 60), a: rect(216, 124, 160, 60), b: rect(424, 124, 160, 60), c: rect(300, 300, 200, 60) },
-			routes: { 'a:o-go': rect(230, 140, 60, 10), 'b:o-go': rect(440, 150, 60, 10), 'b:o-back': rect(440, 160, 60, 10) }
+			// IMM-3250: the nodes along each card's bottom edge (166-182, the cards' bottoms at 184).
+			routes: { 'a:o-go': rect(288, 166, 16, 16), 'b:o-go': rect(464, 166, 16, 16), 'b:o-back': rect(520, 166, 16, 16) }
 		});
 		graph(f);
 		await vi.waitFor(() => expect(drawn()).toHaveLength(3));
-		// A has B to its right: down to 6 under the row (lane 0), then across to the lane.
-		expect(line('a:o-go')).toBe('M290 145H376h6V206H612V320H500');
-		// B is the last card (its edge, not the row's padded one, decides): straight out to its lane, the next one over.
-		expect(line('b:o-go')).toBe('M500 155H584H622V320H500');
+		// A has B to its right: from its node down to 6 under the row (lane 0), then across to the lane.
+		expect(line('a:o-go')).toBe('M296 182V206H612V320H500');
+		// B is the last card (its edge, not the row's padded one, decides): just below the card, out to its lane, the next one over.
+		expect(line('b:o-go')).toBe('M472 182V196H622V320H500');
 		// B's loop back has A to its left: under the row, half a step lower than the forward exit, so they never share a y.
-		expect(line('b:o-back')).toBe('M440 165H424h-6V209H188V20H300');
+		expect(line('b:o-back')).toBe('M528 182V209H188V20H300');
 	});
 
 	/** List, a for-each over [X, Y] (Y loops back to X), After; List skips to After. */
@@ -566,7 +575,7 @@ describe('branch geometry (IMM-3238)', () => {
 		return {
 			rows,
 			cells: { list: rows['row-1'], x: rows['row-3'], y: rows['row-4'], after: rows['row-5'] },
-			routes: { 'list:o-skip': rect(320, 20, 80, 10), 'y:o-again': rect(270, 280, 80, 10) }
+			routes: { 'list:o-skip': rect(392, 42, 16, 16), 'y:o-again': rect(392, 302, 16, 16) }
 		};
 	};
 
@@ -579,9 +588,9 @@ describe('branch geometry (IMM-3238)', () => {
 		expect(body.style.paddingLeft).toBe('22px');
 		expect(body.style.paddingRight).toBe('');
 		// Y's loop runs 12 left of the body's rows, inside the frame (150).
-		expect(line('y:o-again')).toBe('M270 285H250H238V180H250');
+		expect(line('y:o-again')).toBe('M400 318V335H238V180H250');
 		// List's jump runs 12 right of the for-each's frame (650), not of the body's rows.
-		expect(line('list:o-skip')).toBe('M400 25H500H662V520H500');
+		expect(line('list:o-skip')).toBe('M400 58V72H662V520H500');
 	});
 
 	it('draws no lanes, only targets as text by the nodes, when they would leave the graph or a body’s frame', async () => {
@@ -603,7 +612,7 @@ describe('branch geometry (IMM-3238)', () => {
 		vi.stubGlobal('ResizeObserver', FakeObserver);
 		layout(plain());
 		graph(flow());
-		await vi.waitFor(() => expect(line('review:o-ok')).toBe('M408 215H500H512V420H500'));
+		await vi.waitFor(() => expect(line('review:o-ok')).toBe('M340 258V278H512V420H500'));
 		const ro = FakeObserver.last!;
 		for (const row of document.querySelectorAll('[data-row-id]')) expect(ro.watched.has(row)).toBe(true);
 		expect(ro.watched.has(document.querySelector('.graph')!)).toBe(true);
@@ -613,7 +622,7 @@ describe('branch geometry (IMM-3238)', () => {
 		l.rows['row-4'] = l.cells.ship = rect(300, 500, 200, 60);
 		current = l;
 		ro.fire();
-		await vi.waitFor(() => expect(line('review:o-ok')).toBe('M408 215H500H512V520H500'));
+		await vi.waitFor(() => expect(line('review:o-ok')).toBe('M340 258V278H512V520H500'));
 	});
 
 	it('draws again where the cards end up once their move animation finishes', async () => {
@@ -622,19 +631,19 @@ describe('branch geometry (IMM-3238)', () => {
 		layout(plain());
 		const props = { flow: flow(), onthen: vi.fn(), onchange: vi.fn(), ondelete: vi.fn(), onmove: vi.fn(), onadd: vi.fn(), onrowchange: vi.fn(), onforeach: vi.fn(), onremoveforeach: vi.fn(), ongiveoutcomes: vi.fn() };
 		const { rerender } = render(FlowGraph, props);
-		await vi.waitFor(() => expect(line('review:o-ok')).toBe('M408 215H500H512V420H500'));
+		await vi.waitFor(() => expect(line('review:o-ok')).toBe('M340 258V278H512V420H500'));
 
 		// An edit starts a move: the cards still read where they were (the flip transform), until it ends.
 		let finish = () => {};
 		pending = [{ finished: new Promise<Animation>((r) => (finish = () => r(pending[0]))) } as Animation];
 		await rerender({ ...props, flow: flow() });
 		await new Promise((r) => setTimeout(r, 10));
-		expect(line('review:o-ok')).toBe('M408 215H500H512V420H500');
+		expect(line('review:o-ok')).toBe('M340 258V278H512V420H500');
 
 		const l = plain();
 		l.rows['row-4'] = l.cells.ship = rect(300, 500, 200, 60);
 		current = l;
 		finish();
-		await vi.waitFor(() => expect(line('review:o-ok')).toBe('M408 215H500H512V520H500'));
+		await vi.waitFor(() => expect(line('review:o-ok')).toBe('M340 258V278H512V520H500'));
 	});
 });
