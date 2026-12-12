@@ -750,6 +750,8 @@ export interface ThenChoice {
 	value: string;
 	label: string;
 	then: Then;
+	/** IMM-3238: the target's own words (a step's title, a for-each's name), for a step target. */
+	name?: string;
 }
 
 /** IMM-3237: a target as a select's value: next, end, or `to:<id>` (forward or back alike: the position decides). */
@@ -779,7 +781,8 @@ export function thenChoices(flow: Flow, stepId: string): ThenChoice[] {
 		const id = rowEntry(r);
 		if (id === null) return;
 		const then: Then = i > at ? { step: id } : { loop: id };
-		out.push({ value: thenValue(then), label: i > at ? `Go to ${targetName(flow, id)}` : `Back to ${targetName(flow, id)}`, then });
+		const name = targetName(flow, id);
+		out.push({ value: thenValue(then), label: i > at ? `Go to ${name}` : `Back to ${name}`, then, name });
 	});
 	return out;
 }

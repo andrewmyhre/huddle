@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { getContext, onMount, tick } from 'svelte';
-	import { addField as withField, addOutcome as withOutcome, newField, newOutcome, OUTPUT_TYPES, thenValue, tidyOutcomes, type Outcome, type OutputFieldDraft, type OutputType, type Then, type ThenChoice } from './flow';
+	import { addField as withField, addOutcome as withOutcome, newField, newOutcome, OUTPUT_TYPES, tidyOutcomes, type Outcome, type OutputFieldDraft, type OutputType, type Then, type ThenChoice } from './flow';
+	import { routeKey } from './branches';
+	import ThenControl from './ThenControl.svelte';
 	import { NAMING, type Naming, type Unnamed } from './history';
 
 	/**
@@ -21,7 +23,8 @@
 	 * `reserved` refuses a name with a reason shown under it (a gate's comment).
 	 *
 	 * IMM-3237: with `thens`, each named outcome (or answer) has a minimal "then" select: Next, End, or a row entry of
-	 * the step's scope to go to or loop back to. IMM-3238 replaces it with drawn branches.
+	 * the step's scope to go to or loop back to. IMM-3238: a ThenControl, a dim "Then: Next" link until a target is
+	 * picked, then a chip of it; `stepId` keys its route, so FlowGraph can draw its branch from the row.
 	 */
 	let {
 		stepTitle,
@@ -33,7 +36,8 @@
 		reserved,
 		keepOne = true,
 		thens,
-		onthen
+		onthen,
+		stepId
 	}: {
 		stepTitle: string;
 		outcomes: Outcome[];
@@ -53,13 +57,9 @@
 		thens?: ThenChoice[];
 		/** IMM-3237: a named outcome's target picked. */
 		onthen?: (outcomeId: string, then: Then) => void;
+		/** IMM-3238: the step's id, which keys each outcome's route (branches.ts routeKey). */
+		stepId?: string;
 	} = $props();
-
-	/** IMM-3237: the choice a select's value names. */
-	const pickThen = (id: string, value: string) => {
-		const c = thens?.find((x) => x.value === value);
-		if (c && onthen) onthen(id, c.then);
-	};
 
 	/** IMM-3230: what an outcome is called here. */
 	const noun = $derived(mode === 'answers' ? 'answer' : 'outcome');
@@ -283,12 +283,8 @@
 						<button type="button" class="label editable" class:unset={!o.label} aria-label="Edit {noun}: {outcomeName(o)}" onclick={() => edit('outcome', o.id, o.label ?? '')}>{outcomeName(o)}</button>
 					{/if}
 					{#if thens && thens.length > 0 && (onthen || readonly)}
-						<!-- IMM-3237: where this outcome leads; a minimal select until IMM-3238 draws branches. -->
-						<select class="then" aria-label="Then, after {outcomeName(o)}" data-testid="outcome-then" value={thenValue(o.then)} disabled={readonly || !onthen} onchange={(e) => pickThen(o.id, e.currentTarget.value)}>
-							{#each thens as c (c.value)}
-								<option value={c.value}>{c.label}</option>
-							{/each}
-						</select>
+						<!-- IMM-3237, IMM-3238: where this outcome leads, a dim link while Next, else a chip of its target. -->
+						<ThenControl name={outcomeName(o)} value={o.then} choices={thens} {readonly} route={stepId === undefined ? undefined : routeKey(stepId, o.id)} onthen={onthen ? (t) => onthen(o.id, t) : undefined} />
 					{/if}
 					{#if !readonly && removable}
 						<span class="head-tools">
@@ -403,13 +399,6 @@
 
 	.exit {
 		font-weight: var(--font-semibold);
-	}
-
-	/* IMM-3237: the then select, small beside the outcome's name. */
-	.then {
-		max-width: 10rem;
-		font-size: var(--text-s);
-		color: var(--ink-dim);
 	}
 
 	.head-tools {

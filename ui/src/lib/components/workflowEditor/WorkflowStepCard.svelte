@@ -6,6 +6,7 @@
 	import { PROMPT_HELP, type PromptHelp } from './prompts';
 	import CallPanel from './CallPanel.svelte';
 	import OwnThen from './OwnThen.svelte';
+	import { routeKey } from './branches';
 	import Outcomes from './Outcomes.svelte';
 
 	/**
@@ -94,11 +95,11 @@
 	{/if}
 </div>
 {#if showOutcomes}
-	<Outcomes {readonly} mode="answers" keepOne={false} stepTitle={step.title} outcomes={step.outcomes} onchange={(outcomes, unnamed) => onchange({ outcomes }, unnamed)} {thens} {onthen} />
+	<Outcomes {readonly} mode="answers" keepOne={false} stepTitle={step.title} outcomes={step.outcomes} onchange={(outcomes, unnamed) => onchange({ outcomes }, unnamed)} {thens} stepId={step.id} {onthen} />
 {/if}
 {#if ownThens && ownThens.length > 0}
 	<!-- IMM-3237: where the step's Any output goes: a called workflow finishing with no answer, Any or one not listed. -->
-	<OwnThen stepTitle={step.title} value={step.then} choices={ownThens} named={hasNamedOutcome(step)} {readonly} onthen={onthen ? (t) => onthen(null, t) : undefined} />
+	<OwnThen route={routeKey(step.id, null)} stepTitle={step.title} value={step.then} choices={ownThens} named={hasNamedOutcome(step)} {readonly} onthen={onthen ? (t) => onthen(null, t) : undefined} />
 {/if}
 </div>
 
