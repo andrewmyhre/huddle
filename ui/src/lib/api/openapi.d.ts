@@ -6795,7 +6795,7 @@ export interface components {
             from_step_id: string;
             /**
              * Format: uuid
-             * @description The step that runs next. Omit for End. 422 if it is not a step of this workflow (a link never crosses workflows).
+             * @description The step that runs next. Omit for End. 422 if it is not a step of this workflow (a link never crosses workflows), or if it is in another scope than the from step (IMM-3217: a link stays within the top level or within one for_each body; inside a body, End ends the item).
              */
             to_step_id?: string;
         };
@@ -6835,6 +6835,11 @@ export interface components {
             name: string;
             /** @description Prompt and approval steps only (422 on the other kinds): the structured output the step declares, or the values a person fills in at the gate, at most 20 fields; see the field's own rules. A gate may not declare a field named comment (its output has one already). Omitted is none, which keeps the free output. */
             output_fields?: components["schemas"]["OutputField"][] | null;
+            /**
+             * Format: uuid
+             * @description The for_each step whose inline body the step joins (IMM-3217, ADR 0006). Omitted is top level. 422 if it is not a step of this workflow, not a for_each, or a for_each that calls a workflow (call_workflow_id set). The step goes last in the workflow's order, like any new step.
+             */
+            parent_step_id?: string;
             /** @description The name of the profile the step runs on: lowercase letters, digits and single hyphens, at most 64 characters. Omitted is the project default. */
             profile?: string;
             /** @description At most 20000 characters. Omitted is empty. */
@@ -8446,6 +8451,11 @@ export interface components {
             name?: string;
             /** @description Omit to keep. Not null; the whole new declaration, in order (an empty list goes back to free output). Otherwise as on create. It applies to runs started afterwards. */
             output_fields?: components["schemas"]["OutputField"][] | null;
+            /**
+             * Format: uuid
+             * @description Omit to keep. Null moves the step to the top level; otherwise the for_each step whose body it moves into (IMM-3217). The rules of create apply, and 422 if the target is the step itself or in its own body. A move to another scope drops, in the same transaction, the step's links whose other end is now in another scope; its own body moves with it. 422 if the step is in a group whose other members are in another scope (send group_id null with the move).
+             */
+            parent_step_id?: string | null;
             /**
              * Format: int64
              * @description Omit to keep. Moves the step to this place in the list (0 is first); the steps it passes shift by one. 422 if it is not one of the workflow's places.
@@ -10542,8 +10552,13 @@ export interface components {
             /** @description For prompt steps: the structured output the step declares, in order. Empty means free output: the agent may return any object. With fields, the engine asks the agent for exactly these, checks the reply and fails the step naming the field that is missing or of the wrong type. For an approval step: the values the person may fill in when answering (the output also holds their comment). Always empty on the other kinds. */
             output_fields: components["schemas"]["OutputField"][] | null;
             /**
+             * Format: uuid
+             * @description The for_each step whose inline body this step is in (IMM-3217, ADR 0006), or null for a top-level step. A scope is the top level or one body: links and group members stay within one scope.
+             */
+            parent_step_id: string | null;
+            /**
              * Format: int64
-             * @description The step's place in the workflow, counting from 0 with no gaps.
+             * @description The step's place in the workflow, counting from 0 with no gaps, across every scope. Each scope starts at its lowest-positioned step: a run starts at the lowest top-level step.
              */
             position: number;
             /** @description The name of the profile the step runs on, or empty for the project default. Resolved when the workflow runs, through the running project's profiles (project, then organization, then install); the server does not check that it exists. */
