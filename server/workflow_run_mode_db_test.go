@@ -31,7 +31,8 @@ func (f *engineFix) launchModes() map[string]string {
 
 // TestRunPermissionModeOverPostgres: the CHECK takes the three modes and null
 // and refuses anything else; a start naming auto stores it and the read
-// returns it, one naming none reads null.
+// returns it, one naming none reads null, and a personal token's naming none
+// stores ask (IMM-3242).
 func TestRunPermissionModeOverPostgres(t *testing.T) {
 	t.Parallel()
 	f := newEngineFix(t, always("Ok"))
@@ -87,6 +88,23 @@ func TestRunPermissionModeOverPostgres(t *testing.T) {
 			}
 		}
 	}
+
+	// A personal token's start naming no mode stores ask (IMM-3242), so its
+	// steps and child runs never inherit the project's Auto default.
+	ptok := notePersonalToken(sctx, &PersonalToken{User: testSub})
+	in := &StartWorkflowRunInput{ProjectID: uuidString(f.project)}
+	in.Body.WorkflowID = w.Body.Workflow.ID
+	out, err := api.Start(ptok, in)
+	if err != nil {
+		t.Fatalf("personal token start: %v", err)
+	}
+	var stored pgtype.Text
+	if err := f.pool.QueryRow(f.ctx, `SELECT permission_mode FROM workflow_runs WHERE id = $1`, mustUUID(t, out.Body.Run.ID)).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.String != PermissionModeAsk || !stored.Valid {
+		t.Errorf("personal token start with no mode stored %+v, want ask", stored)
+	}
 }
 
 // TestRunPermissionModeTreeOverPostgres: the engine over Postgres launches
@@ -106,6 +124,7 @@ func TestRunPermissionModeTreeOverPostgres(t *testing.T) {
 		{"sub_workflow", sub, always("Ok"), PermissionModeAuto},
 		{"for-each body", bodyFlow(2), dbIDs("a", "b"), PermissionModeAcceptEdits},
 		{"inherit", sub, always("Ok"), ""},
+		{"personal token ask", sub, always("Ok"), PermissionModeAsk}, // IMM-3242
 	} {
 		f := newEngineFix(t, c.script)
 		f.allow = func(_ string, p Permission) bool { return p != rulesCreatePermission }

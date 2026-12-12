@@ -898,7 +898,7 @@ type StartWorkflowRunInput struct {
 		WorkflowID string            `json:"workflow_id" format:"uuid" doc:"The workflow to run: one of the project's organization. 404 for another organization's."`
 		Inputs     map[string]string `json:"inputs,omitempty" required:"false" doc:"A value for each input the workflow declares, by name. An input the workflow does not declare is 422, and so is a required one that is missing or blank."`
 		// PermissionMode is the mode every step session starts in (IMM-3235).
-		PermissionMode string `json:"permission_mode,omitempty" required:"false" enum:"ask,accept_edits,auto" doc:"The permission mode every step session of the run, and of its child runs, starts in (IMM-3235). Omit it for the effective default, read per step session as a new session reads it. A mode named here wins over every default, including ask over an inherited auto. accept_edits and auto need PermissionRules: Create in the project, as turning them on for a session does (403 otherwise), and a personal token can name only ask (403 otherwise), as a token creating a session can. The right is checked again as each step session starts: a starter who has lost it gets ask for that step, and the run goes on."`
+		PermissionMode string `json:"permission_mode,omitempty" required:"false" enum:"ask,accept_edits,auto" doc:"The permission mode every step session of the run, and of its child runs, starts in (IMM-3235). Omit it for the effective default, read per step session as a new session reads it; a personal token that omits it gets ask (IMM-3242), as a token-created session never inherits the default. A mode named here wins over every default, including ask over an inherited auto. accept_edits and auto need PermissionRules: Create in the project, as turning them on for a session does (403 otherwise), and a personal token can name only ask (403 otherwise), as a token creating a session can. The right is checked again as each step session starts: a starter who has lost it gets ask for that step, and the run goes on."`
 	}
 }
 
@@ -1050,6 +1050,7 @@ func (a *WorkflowRunAPI) Start(ctx context.Context, in *StartWorkflowRunInput) (
 	if err := a.checkRunPermissionMode(ctx, actor, project, in.Body.PermissionMode); err != nil {
 		return nil, err
 	}
+	mode := tokenRunPermissionMode(ctx, in.Body.PermissionMode)
 	wf, err := parseWorkflowID(in.Body.WorkflowID)
 	if err != nil {
 		return nil, err
@@ -1089,7 +1090,7 @@ func (a *WorkflowRunAPI) Start(ctx context.Context, in *StartWorkflowRunInput) (
 	if err != nil {
 		return nil, a.internal(ctx, "mint run id", err)
 	}
-	r, err := a.store.Insert(ctx, insertRunIn{ID: id, Project: project, Workflow: wf, Inputs: inputs, Snapshot: snap, Actor: actor, PermissionMode: in.Body.PermissionMode})
+	r, err := a.store.Insert(ctx, insertRunIn{ID: id, Project: project, Workflow: wf, Inputs: inputs, Snapshot: snap, Actor: actor, PermissionMode: mode})
 	if errors.Is(err, errWorkflowNotFound) {
 		return nil, errNoSuchWorkflow()
 	} else if err != nil {
@@ -1128,6 +1129,20 @@ func (a *WorkflowRunAPI) checkRunPermissionMode(ctx context.Context, actor strin
 		return huma.Error403Forbidden("starting a workflow run in Auto or Auto-accept edits needs " + rulesCreatePermission.String() + " in the project, as turning that mode on for a session does")
 	}
 	return nil
+}
+
+// tokenRunPermissionMode is the mode a run stores (IMM-3242): the one its
+// start named, except that a personal token naming none gets ask. A personal
+// token cannot create a session at all, and a session a project token creates
+// never inherits the project's default (IMM-2591), so a token-started run must
+// not either: a leaked token must not start agents running tools with nobody
+// watching. Storing ask, rather than a flag the step start reads, keeps the
+// rule on the run's row, where its read shows it and every child run copies it.
+func tokenRunPermissionMode(ctx context.Context, mode string) string {
+	if _, viaToken := PersonalTokenFromContext(ctx); viaToken && mode == "" {
+		return PermissionModeAsk
+	}
+	return mode
 }
 
 // Cancel is POST /api/v1/projects/{projectID}/workflow-runs/{runID}/cancel.

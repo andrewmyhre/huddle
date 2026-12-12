@@ -10882,7 +10882,7 @@
             "type": "object"
           },
           "permission_mode": {
-            "description": "The permission mode every step session of the run, and of its child runs, starts in (IMM-3235). Omit it for the effective default, read per step session as a new session reads it. A mode named here wins over every default, including ask over an inherited auto. accept_edits and auto need PermissionRules: Create in the project, as turning them on for a session does (403 otherwise), and a personal token can name only ask (403 otherwise), as a token creating a session can. The right is checked again as each step session starts: a starter who has lost it gets ask for that step, and the run goes on.",
+            "description": "The permission mode every step session of the run, and of its child runs, starts in (IMM-3235). Omit it for the effective default, read per step session as a new session reads it; a personal token that omits it gets ask (IMM-3242), as a token-created session never inherits the default. A mode named here wins over every default, including ask over an inherited auto. accept_edits and auto need PermissionRules: Create in the project, as turning them on for a session does (403 otherwise), and a personal token can name only ask (403 otherwise), as a token creating a session can. The right is checked again as each step session starts: a starter who has lost it gets ask for that step, and the run goes on.",
             "enum": [
               "ask",
               "accept_edits",

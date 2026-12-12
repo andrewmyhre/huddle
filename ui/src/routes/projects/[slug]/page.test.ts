@@ -1,13 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup, waitFor, within } from '@testing-library/svelte';
+import { render, screen, cleanup, waitFor, within, fireEvent } from '@testing-library/svelte';
 import Page from './+page.svelte';
 import Host from '$lib/testing/PaneOutlet.svelte';
 import { createRawSnippet, type Component, type Snippet } from 'svelte';
 import { narrow } from '$lib/narrow.svelte';
 import { barTitle } from '$lib/barTitle.svelte';
 import { leftPane } from '$lib/leftPane.svelte';
-import { ApiError, createSession, getMe, getProject, listProjectFiles, listProjects, listSessionPage, type Me, type Organization, type Project, type Session } from '$lib/api';
+import { ApiError, createSession, getMe, getProject, listProjectFiles, listProjects, listSessionPage, projectAccess, type Me, type Organization, type Project, type Session } from '$lib/api';
 import { goto } from '$app/navigation';
 import { orgSelection } from '$lib/orgSelection.svelte';
 import { orgNotice } from '$lib/orgNotice.svelte';
@@ -17,6 +17,8 @@ vi.mock('$app/state', () => ({ page: route }));
 vi.mock('$app/navigation', () => ({ goto: vi.fn(async () => {}), beforeNavigate: vi.fn() }));
 vi.mock('$lib/api', async (importOriginal) => ({
 	...((await importOriginal()) as Record<string, unknown>),
+	// IMM-3242: the real projectAccess unless a test narrows it.
+	projectAccess: vi.fn(((await importOriginal()) as typeof import('$lib/api')).projectAccess),
 	getMe: vi.fn(),
 	getProject: vi.fn(),
 	listProjects: vi.fn(),
@@ -418,6 +420,37 @@ describe('the Workflows tab (IMM-3036)', () => {
 		await screen.findByRole('heading', { name: 'Research' });
 		expect(tabLink()).toBeNull();
 		expect(screen.queryByRole('button', { name: /^Run / })).toBeNull();
+	});
+});
+
+describe('the Run form’s Permission mode on the Workflows tab (IMM-3242)', () => {
+	const modeSelect = async () => {
+		at('research', '?tab=workflows');
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: /^Run Issue flow/ }));
+		return (await screen.findByLabelText('Permission mode')) as HTMLSelectElement;
+	};
+	const disabled = (s: HTMLSelectElement) => [...s.options].filter((o) => o.disabled).map((o) => o.value);
+
+	afterEach(async () => {
+		const actual = (await vi.importActual('$lib/api')) as typeof import('$lib/api');
+		vi.mocked(projectAccess).mockImplementation(actual.projectAccess);
+	});
+
+	it('offers Auto and Auto-accept edits to a Contributor, who holds PermissionRules: Create', async () => {
+		// The project default is not read here: that read is the run form's own test.
+		const actual = (await vi.importActual('$lib/api')) as typeof import('$lib/api');
+		vi.mocked(projectAccess).mockImplementation((me) => ({ ...actual.projectAccess(me), canReadPermissionRules: () => false }));
+		expect(disabled(await modeSelect())).toEqual([]);
+	});
+
+	it('disables Auto and Auto-accept edits without PermissionRules: Create', async () => {
+		// No fixed role holds Workflows: Run without Create, so the one right is taken away here.
+		const actual = (await vi.importActual('$lib/api')) as typeof import('$lib/api');
+		vi.mocked(projectAccess).mockImplementation((me) => ({ ...actual.projectAccess(me), canReadPermissionRules: () => false, canCreatePermissionRules: () => false }));
+		const select = await modeSelect();
+		expect(disabled(select)).toEqual(['accept_edits', 'auto']);
+		expect(select.querySelector('option[value="auto"]')?.textContent).toBe('Auto (Needs the right to add always-allow rules)');
 	});
 });
 

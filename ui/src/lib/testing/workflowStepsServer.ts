@@ -54,6 +54,9 @@ type Body = Partial<StepFields> & { position?: number; group_id?: string | null 
  * IMM-3236: `start` takes `opts.permissionMode` as server/workflow_runs.go checkRunPermissionMode does (a 422 in its words
  * for a mode other than ask, accept_edits or auto, before the inputs); the run reads it as `permission_mode`, null when
  * absent (inherit), and a start naming one is in `calls` as ['run-start', workflowID, inputs, mode].
+ * IMM-3242: an empty mode is the project default, as on the server (the run reads null). With
+ * `opts.canCreatePermissionRules` false, a start in accept_edits or auto is the server's 403, in its words, before the
+ * inputs; it defaults to true.
  * IMM-3230: approval steps as server/workflow_gates.go checks them: at least one answer (422 on a create or patch that
  * leaves none), no field called comment and no field naming an answer, and `show_outputs` (theirs alone) at most 10
  * paths, each steps.<step>.output or a field of it, none twice (null is none on a create, a 422 on a patch); a gate's
@@ -79,9 +82,11 @@ export function workflowStepsServer(
 	initial: WorkflowStep[] = [],
 	initialLinks: WorkflowStepLink[] = [],
 	initialGroups: WorkflowGroup[] = [],
-	opts: { workflows?: string[]; workflow?: Workflow } = {}
+	opts: { workflows?: string[]; workflow?: Workflow; canCreatePermissionRules?: boolean } = {}
 ) {
 	let workflow = opts.workflow ? clone(opts.workflow) : null;
+	/** IMM-3242: whether the caller holds PermissionRules: Create, which a start in accept_edits or auto needs. */
+	const canCreateRules = opts.canCreatePermissionRules !== false;
 	const steps = new Map<string, WorkflowStep>(initial.map((s) => [s.id, clone(s)]));
 	let links = initialLinks.map(clone);
 	let groups = initialGroups.map(clone);
@@ -493,7 +498,11 @@ export function workflowStepsServer(
 		async start(workflowID: string, given: Record<string, string> = {}, opts: { permissionMode?: string } = {}) {
 			const mode = opts.permissionMode;
 			write(mode === undefined ? ['run-start', workflowID, given] : ['run-start', workflowID, given, mode]);
-			if (mode !== undefined && !['ask', 'accept_edits', 'auto'].includes(mode)) throw refuse('permission_mode must be ask, accept_edits or auto');
+			if (mode !== undefined && mode !== '' && !['ask', 'accept_edits', 'auto'].includes(mode)) throw refuse('permission_mode must be ask, accept_edits or auto');
+			if ((mode === 'accept_edits' || mode === 'auto') && !canCreateRules)
+				throw new ApiError(403, 'POST', {
+					detail: 'starting a workflow run in Auto or Auto-accept edits needs PermissionRules: Create in the project, as turning that mode on for a session does'
+				} as ConstructorParameters<typeof ApiError>[2]);
 			// As server/workflow_runs.go Start: the blocking warnings (no_steps, no_exit), then cleanRunInputs. IMM-3229: bodies
 			// run since IMM-3220, so a workflow with one starts.
 			const blocking = new Set([...(steps.size === 0 ? ['no_steps'] : []), ...reachWarnings().filter((w) => w.kind === 'no_exit').map((w) => w.kind)]);
@@ -508,7 +517,7 @@ export function workflowStepsServer(
 			const missing = declared.filter((i) => i.required && (given[i.name] ?? '').trim() === '').map((i) => i.name);
 			if (missing.length > 0) throw refuse(`required inputs are missing: ${missing.join(', ')}`);
 			const snapshot = { workflow_id: workflowID, name: workflow?.name ?? '', description: '', inputs: declared, ...scopeSnapshot(null) };
-			const run = { id: uuid(), workflow_id: workflowID, status: 'pending', inputs: given, steps: [], children: [], snapshot, created_at: new Date().toISOString(), waiting_gates: 0, permission_mode: mode ?? null } as unknown as WorkflowRunDetail;
+			const run = { id: uuid(), workflow_id: workflowID, status: 'pending', inputs: given, steps: [], children: [], snapshot, created_at: new Date().toISOString(), waiting_gates: 0, permission_mode: mode || null } as unknown as WorkflowRunDetail;
 			runs.set(run.id, run);
 			return clone(run);
 		},
