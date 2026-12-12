@@ -18,7 +18,8 @@ import (
 // the item cap, yields over the output cap, a crash inside a body's item run,
 // a crash right after the for-each's execution began, a cancel with a body
 // inside a body, and the yields of a parallel group in seq order.
-// workflow_body_hardening_db_test.go runs the crash scenarios over Postgres.
+// workflow_body_hardening_db_test.go runs all but the parallel group over
+// Postgres, with the item cut of the run read.
 
 // restartEngine stops the engine without touching a row, as a crash does, and
 // begins a new one on the same store and sessions.
