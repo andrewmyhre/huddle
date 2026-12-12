@@ -65,8 +65,19 @@ type WorkflowDoc struct {
 	Outputs []DocOutput `yaml:"outputs,omitempty"`
 	// Groups are the visual step groups (IMM-3170); a step names one by key.
 	Groups []DocGroup `yaml:"groups,omitempty"`
-	Steps  []DocStep  `yaml:"steps"`
-	_      struct{}   `yaml:"-"`
+	// Sections are the named sections of the top-level steps (IMM-3258).
+	Sections []DocSection `yaml:"sections,omitempty"`
+	Steps    []DocStep    `yaml:"steps"`
+	_        struct{}     `yaml:"-"`
+}
+
+// DocSection is one section (IMM-3258): it starts at the top-level step whose
+// key is From. The export lists them in step order; the import takes them in
+// any order, since the steps' order is the sections' order.
+type DocSection struct {
+	Name  string `yaml:"name"`
+	Color string `yaml:"color"`
+	From  string `yaml:"from"`
 }
 
 // DocOutput is one declared output of the workflow (WorkflowDeclaredOutput).
@@ -286,6 +297,13 @@ var docKey = regexp.MustCompile(`^[a-z0-9_]+$`)
 // body. The deep_body warning's rows (bodies nested more than maxBodyDepth
 // deep) are exported as they are, and the import refuses them.
 func ExportWorkflowYAML(w sqlc.Workflow, steps []stepRow, links []sqlc.WorkflowStepLink, callee map[pgtype.UUID]string, groups []sqlc.WorkflowStepGroup) ([]byte, error) {
+	return exportWorkflowYAML(w, steps, links, callee, groups, nil)
+}
+
+// exportWorkflowYAML is ExportWorkflowYAML with the workflow's sections
+// (IMM-3258), in step order. A section whose first step is not a top-level
+// step among steps (which the routes refuse) is left out.
+func exportWorkflowYAML(w sqlc.Workflow, steps []stepRow, links []sqlc.WorkflowStepLink, callee map[pgtype.UUID]string, groups []sqlc.WorkflowStepGroup, sections []sqlc.WorkflowSection) ([]byte, error) {
 	names := map[pgtype.UUID]string{w.ID: w.Name}
 	for id, n := range callee {
 		names[id] = n
@@ -453,6 +471,13 @@ func ExportWorkflowYAML(w sqlc.Workflow, steps []stepRow, links []sqlc.WorkflowS
 		return list
 	}
 	doc.Steps = scopeSteps(pgtype.UUID{})
+	sections = append([]sqlc.WorkflowSection(nil), sections...)
+	sortSections(sections, steps)
+	for _, sec := range sections {
+		if k, ok := keys[sec.FirstStepID]; ok && !scope[sec.FirstStepID].Valid {
+			doc.Sections = append(doc.Sections, DocSection{Name: sec.Name, Color: sec.Color, From: k})
+		}
+	}
 	return marshalDoc(doc)
 }
 
@@ -674,6 +699,7 @@ func validateDoc(d *WorkflowDoc) []Problem {
 	sc.index(d.Steps, "steps", "", 0, &p)
 	sc.check(d.Steps, "steps", "", 0, groups, &p)
 	checkDocVariables(d, &p)
+	validateDocSections(d, &p)
 	// The outputs are checked against the steps, so after them. A source in a
 	// called workflow waits for the importer (callees nil).
 	checkDocOutputs(d, nil, &p)
@@ -1090,6 +1116,56 @@ func validateDocGroups(d *WorkflowDoc, p *problems) map[string]int {
 		}
 	}
 	return keys
+}
+
+// validateDocSections checks the sections (IMM-3258) with the PATCH's own
+// functions: at most maxWorkflowSections, a name and a colour from the
+// palette, and a from that is the key of a top-level step, a different one
+// for each section.
+func validateDocSections(d *WorkflowDoc, p *problems) {
+	if len(d.Sections) > maxWorkflowSections {
+		p.add("sections", fmt.Sprintf("a workflow may have at most %d sections", maxWorkflowSections))
+	}
+	top := map[string]bool{}
+	for _, s := range d.Steps {
+		top[s.Key] = true
+	}
+	inBody := map[string]bool{}
+	var body func(list []DocStep)
+	body = func(list []DocStep) {
+		for _, s := range list {
+			inBody[s.Key] = true
+			body(s.Steps)
+		}
+	}
+	for _, s := range d.Steps {
+		body(s.Steps)
+	}
+	from := map[string]int{}
+	for i := range d.Sections {
+		sec, at := &d.Sections[i], fmt.Sprintf("sections[%d]", i)
+		if name, err := cleanSectionName(sec.Name); err != nil {
+			p.addErr(at+".name", err)
+		} else {
+			sec.Name = name
+		}
+		if _, err := cleanSectionColor(sec.Color); err != nil {
+			p.addErr(at+".color", err)
+		}
+		switch {
+		case sec.From == "":
+			p.add(at+".from", "from is required: the key of the top-level step the section starts at")
+		case inBody[sec.From] && !top[sec.From]:
+			p.add(at+".from", "from names "+quote(sec.From)+", a step inside a for-each's body; a section must start at a top-level step")
+		case !top[sec.From]:
+			p.add(at+".from", "from names "+quote(sec.From)+", which is not the key of a step")
+		default:
+			if j, dup := from[sec.From]; dup {
+				p.add(at+".from", fmt.Sprintf("sections[%d] also starts at %s; each section starts at a different step", j, quote(sec.From)))
+			}
+			from[sec.From] = i
+		}
+	}
 }
 
 // docGraphSteps is the graph's view of the document's steps, for the outputs'

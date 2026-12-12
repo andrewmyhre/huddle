@@ -40,6 +40,36 @@ type memStepStore struct {
 	groups []sqlc.WorkflowStepGroup
 	// inputs are each workflow's declared inputs, for the variable rules (IMM-3233).
 	inputs map[pgtype.UUID][]WorkflowDeclaredInput
+	// sections are the workflow sections (IMM-3258), which a delete or a move
+	// into a body hands on or drops.
+	sections []sqlc.WorkflowSection
+}
+
+// reanchor applies sectionMoves for the step id leaving the top level, as
+// reanchorSections does in the transaction (IMM-3258). The caller holds mu.
+func (m *memStepStore) reanchor(wf, id pgtype.UUID) {
+	var mine []sqlc.WorkflowSection
+	for _, s := range m.sections {
+		if s.WorkflowID == wf {
+			mine = append(mine, s)
+		}
+	}
+	moves, drops := sectionMoves(mine, m.sorted(wf), func(x pgtype.UUID) bool { return x == id })
+	dropped := map[pgtype.UUID]bool{}
+	for _, d := range drops {
+		dropped[d] = true
+	}
+	kept := m.sections[:0:0]
+	for _, s := range m.sections {
+		if dropped[s.ID] {
+			continue
+		}
+		if to, ok := moves[s.ID]; ok {
+			s.FirstStepID = to
+		}
+		kept = append(kept, s)
+	}
+	m.sections = kept
 }
 
 func (m *memStepStore) GetOrganization(_ context.Context, id pgtype.UUID) (sqlc.Organization, error) {
@@ -230,6 +260,9 @@ func (m *memStepStore) Update(_ context.Context, in changeStepIn) (out stepRow, 
 			return stepRow{}, err
 		}
 		moved := parent != s.ParentStepID
+		if !s.ParentStepID.Valid && parent.Valid {
+			m.reanchor(in.Workflow, in.ID)
+		}
 		s.GroupID, s.ParentStepID, s.Yield = group, parent, in.Yield
 		m.now = m.now.Add(time.Minute)
 		s.Name, s.Prompt, s.SkillName, s.UpdatedBy = in.Name, in.Prompt, in.Skill, in.Actor
@@ -309,6 +342,7 @@ func (m *memStepStore) Delete(_ context.Context, org, wf, id pgtype.UUID, actor 
 	}
 	for _, s := range m.rows {
 		if s.ID == id && s.WorkflowID == wf && m.flows[wf] == org {
+			m.reanchor(wf, id)
 			m.remove(wf, id)
 			m.touched[wf] = actor
 			return nil

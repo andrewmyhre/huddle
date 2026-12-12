@@ -72,6 +72,8 @@ type importPlan struct {
 	Groups   []importGroup
 	Steps    []importStep
 	Links    []importLink
+	// Sections start at steps of the plan (IMM-3258).
+	Sections []sectionIn
 	Actor    string
 }
 
@@ -98,7 +100,11 @@ func (s pgWorkflowStore) Graph(ctx context.Context, org, workflow pgtype.UUID) (
 	if err != nil {
 		return workflowGraph{}, err
 	}
-	return workflowGraph{Steps: steps, Links: links, Groups: groups}, nil
+	sections, err := q.ListWorkflowSections(ctx, sqlc.ListWorkflowSectionsParams{WorkflowID: workflow, OrganizationID: org})
+	if err != nil {
+		return workflowGraph{}, err
+	}
+	return workflowGraph{Steps: steps, Links: links, Groups: groups, Sections: sections}, nil
 }
 
 // Import writes the plan in one transaction. A name the organization already
@@ -163,6 +169,9 @@ func (s pgWorkflowStore) Import(ctx context.Context, p importPlan) (sqlc.Workflo
 			return out, err
 		}
 	}
+	if err := writeSections(ctx, q, wf, p.Sections); err != nil {
+		return out, err
+	}
 	return out, tx.Commit(ctx)
 }
 
@@ -226,7 +235,7 @@ func (a *WorkflowAPI) Export(ctx context.Context, in *ExportWorkflowInput) (*Exp
 	for _, o := range all {
 		callee[o.ID] = o.Name
 	}
-	data, err := ExportWorkflowYAML(w, g.Steps, g.Links, callee, g.Groups)
+	data, err := exportWorkflowYAML(w, g.Steps, g.Links, callee, g.Groups, g.Sections)
 	if err != nil {
 		return nil, a.internal(ctx, "write workflow yaml", err)
 	}
@@ -435,6 +444,15 @@ func planImport(doc *WorkflowDoc, org pgtype.UUID, actor string, existing map[st
 		return nil, probs, nil
 	}
 	plan.Workflow.Outputs = outputsJSON(outs)
+	// The sections start at the steps their from keys name; the document's
+	// checks already refused an unknown or body step (IMM-3258).
+	for _, sec := range doc.Sections {
+		id, err := newUUID()
+		if err != nil {
+			return nil, nil, err
+		}
+		plan.Sections = append(plan.Sections, sectionIn{ID: id, New: true, Name: sec.Name, Color: sec.Color, FirstStep: stepIDs[sec.From]})
+	}
 	// Links are listed by created_at, then id, and one transaction gives
 	// every row the same created_at: hand the ids out in ascending order so
 	// the order of a parallel split's targets in the file is kept.

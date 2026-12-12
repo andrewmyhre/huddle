@@ -67,6 +67,8 @@ type workflowGraph struct {
 	Links []sqlc.WorkflowStepLink
 	// Groups are read by the export only (IMM-3171).
 	Groups []sqlc.WorkflowStepGroup
+	// Sections are read by the export and the workflow PATCH (IMM-3258).
+	Sections []sqlc.WorkflowSection
 }
 
 // workflowLinkStore is the link half of workflowStepStore.

@@ -659,6 +659,13 @@ func (s pgWorkflowStepStore) Update(ctx context.Context, in changeStepIn) (stepR
 		if err := checkStepScope(all, in.ID, cur.Kind, in.CallWorkflow, parent, group, in.Yield); err != nil {
 			return err
 		}
+		if !cur.ParentStepID.Valid && parent.Valid {
+			// A top-level step moving into a body hands on the section it
+			// starts, or drops it (IMM-3258).
+			if err := reanchorSections(ctx, q, in.Organization, in.Workflow, all, func(id pgtype.UUID) bool { return id == in.ID }); err != nil {
+				return err
+			}
+		}
 		// The fields' answers are settled again against the answers as they
 		// are under the lock (IMM-3195): one removed since the caller read the
 		// step takes its fields with it (IMM-3198).
@@ -880,6 +887,15 @@ func (s pgWorkflowStepStore) SetLayout(ctx context.Context, org, workflow pgtype
 
 func (s pgWorkflowStepStore) Delete(ctx context.Context, org, workflow, id pgtype.UUID, actor string) error {
 	return stepErr(s.locked(ctx, org, workflow, func(q *sqlc.Queries) error {
+		// The section the step starts moves to the next top-level step, or is
+		// dropped, before the step goes (IMM-3258).
+		all, err := readSteps(ctx, q, org, workflow)
+		if err != nil {
+			return err
+		}
+		if err := reanchorSections(ctx, q, org, workflow, all, func(x pgtype.UUID) bool { return x == id }); err != nil {
+			return err
+		}
 		n, err := q.DeleteWorkflowStep(ctx, sqlc.DeleteWorkflowStepParams{ID: id, WorkflowID: workflow, OrganizationID: org})
 		if err != nil {
 			return err
