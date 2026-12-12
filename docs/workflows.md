@@ -44,9 +44,9 @@ There is no audit event yet: `created_by`, `updated_by` and the timestamps are o
 
 ## UI
 
-The organization page has a **Workflows** tab (`/orgs/{org}/workflows`) for everyone with `Workflows: Read` in the organization (`organizationAccess(me).canReadWorkflows`, mirroring the role table in `ui/src/lib/api/role-permissions.json`). The list (`OrgWorkflows.svelte`) shows each workflow as a link to its own page; Workflow Managers and Owners (`canManageWorkflows`) also get add, edit (name and description) and delete with a confirmation. The server decides: a 403, 409 or 422 is shown in the server's words. Targets are 44px and the layout is one column, so it works at 390px.
+The organization page has a **Workflows** tab (`/orgs/{org}/workflows`) for everyone with `Workflows: Read` in the organization (`organizationAccess(me).canReadWorkflows`, mirroring the role table in `ui/src/lib/api/role-permissions.json`). The list (`OrgWorkflows.svelte`) shows each workflow as a link to its editor; Workflow Managers and Owners (`canManageWorkflows`) also get add, edit (name and description) and delete with a confirmation. The server decides: a 403, 409 or 422 is shown in the server's words. Targets are 44px and the layout is one column, so it works at 390px.
 
-`/orgs/{org}/workflows/{workflowID}` shows the workflow and a `Steps` section (`data-slot="workflow-steps"`) that holds the step editor (below). IMM-2030 mounts the links there.
+`/orgs/{org}/workflows/{workflowID}/editor` is the workflow editor (below). The bare `/orgs/{org}/workflows/{workflowID}` URL, once the classic step editor, now redirects there with a 308 (IMM-3231).
 
 ## Steps (IMM-2029)
 
