@@ -4243,6 +4243,105 @@ describe('workflow editor page: workflow variables (IMM-3234)', () => {
 	});
 });
 
+describe('workflow editor page: a prompt step’s settings (IMM-3243)', () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		orgsMock.mockResolvedValue([acme]);
+		localStorage.clear();
+	});
+
+	function setup(steps: WorkflowStep[] = [step('a', 'Plan', 0, { skill: 'review', cpu_limit: '2' }), step('b', 'Build', 1)]) {
+		const server = workflowStepsServer(steps, [link('l1', 'a', 'b')], [], { workflow: flow });
+		stepsMock.mockReturnValue(server.steps);
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		registryMock.mockReturnValue(server.workflow);
+		return server;
+	}
+	const button = (name: 'Undo' | 'Redo') => within(screen.getByRole('group', { name: 'Editor' })).getByRole('button', { name }) as HTMLButtonElement;
+	const saved = () => waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+	async function open(title: string) {
+		await fireEvent.click(await screen.findByRole('button', { name: `More actions for ${title}` }));
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'Settings' }));
+		return screen.getByRole('group', { name: `Settings of ${title}` });
+	}
+
+	it('shows the loaded settings on the card, and a no-edit save writes nothing', async () => {
+		const server = setup();
+		render(Page);
+		const summary = await screen.findByTestId('settings-summary');
+		expect(summary.textContent).toBe('skill: review · 2 CPU');
+		const panel = await open('Build');
+		await fireEvent.click(within(panel).getByRole('button', { name: 'Done' }));
+		await fireEvent.blur(window);
+		await new Promise((r) => setTimeout(r, 50));
+		expect(server.calls).toEqual([]);
+	});
+
+	it('saves a setting as a PATCH of that field; undo and redo save it back; a reload holds it', async () => {
+		const server = setup();
+		const { unmount } = render(Page);
+		const panel = await open('Build');
+		// Names unknown (no Me to read lists with), so Other takes the profile.
+		await fireEvent.change(within(panel).getByLabelText('Profile'), { target: { value: '__other__' } });
+		const typed = within(panel).getByRole('textbox', { name: 'Profile name' });
+		await fireEvent.input(typed, { target: { value: 'coder' } });
+		await fireEvent.change(typed);
+		await waitFor(() => expect(server.state().steps[1].profile).toBe('coder'));
+		await saved();
+		expect(server.calls).toEqual([['patch', 'b', { profile: 'coder' }]]);
+
+		await fireEvent.click(button('Undo'));
+		await waitFor(() => expect(server.state().steps[1].profile).toBe(''));
+		expect(server.calls.at(-1)).toEqual(['patch', 'b', { profile: '' }]);
+		await saved();
+		await fireEvent.click(button('Redo'));
+		await waitFor(() => expect(server.state().steps[1].profile).toBe('coder'));
+		await saved();
+		await fireEvent.blur(window);
+		await new Promise((r) => setTimeout(r, 50));
+		expect(server.calls).toEqual([
+			['patch', 'b', { profile: 'coder' }],
+			['patch', 'b', { profile: '' }],
+			['patch', 'b', { profile: 'coder' }]
+		]);
+
+		unmount();
+		render(Page);
+		const summaries = await screen.findAllByTestId('settings-summary');
+		expect(summaries.map((s) => s.textContent)).toEqual(['skill: review · 2 CPU', 'profile: coder']);
+	});
+
+	it('clears a limit with a null PATCH, and a value over the limits is said and not saved', async () => {
+		const server = setup();
+		render(Page);
+		const panel = await open('Plan');
+		const cpu = within(panel).getByLabelText('CPU limit');
+		await fireEvent.input(cpu, { target: { value: '6' } });
+		await fireEvent.change(cpu);
+		expect(within(panel).getByTestId('settings-error').textContent).toBe('Not saved: CPU limit “6” is over the most allowed, 4.');
+		await fireEvent.blur(window);
+		await new Promise((r) => setTimeout(r, 50));
+		expect(server.calls).toEqual([]);
+		await fireEvent.input(cpu, { target: { value: '' } });
+		await fireEvent.change(cpu);
+		await waitFor(() => expect(server.calls).toEqual([['patch', 'a', { cpu_limit: null }]]));
+		expect(server.state().steps[0]).toMatchObject({ skill: 'review', cpu_limit: '' });
+	});
+
+	it('warns when a step has both a skill and a profile, and still saves it as the server does', async () => {
+		const server = setup();
+		render(Page);
+		const panel = await open('Plan');
+		await fireEvent.change(within(panel).getByLabelText('Profile'), { target: { value: '__other__' } });
+		const typed = within(panel).getByRole('textbox', { name: 'Profile name' });
+		await fireEvent.input(typed, { target: { value: 'coder' } });
+		await fireEvent.change(typed);
+		expect(within(panel).getByTestId('settings-both')).toBeTruthy();
+		await waitFor(() => expect(server.state().steps[0]).toMatchObject({ skill: 'review', profile: 'coder' }));
+	});
+});
+
 describe('workflow editor page: outputs, Export YAML and the back link (IMM-3246)', () => {
 	const summary = { name: 'summary', label: 'Summary', type: 'text', description: '' };
 	const declared = { ...flow, outputs: [{ name: 'summary', label: 'Summary', description: '', from: 'steps.plan.output.summary', type: 'text' }] } as unknown as Workflow;

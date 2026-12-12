@@ -2036,7 +2036,8 @@ describe('undo of a delete (IMM-3201)', () => {
 
 	it('planSave re-creates a restored step with its hidden settings and its answers’ conditions; without, plain', async () => {
 		const steps = [step('a', 0), step('b', 1, { ...hidden, answers: [{ id: A1, label: 'Approved', condition: 'When it holds' }] } as Partial<WorkflowStep>), step('c', 2)];
-		const server = workflowStepsServer(steps, chain);
+		// The hidden 1Gi request is over a bare install's 512Mi, so this install has a ceiling.
+		const server = workflowStepsServer(steps, chain, [], { resourceBounds: { ceiling: { memory_limit: '', memory_request: '1Gi', cpu_limit: '' } } });
 		const { flow, ids, saved } = loaded(steps);
 		const gone = deleteStep(flow, 'b');
 		const kept = goneRecords(gone, saved, ids);
@@ -2047,8 +2048,10 @@ describe('undo of a delete (IMM-3201)', () => {
 		// Undo: the flow as it was, the step's record given back.
 		forgetGone(flow, ids);
 		const plain = opsOf(flow, saved, ids).find((o) => o.op === 'create');
-		expect(plain).toMatchObject({ body: { name: 'B', kind: 'prompt', prompt: 'do b' } });
-		expect(Object.keys((plain as Extract<Op, { op: 'create' }>).body)).not.toContain('skill');
+		// IMM-3243: the step now holds its skill, profile and limits itself, so they come back without the record too.
+		expect(plain).toMatchObject({ body: { name: 'B', kind: 'prompt', prompt: 'do b', ...hidden } });
+		const bare = opsOf(updateStep(flow, 'b', { settings: undefined }), saved, ids).find((o) => o.op === 'create');
+		expect(Object.keys((bare as Extract<Op, { op: 'create' }>).body)).not.toContain('skill');
 		const plan = planSave(flow, saved, ids, kept);
 		if ('problem' in plan) throw new Error(plan.problem);
 		expect(plan.ops.find((o) => o.op === 'create')).toMatchObject({ body: { name: 'B', ...hidden } });
