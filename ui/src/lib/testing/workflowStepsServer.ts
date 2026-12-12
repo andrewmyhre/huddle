@@ -563,7 +563,16 @@ export function workflowStepsServer(
 				inputs: parent.inputs,
 				steps: [],
 				children: [],
-				snapshot: { ...parent.snapshot, steps: clone(body.steps), links: clone(body.links) },
+				// As the engine's bodySnapshot: the workflow's id, name, description and inputs, the body's steps and links; no
+				// called map and no outputs.
+				snapshot: {
+					workflow_id: parent.snapshot?.workflow_id,
+					name: parent.snapshot?.name,
+					description: parent.snapshot?.description,
+					inputs: clone(parent.snapshot?.inputs ?? null),
+					steps: clone(body.steps),
+					links: clone(body.links)
+				},
 				parent_run_id: parentRunID,
 				parent_step_execution_id: item.execution,
 				item_index: item.index,

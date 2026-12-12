@@ -143,6 +143,9 @@
 	}
 
 	.call-run a {
+		display: inline-flex;
+		align-items: center;
+		min-height: var(--touch, 44px);
 		color: var(--tone-blue);
 		font-weight: normal;
 	}

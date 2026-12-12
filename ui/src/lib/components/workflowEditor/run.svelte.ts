@@ -40,6 +40,11 @@ export class EditorRunState {
 	 * read. Kept after a child is no longer watched, so switching back shows it at once while it is read again.
 	 */
 	children = $state<Record<string, WorkflowRunDetail>>({});
+	/**
+	 * IMM-3229: why a watched child run could not be read, by run id, cleared by its next good read. Apart from `error`,
+	 * so the top run's next read does not clear it.
+	 */
+	childErrors = $state<Record<string, string>>({});
 
 	#registry: (projectID: string) => WorkflowRunsRegistry;
 	#pollMs: number;
@@ -135,8 +140,10 @@ export class EditorRunState {
 
 	/**
 	 * IMM-3229: reads these child runs of the current run (the selected items' runs of the bodies shown) and no others:
-	 * each new one is read at once, then polled as the top run is (a tick skipped while a read is in flight, an older
-	 * answer dropped) while it is live; one no longer named stops. Naming the same runs again changes nothing.
+	 * each new one is read at once and polled as the top run is (a tick skipped while a read is in flight, an older
+	 * answer dropped), so a failed first read is tried again; it stops at a final status, or on a 403 or 404 (reading
+	 * again will not help). A failed read says why in `childErrors`. One no longer named stops. Naming the same runs
+	 * again changes nothing.
 	 */
 	watch(ids: readonly string[]) {
 		const run = this.current;
@@ -155,12 +162,21 @@ export class EditorRunState {
 				(d) => {
 					if (this.#kids.get(id) !== p) return;
 					this.children = { ...this.children, [id]: d };
+					this.#childError(id, '');
 					if (isLive(d.status)) p.start();
 					else p.stop();
 				},
-				{ intervalMs: this.#pollMs, onError: (e) => this.#kids.get(id) === p && (this.error = workflowRunErrorText(e, 'see')) }
+				{
+					intervalMs: this.#pollMs,
+					onError: (e) => {
+						if (this.#kids.get(id) !== p) return;
+						this.#childError(id, workflowRunErrorText(e, 'see'));
+						if (e instanceof ApiError && (e.status === 403 || e.status === 404)) p.stop();
+					}
+				}
 			);
 			this.#kids.set(id, p);
+			p.start();
 			void p.refresh();
 		}
 	}
@@ -172,6 +188,7 @@ export class EditorRunState {
 		for (const p of this.#kids.values()) p.stop();
 		this.#kids.clear();
 		this.children = {};
+		this.childErrors = {};
 		this.current = null;
 		this.error = '';
 	}
@@ -180,6 +197,14 @@ export class EditorRunState {
 	dispose() {
 		this.#disposed = true;
 		this.reset();
+	}
+
+	#childError(id: string, why: string) {
+		if ((this.childErrors[id] ?? '') === why) return;
+		const next = { ...this.childErrors };
+		if (why) next[id] = why;
+		else delete next[id];
+		this.childErrors = next;
 	}
 
 	#current(id: string) {

@@ -164,8 +164,9 @@
 	/**
 	 * IMM-3214: the agent stream open in the popout: the session, the editor id of its step (for the card's highlight,
 	 * when the editor has it), the name shown, the run's project, and what had focus when it opened (focus goes back there).
+	 * IMM-3229: `runID`, the run its execution is of (a body step's item run), so the highlight stays on that item.
 	 */
-	let stream = $state<{ sessionID: string; stepID?: string; name: string; project: RunnableProject; opener: HTMLElement | null } | null>(null);
+	let stream = $state<{ sessionID: string; stepID?: string; runID?: string; name: string; project: RunnableProject; opener: HTMLElement | null } | null>(null);
 	/** IMM-3214: the organization's slug, which the session's reads send. */
 	let orgSlug = $state('');
 	/** IMM-3214: the floating toolbar and inputs, which the stream panel stays below. */
@@ -646,7 +647,7 @@
 	});
 	/** IMM-3213: a run's page (the run itself, or a for-each item's child run) in the project it runs in. */
 	const runHref = (project: RunnableProject) => (runID: string) => projectWorkflowsHref(project, { run: runID });
-	const graphRun = $derived<GraphRun | undefined>(shownRun && run.current ? { graph: shownRun, now, menu: stepMenu, runHref: runHref(run.current.project), streaming: stream?.stepID, answerOf: (id) => ids.answers.get(id), onitem: (key, index) => (itemPicks = { ...itemPicks, [key]: index }) } : undefined);
+	const graphRun = $derived<GraphRun | undefined>(shownRun && run.current ? { graph: shownRun, now, menu: stepMenu, runHref: runHref(run.current.project), streaming: stream?.stepID, streamingRun: stream?.runID, childErrors: run.childErrors, answerOf: (id) => ids.answers.get(id), onitem: (key, index) => (itemPicks = { ...itemPicks, [key]: index }) } : undefined);
 
 	/** IMM-3213: a step's gate, waiting or just answered (a failure stays shown). */
 	function gateOf(card: CardRun): GateAnswer | undefined {
@@ -681,15 +682,16 @@
 
 	/**
 	 * IMM-3213: "Open agent stream" in a step's hover menu: the execution, its session and the run's project. IMM-3214:
-	 * opens it in the popout, or switches the open popout to it.
+	 * opens it in the popout, or switches the open popout to it. IMM-3229: `runID`, the run the execution is of (the card's
+	 * `runID`), so only that item's card is highlighted.
 	 */
-	function openStream(execution: WorkflowRunStep, sessionID: string, project: RunnableProject) {
+	function openStream(execution: WorkflowRunStep, sessionID: string, project: RunnableProject, runID?: string) {
 		const stepID = [...ids.steps].find(([, serverID]) => serverID === execution.step_id)?.[0];
 		const title = stepID ? flowSteps(flow).find((s) => s.id === stepID)?.title : undefined;
 		const active = document.activeElement;
 		// A switch keeps the first opener: focus goes back to where the person was before the popout.
 		const opener = stream?.opener ?? (active instanceof HTMLElement && active !== document.body ? active : null);
-		stream = { sessionID, stepID, name: title || execution.step_name || UNTITLED, project, opener };
+		stream = { sessionID, stepID, runID, name: title || execution.step_name || UNTITLED, project, opener };
 	}
 
 	/** IMM-3214: closes the popout; focus goes back to its opener, or to the card's run badge when the opener is gone (a hover menu). */
@@ -803,7 +805,7 @@
 		gate={gateOf(card)}
 		onstream={project
 			? (e, sid) => {
-					openStream(e, sid, project);
+					openStream(e, sid, project, card.runID);
 					close();
 				}
 			: undefined} />

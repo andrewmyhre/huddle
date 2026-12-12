@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import type { ItemView } from '$lib/workflowRunState';
 import ItemStrip from './ItemStrip.svelte';
+import stripSrc from './ItemStrip.svelte?raw';
 
 // IMM-3229: a for-each's items in run mode, one pill each, picking whose child run the body shows.
 
@@ -86,6 +87,8 @@ describe('ItemStrip (IMM-3229)', () => {
 		expect(list.classList.contains('phone')).toBe(true);
 		expect(list.getAttribute('aria-orientation')).toBe('horizontal');
 		expect(pills().every((p) => p.classList.contains('item-pill'))).toBe(true);
+		// A pill is a full touch target, as the editor's other controls.
+		expect(stripSrc).toMatch(/\.item-pill \{[^}]*min-height: var\(--touch, 44px\);/);
 		expect(screen.getAllByText(/alpha|rather long/).every((t) => t.classList.contains('item-text'))).toBe(true);
 		cleanup();
 		strip(1, false);

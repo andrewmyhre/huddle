@@ -98,7 +98,7 @@
 		flex: none;
 		align-items: center;
 		gap: 0.25rem;
-		min-height: 1.75rem;
+		min-height: var(--touch, 44px);
 		padding: 0 0.5rem;
 		border: 1px solid color-mix(in srgb, var(--run-tone) 40%, transparent);
 		border-radius: 999px;

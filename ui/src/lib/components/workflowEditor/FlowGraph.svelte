@@ -15,9 +15,13 @@
 		menu: Snippet<[Step, CardRun, () => void]>;
 		runHref?: (runID: string) => string;
 		streaming?: string;
+		/** IMM-3229: the run the open stream's execution is of (CardRun `runID`): a body card is highlighted only on that item. */
+		streamingRun?: string;
 		answerOf?: (outcomeId: string) => string | undefined;
 		/** IMM-3229: a for-each's item picked in its item strip, by the row's selection key (RowRun `key`); no strip when unset. */
 		onitem?: (key: string, index: number) => void;
+		/** IMM-3229: why a child run could not be read, by run id (EditorRunState `childErrors`), noted on its for-each. */
+		childErrors?: Readonly<Record<string, string>>;
 	};
 </script>
 
@@ -603,6 +607,14 @@
 								<ItemStrip items={rowRun.items.list} selected={rowRun.selected} label="Items of {fe.name}" {phone} onselect={(i) => pick(key, i)} />
 							</li>
 						{/if}
+						{#if rowRun?.kind === 'foreach' && rowRun.selected !== undefined}
+							{@const picked = rowRun.items?.list.find((i) => i.index === rowRun.selected)}
+							{@const why = picked?.runID ? run?.childErrors?.[picked.runID] : undefined}
+							{#if picked && why}
+								<!-- IMM-3229: the selected item's run could not be read, so its cards are not shown. -->
+								<li class="fe-note"><p class="fe-warning" role="alert" data-testid="child-run-error">Couldn't read item {picked.index + 1}'s run. {why}</p></li>
+							{/if}
+						{/if}
 						<li class="start-item" data-testid="flow-node" data-kind="start">
 							<div class="start">Start</div>
 						</li>
@@ -683,7 +695,7 @@
 								<!-- IMM-3227: a Workflow step: picker, preview, input mapping and answers. -->
 								<WorkflowStepCard {step} {readonly} {calls} inBody={scope !== null} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} thens={onthen ? thenChoices(flow, step.id) : undefined} ownThens={onthen && canRouteAny(flow, step.id) ? thenChoices(flow, step.id) : undefined} onthen={onthen ? (o, t) => onthen(step.id, o, t) : undefined} />
 							{:else}
-							<StepCard {step} {readonly} run={run?.graph.cards[step.id]} now={run?.now} runMenu={run?.menu} streaming={run?.streaming !== undefined && run.streaming === step.id} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} onforeach={canAddForEach(flow, step.id) ? (fieldId) => onforeach(step.id, fieldId) : undefined} onrepeat={onrepeat && canRepeat(flow, step.id) ? () => onrepeat(step.id) : undefined} repeats={rp !== undefined && repeatLast(row)?.id === step.id} thens={onthen ? thenChoices(flow, step.id) : undefined} ownThens={onthen && canRouteAny(flow, step.id) ? thenChoices(flow, step.id) : undefined} onthen={onthen ? (o, t) => onthen(step.id, o, t) : undefined} />
+							<StepCard {step} {readonly} run={run?.graph.cards[step.id]} now={run?.now} runMenu={run?.menu} streaming={run?.streaming !== undefined && run.streaming === step.id && run.graph.cards[step.id]?.runID === run.streamingRun} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} onforeach={canAddForEach(flow, step.id) ? (fieldId) => onforeach(step.id, fieldId) : undefined} onrepeat={onrepeat && canRepeat(flow, step.id) ? () => onrepeat(step.id) : undefined} repeats={rp !== undefined && repeatLast(row)?.id === step.id} thens={onthen ? thenChoices(flow, step.id) : undefined} ownThens={onthen && canRouteAny(flow, step.id) ? thenChoices(flow, step.id) : undefined} onthen={onthen ? (o, t) => onthen(step.id, o, t) : undefined} />
 							{/if}
 						</div>
 					{/if}

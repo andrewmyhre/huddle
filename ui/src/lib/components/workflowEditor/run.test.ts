@@ -211,6 +211,68 @@ describe('EditorRunState (IMM-3212)', () => {
 			expect(run.current?.status).toBe('running');
 		});
 
+		it('tries a child again after a failed first read (a network error), and a good read clears its error', async () => {
+			const { api, run, reads } = withKids({});
+			api.get.mockImplementation(async (id: string) => {
+				if (id === 'k-1' && reads('k-1') === 1) throw new TypeError('Failed to fetch');
+				return detail('running', id);
+			});
+			run.watch(['k-1']);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(run.children['k-1']).toBeUndefined();
+			expect(run.childErrors['k-1']).toBeTruthy();
+			expect(run.error).toBe('');
+			await vi.advanceTimersByTimeAsync(3000);
+			expect(reads('k-1')).toBe(2);
+			expect(run.children['k-1']?.status).toBe('running');
+			expect(run.childErrors['k-1']).toBeUndefined();
+		});
+
+		it.each([403, 404])('stops reading a child on a %d and keeps why', async (status) => {
+			const { api, run, reads } = withKids({});
+			api.get.mockImplementation(async (id: string) => {
+				if (id === 'k-1') throw new ApiError(status, 'GET x');
+				return detail('running', id);
+			});
+			run.watch(['k-1']);
+			await vi.advanceTimersByTimeAsync(9000);
+			expect(reads('k-1')).toBe(1);
+			expect(run.childErrors['k-1']).toBeTruthy();
+		});
+
+		it("the top run's next read does not clear a child's error; another failure keeps polling", async () => {
+			const { api, run, reads } = withKids({});
+			api.get.mockImplementation(async (id: string) => {
+				if (id === 'k-1') throw new ApiError(500, 'GET x');
+				return detail('running', id);
+			});
+			run.watch(['k-1']);
+			await vi.advanceTimersByTimeAsync(0);
+			const why = run.childErrors['k-1'];
+			expect(why).toBeTruthy();
+			await vi.advanceTimersByTimeAsync(3000);
+			expect(api.get.mock.calls.filter((c) => c[0] === 'r-1').length).toBeGreaterThan(1);
+			expect(run.error).toBe('');
+			expect(run.childErrors['k-1']).toBe(why);
+			expect(reads('k-1')).toBe(2);
+			run.reset();
+			expect(run.childErrors).toEqual({});
+		});
+
+		it('a gate in a child answered already (409) says so and reads the child and the top run again', async () => {
+			const { api, run, reads } = withKids({ 'k-1': 'waiting' });
+			run.watch(['k-1']);
+			await vi.advanceTimersByTimeAsync(0);
+			const top = api.get.mock.calls.filter((c) => c[0] === 'r-1').length;
+			api.answerGate.mockRejectedValue(new ApiError(409, 'POST x'));
+			api.get.mockImplementation(async (id: string) => detail(id === 'k-1' ? 'finished' : 'running', id));
+			expect(await run.answer('x-9', { answer_id: 'ok' }, 'k-1')).toBe('Already answered.');
+			expect(api.answerGate).toHaveBeenCalledWith('k-1', 'x-9', { answer_id: 'ok' });
+			expect(reads('k-1')).toBe(2);
+			expect(api.get.mock.calls.filter((c) => c[0] === 'r-1').length).toBe(top + 1);
+			expect(run.children['k-1']?.status).toBe('finished');
+		});
+
 		it('reset and dispose stop the children and forget them', async () => {
 			const { run, reads } = withKids({});
 			run.watch(['k-1']);
