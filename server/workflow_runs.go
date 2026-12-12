@@ -122,6 +122,9 @@ type RunSnapshotStep struct {
 	// its steps and links, nested bodies inside their own for_each. Absent when
 	// the step has no body, and in a run stored before bodies.
 	Body *RunSnapshotBody `json:"body,omitempty" required:"false" doc:"A for_each step's inline body: its steps and links, run once per item. Absent when the step has none, and in a run stored before bodies."`
+	// Yield marks a body step whose finished executions append to its
+	// for-each's yields (IMM-3222, ADR 0006 section 3.5).
+	Yield bool `json:"yield,omitempty" required:"false" doc:"A body step that yields: each finished execution appends an entry to its for_each's yields. Absent when false, and in a run stored before yields."`
 }
 
 // RunSnapshotBody is one for-each body as the run walks it (IMM-3219): the
@@ -423,6 +426,9 @@ func snapshotOf(w sqlc.Workflow, g workflowGraph) WorkflowRunSnapshot {
 		if rs.Kind == kindJoin && out.JoinRule != joinAllSucceed {
 			rs.JoinRule = out.JoinRule
 		}
+		// Only a body step yields (IMM-3222); the flag on a step the snapshot
+		// reads as top level is dropped.
+		rs.Yield = out.Yield && parent.Valid
 		stepsIn[parent] = append(stepsIn[parent], scoped{id: s.ID, step: rs})
 	}
 	// The links of an output are ordered by the target's position, then by link

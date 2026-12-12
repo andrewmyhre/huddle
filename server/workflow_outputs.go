@@ -198,12 +198,14 @@ func outputWarnings(steps []graphStep, outs []WorkflowDeclaredOutput) []GraphWar
 // well and keeps them for finalRunOutput, which stores them with the run. It is
 // computed from the executions the root branch can see at the end, so a step in
 // a branch that never joined, or that never ran, gives null rather than an
-// error. A workflow with no declared outputs keeps nothing.
+// error. A workflow with no declared outputs keeps nothing. The scope is the
+// root branch's as any template's is (scopeOf, IMM-3222), so a body's item run
+// resolves with its item and frozen outer scope too.
 func (e *WorkflowEngine) rememberFinalOutput(run pgtype.UUID, w *runWalk) {
 	if len(w.snap.Outputs) == 0 {
 		return
 	}
-	scope := templateScope{Inputs: w.inputs, Steps: w.stepOutputs(w.root)}
+	scope := w.scopeOf(w.root)
 	values := make(map[string]any, len(w.snap.Outputs))
 	for _, o := range w.snap.Outputs {
 		values[o.Name] = nil

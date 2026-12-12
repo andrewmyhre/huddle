@@ -59,6 +59,8 @@ type Body = Partial<StepFields> & { position?: number; group_id?: string | null 
  * `advanceRun` sets its status, executions and child runs as the engine would. `answerGate` answers a waiting gate (the
  * execution finishes with that answer and the run goes back to running), and is a 409 for a gate that is not waiting
  * or a run that has ended; answers are in `calls` as ['run-answer', runID, executionID, body].
+ * IMM-3229: a snapshot holds the top-level steps and links, each for_each with body steps carrying them as `body` (ADR
+ * 0006 4), and `startItemRun` starts an item's child run of such a for-each, whose snapshot is that body.
  * IMM-3225: for-each bodies as server/workflow_steps.go checkStepScope and workflow_links.go checkLinkEnds hold them
  * (IMM-3217), in the server's words, every refusal a 422: `parent_step_id` on create (omitted or empty is the top level)
  * and on patch (omitted keeps, null moves to the top level) must name a for_each of this workflow with no called
@@ -66,6 +68,9 @@ type Body = Partial<StepFields> & { position?: number; group_id?: string | null 
  * group's members share a scope. A move to another scope drops the step's links that now cross scopes; a link joins
  * steps of one scope; removing a step removes its body, at any depth, with their links. Ids are not checked as uuids.
  * The first top-level step is the start for `unreachable`.
+ * IMM-3222: `yield` as the server holds it (checkStepScope): only a step in a for-each body may yield, of any kind; on
+ * create and patch a step that would be at the top level with yield true is a 422 in the server's words, so a move to
+ * the top level must send yield false with it. Omitted keeps (false on create); null is a 422 on a patch.
  */
 export function workflowStepsServer(
 	initial: WorkflowStep[] = [],
@@ -99,8 +104,9 @@ export function workflowStepsServer(
 	/** IMM-3225: the for_each whose body holds a step, null at the top level. */
 	const parentOf = (s: WorkflowStep) => s.parent_step_id ?? null;
 
-	/** IMM-3225: the server's checkStepScope, for what step `id` will be: its kind, callee, parent and group. */
-	function checkScope(id: string, kind: string, callee: string | null, parent: string | null, group: string | null) {
+	/** IMM-3225: the server's checkStepScope, for what step `id` will be: its kind, callee, parent, group and yield (IMM-3222). */
+	function checkScope(id: string, kind: string, callee: string | null, parent: string | null, group: string | null, yields = false) {
+		if (yields && parent === null) throw refuse('only a step inside a for-each body can yield: send parent_step_id, or yield false');
 		const cycle = 'a step cannot be moved into itself or into a step of its own body';
 		if (parent !== null) {
 			const p = steps.get(parent);
@@ -230,13 +236,16 @@ export function workflowStepsServer(
 				list_path: '',
 				concurrency: 1,
 				join_rule: 'all_succeed',
-				parent_step_id: null
+				parent_step_id: null,
+				yield: false
 			} as unknown as WorkflowStep;
 			const step = settle(blank, body, true);
-			// IMM-3225: the body it joins, if any; it goes last in the order like any new step.
+			// IMM-3225: the body it joins, if any; it goes last in the order like any new step. IMM-3222: yield needs one.
 			const parent = body.parent_step_id || null;
-			if (parent !== null) checkScope(step.id, kind, step.call_workflow_id ?? null, parent, null);
+			const yields = body.yield ?? false;
+			if (parent !== null || yields) checkScope(step.id, kind, step.call_workflow_id ?? null, parent, null, yields);
 			step.parent_step_id = parent;
+			step.yield = yields;
 			steps.set(step.id, step);
 			return clone(step);
 		},
@@ -251,8 +260,12 @@ export function workflowStepsServer(
 			if (body.group_id !== undefined) step.group_id = body.group_id;
 			// IMM-3225: the scope rules for the step as it will be, then a move drops the links that now cross scopes.
 			const parent = body.parent_step_id !== undefined ? body.parent_step_id || null : parentOf(cur);
-			checkScope(id, cur.kind ?? 'prompt', step.call_workflow_id ?? null, parent, step.group_id ?? null);
+			// IMM-3222: omitted keeps, null is refused; checked against the parent the step will have.
+			if ((body.yield as boolean | null | undefined) === null) throw refuse('yield may be left out but not null');
+			const yields = body.yield ?? cur.yield ?? false;
+			checkScope(id, cur.kind ?? 'prompt', step.call_workflow_id ?? null, parent, step.group_id ?? null, yields);
 			step.parent_step_id = parent;
+			step.yield = yields;
 			steps.set(id, step);
 			if (parent !== parentOf(cur))
 				links = links.filter((l) => (l.from_step_id !== id && l.to_step_id !== id) || l.to_step_id === null || parentOf(steps.get(l.from_step_id)!) === parentOf(steps.get(l.to_step_id)!));
@@ -458,13 +471,26 @@ export function workflowStepsServer(
 	} as unknown as WorkflowsRegistry;
 
 	const runs = new Map<string, WorkflowRunDetail>();
+	/**
+	 * IMM-3229: one scope's steps and links as a run's snapshot holds them (ADR 0006 4): the scope's rows only, and each
+	 * for_each with body steps carries them as `body`, at any depth.
+	 */
+	function scopeSnapshot(parent: string | null): { steps: unknown[]; links: WorkflowStepLink[] } {
+		const mine = ordered().filter((s) => parentOf(s) === parent);
+		const ids = new Set(mine.map((s) => s.id));
+		return {
+			steps: mine.map((s) => {
+				const hasBody = ordered().some((b) => parentOf(b) === s.id);
+				return clone(hasBody ? { ...s, body: scopeSnapshot(s.id) } : s);
+			}),
+			links: clone(links.filter((l) => ids.has(l.from_step_id)))
+		};
+	}
 	const runsApi = {
 		async start(workflowID: string, given: Record<string, string> = {}) {
 			write(['run-start', workflowID, given]);
-			// As server/workflow_runs.go Start: errBodiesNotRunnable (IMM-3226: this workflow's own bodies; callees are not
-			// held here), the blocking warnings (no_steps, no_exit), then cleanRunInputs.
-			if ([...steps.values()].some((s) => parentOf(s) !== null))
-				throw refuse('the workflow cannot run: for-each bodies are not runnable yet (the workflow, or one it calls, has a for_each with body steps)');
+			// As server/workflow_runs.go Start: the blocking warnings (no_steps, no_exit), then cleanRunInputs. IMM-3229: bodies
+			// run since IMM-3220, so a workflow with one starts.
 			const blocking = new Set([...(steps.size === 0 ? ['no_steps'] : []), ...reachWarnings().filter((w) => w.kind === 'no_exit').map((w) => w.kind)]);
 			if (blocking.size > 0) throw refuse(`the workflow cannot run: ${[...blocking].sort().join(', ')} (fix the workflow, see its links' validation)`);
 			const declared = workflow?.inputs ?? [];
@@ -476,7 +502,7 @@ export function workflowStepsServer(
 			}
 			const missing = declared.filter((i) => i.required && (given[i.name] ?? '').trim() === '').map((i) => i.name);
 			if (missing.length > 0) throw refuse(`required inputs are missing: ${missing.join(', ')}`);
-			const snapshot = { workflow_id: workflowID, name: workflow?.name ?? '', description: '', inputs: declared, steps: clone(ordered()), links: clone(links) };
+			const snapshot = { workflow_id: workflowID, name: workflow?.name ?? '', description: '', inputs: declared, ...scopeSnapshot(null) };
 			const run = { id: uuid(), workflow_id: workflowID, status: 'pending', inputs: given, steps: [], children: [], snapshot, created_at: new Date().toISOString(), waiting_gates: 0 } as unknown as WorkflowRunDetail;
 			runs.set(run.id, run);
 			return clone(run);
@@ -517,10 +543,61 @@ export function workflowStepsServer(
 			const run = runs.get(runID);
 			if (run) run.status = status;
 		},
-		/** IMM-3213: moves a run as the engine would: its status, executions (`steps`) and child runs, each when given. */
+		/**
+		 * IMM-3213: moves a run as the engine would: its status, executions (`steps`) and child runs, each when given.
+		 * IMM-3229: a child run's status shows in its parent's `children` too.
+		 */
 		advanceRun(runID: string, next: Partial<Pick<WorkflowRunDetail, 'status' | 'steps' | 'children' | 'snapshot' | 'finished_at'>>) {
 			const run = runs.get(runID);
-			if (run) Object.assign(run, clone(next));
+			if (!run) return;
+			Object.assign(run, clone(next));
+			const parent = run.parent_run_id ? runs.get(run.parent_run_id) : undefined;
+			const entry = parent?.children?.find((c) => c.id === runID);
+			if (entry && next.status) entry.status = next.status;
+		},
+		/**
+		 * IMM-3229: starts an item's child run of a for-each with a body, as the engine does (IMM-3220): its snapshot is the
+		 * body the parent's snapshot holds for that for_each, and the parent's `children` lists it with the item. The id.
+		 */
+		startItemRun(parentRunID: string, item: { execution: string; forEachStepID: string; index: number; item: string; status?: WorkflowRunDetail['status'] }): string {
+			const parent = runs.get(parentRunID);
+			if (!parent) throw new Error(`no run ${parentRunID}`);
+			const fe = (parent.snapshot?.steps ?? []).find((s) => s.id === item.forEachStepID);
+			const body = fe?.body ?? { steps: [], links: [] };
+			const status = item.status ?? 'running';
+			const now = new Date().toISOString();
+			const child = {
+				id: uuid(),
+				workflow_id: parent.workflow_id,
+				workflow_name: `${parent.snapshot?.name ?? ''} › ${fe?.name ?? ''}`,
+				status,
+				inputs: parent.inputs,
+				steps: [],
+				children: [],
+				// As the engine's bodySnapshot: the workflow's id, name, description and inputs, the body's steps and links; no
+				// called map and no outputs.
+				snapshot: {
+					workflow_id: parent.snapshot?.workflow_id,
+					name: parent.snapshot?.name,
+					description: parent.snapshot?.description,
+					inputs: clone(parent.snapshot?.inputs ?? null),
+					steps: clone(body.steps),
+					links: clone(body.links)
+				},
+				parent_run_id: parentRunID,
+				parent_step_execution_id: item.execution,
+				item_index: item.index,
+				depth: (parent.depth ?? 0) + 1,
+				error: '',
+				created_at: now,
+				waiting_gates: 0
+			} as unknown as WorkflowRunDetail;
+			runs.set(child.id, child);
+			parent.children = [
+				...(parent.children ?? []),
+				{ id: child.id, workflow_id: parent.workflow_id, workflow_name: child.workflow_name, status, item: item.item, item_index: item.index, parent_step_execution_id: item.execution, depth: child.depth, error: '', created_at: now }
+			];
+			return child.id;
 		},
 		/** IMM-3213: the runs started, oldest first. */
 		runIds: () => [...runs.keys()],

@@ -147,4 +147,141 @@ describe('EditorRunState (IMM-3212)', () => {
 		expect(run.current?.status).toBe('finished');
 		expect(await run.answer('x-1', { answer_id: 'ok' })).toBe('You do not have permission to answer workflow runs in this project.');
 	});
+
+	describe('child runs of for-each bodies (IMM-3229)', () => {
+		/** A live top run and a get that answers each id with its status in `status`. */
+		function withKids(status: Record<string, WorkflowRunDetail['status']>) {
+			const { api, registry } = fakeRuns();
+			api.get.mockImplementation(async (id: string) => detail(status[id] ?? 'running', id));
+			const run = new EditorRunState({ registry });
+			run.started(project, detail('running'));
+			const reads = (id: string) => api.get.mock.calls.filter((c) => c[0] === id).length;
+			return { api, run, reads };
+		}
+
+		it('reads a watched child at once, polls it every 3s while it is live, and stops once it ends', async () => {
+			const status: Record<string, WorkflowRunDetail['status']> = { 'k-1': 'running' };
+			const { run, reads } = withKids(status);
+			run.watch(['k-1']);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(reads('k-1')).toBe(1);
+			expect(run.children['k-1']?.status).toBe('running');
+			await vi.advanceTimersByTimeAsync(3000);
+			expect(reads('k-1')).toBe(2);
+			status['k-1'] = 'finished';
+			await vi.advanceTimersByTimeAsync(3000);
+			expect(run.children['k-1']?.status).toBe('finished');
+			await vi.advanceTimersByTimeAsync(9000);
+			expect(reads('k-1')).toBe(3);
+		});
+
+		it('polls only the children named last: a switch stops the old one and reads the new; the same list again reads nothing more', async () => {
+			const { run, reads } = withKids({});
+			run.watch(['k-1']);
+			await vi.advanceTimersByTimeAsync(0);
+			run.watch(['k-2']);
+			run.watch(['k-2']);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(reads('k-2')).toBe(1);
+			await vi.advanceTimersByTimeAsync(6000);
+			expect(reads('k-1')).toBe(1);
+			expect(reads('k-2')).toBe(3);
+			// Kept as last read, so switching back shows it while it is read again.
+			expect(run.children['k-1']?.id).toBe('k-1');
+			run.watch([]);
+			await vi.advanceTimersByTimeAsync(6000);
+			expect(reads('k-2')).toBe(3);
+		});
+
+		it('skips a tick while a child read is in flight, and drops an answer that comes after a newer one', async () => {
+			const { api, run } = withKids({});
+			let slow: (d: WorkflowRunDetail) => void = () => {};
+			api.get.mockImplementation((id: string) => (id === 'k-1' ? new Promise<WorkflowRunDetail>((r) => (slow = r)) : Promise.resolve(detail('running', id))));
+			run.watch(['k-1']);
+			await vi.advanceTimersByTimeAsync(9000);
+			expect(api.get.mock.calls.filter((c) => c[0] === 'k-1')).toHaveLength(1);
+			// An answer to a gate in the child is newer: the slow poll's answer is dropped.
+			api.answerGate.mockResolvedValue(detail('finished', 'k-1'));
+			api.get.mockImplementation(async (id: string) => detail(id === 'k-1' ? 'finished' : 'running', id));
+			expect(await run.answer('x-9', { answer_id: 'ok' }, 'k-1')).toBeNull();
+			expect(api.answerGate).toHaveBeenCalledWith('k-1', 'x-9', { answer_id: 'ok' });
+			slow(detail('waiting', 'k-1'));
+			await vi.advanceTimersByTimeAsync(0);
+			expect(run.children['k-1']?.status).toBe('finished');
+			expect(run.current?.status).toBe('running');
+		});
+
+		it('tries a child again after a failed first read (a network error), and a good read clears its error', async () => {
+			const { api, run, reads } = withKids({});
+			api.get.mockImplementation(async (id: string) => {
+				if (id === 'k-1' && reads('k-1') === 1) throw new TypeError('Failed to fetch');
+				return detail('running', id);
+			});
+			run.watch(['k-1']);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(run.children['k-1']).toBeUndefined();
+			expect(run.childErrors['k-1']).toBeTruthy();
+			expect(run.error).toBe('');
+			await vi.advanceTimersByTimeAsync(3000);
+			expect(reads('k-1')).toBe(2);
+			expect(run.children['k-1']?.status).toBe('running');
+			expect(run.childErrors['k-1']).toBeUndefined();
+		});
+
+		it.each([403, 404])('stops reading a child on a %d and keeps why', async (status) => {
+			const { api, run, reads } = withKids({});
+			api.get.mockImplementation(async (id: string) => {
+				if (id === 'k-1') throw new ApiError(status, 'GET x');
+				return detail('running', id);
+			});
+			run.watch(['k-1']);
+			await vi.advanceTimersByTimeAsync(9000);
+			expect(reads('k-1')).toBe(1);
+			expect(run.childErrors['k-1']).toBeTruthy();
+		});
+
+		it("the top run's next read does not clear a child's error; another failure keeps polling", async () => {
+			const { api, run, reads } = withKids({});
+			api.get.mockImplementation(async (id: string) => {
+				if (id === 'k-1') throw new ApiError(500, 'GET x');
+				return detail('running', id);
+			});
+			run.watch(['k-1']);
+			await vi.advanceTimersByTimeAsync(0);
+			const why = run.childErrors['k-1'];
+			expect(why).toBeTruthy();
+			await vi.advanceTimersByTimeAsync(3000);
+			expect(api.get.mock.calls.filter((c) => c[0] === 'r-1').length).toBeGreaterThan(1);
+			expect(run.error).toBe('');
+			expect(run.childErrors['k-1']).toBe(why);
+			expect(reads('k-1')).toBe(2);
+			run.reset();
+			expect(run.childErrors).toEqual({});
+		});
+
+		it('a gate in a child answered already (409) says so and reads the child and the top run again', async () => {
+			const { api, run, reads } = withKids({ 'k-1': 'waiting' });
+			run.watch(['k-1']);
+			await vi.advanceTimersByTimeAsync(0);
+			const top = api.get.mock.calls.filter((c) => c[0] === 'r-1').length;
+			api.answerGate.mockRejectedValue(new ApiError(409, 'POST x'));
+			api.get.mockImplementation(async (id: string) => detail(id === 'k-1' ? 'finished' : 'running', id));
+			expect(await run.answer('x-9', { answer_id: 'ok' }, 'k-1')).toBe('Already answered.');
+			expect(api.answerGate).toHaveBeenCalledWith('k-1', 'x-9', { answer_id: 'ok' });
+			expect(reads('k-1')).toBe(2);
+			expect(api.get.mock.calls.filter((c) => c[0] === 'r-1').length).toBe(top + 1);
+			expect(run.children['k-1']?.status).toBe('finished');
+		});
+
+		it('reset and dispose stop the children and forget them', async () => {
+			const { run, reads } = withKids({});
+			run.watch(['k-1']);
+			await vi.advanceTimersByTimeAsync(0);
+			run.dispose();
+			expect(run.children).toEqual({});
+			run.watch(['k-1']);
+			await vi.advanceTimersByTimeAsync(9000);
+			expect(reads('k-1')).toBe(1);
+		});
+	});
 });

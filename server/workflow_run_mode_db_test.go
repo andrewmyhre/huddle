@@ -7,7 +7,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-// A run's permission mode over Postgres (IMM-3235): migration 000128's column
+// A run's permission mode over Postgres (IMM-3235): migration 000129's column
 // and CHECK, the start route storing and reading it, InsertChildWorkflowRun
 // copying it from the parent, and the engine launching every step session of
 // the tree in it. workflow_run_mode_test.go runs the same rules in memory.

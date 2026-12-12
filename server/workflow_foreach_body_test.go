@@ -112,15 +112,11 @@ func TestForEachBodyRunsAChildRunPerItem(t *testing.T) {
 				}
 				eq(t, f.rowsOf(c.ID), []string{"B1@:finished:Any", "B2@:finished:Any"})
 			}
-			// Each item's result is the body's last finished execution.
+			// A body's result is its yields, not items (IMM-3222): with no
+			// yielding step there are none, which is allowed.
 			o := f.eachOutput(id, 1)
-			if o.Output.Count != 3 || o.Output.Finished != 3 || len(o.Output.Items) != 3 {
+			if o.Output.Count != 3 || o.Output.Finished != 3 || len(o.Output.Items) != 0 || o.Output.Yields == nil || len(o.Output.Yields) != 0 {
 				t.Fatalf("output = %+v", o)
-			}
-			for i, it := range o.Output.Items {
-				if it.Index != i || it.Status != "finished" || it.RunID != uuidString(kids[i].ID) || it.Answer != "Any" || !strings.Contains(string(it.Output), "n-Ok") {
-					t.Errorf("item %d = %+v", i, it)
-				}
 			}
 			if got := f.eng.tree.held(id); got != 0 {
 				t.Fatalf("%d session slots held", got)
@@ -151,12 +147,10 @@ func TestForEachBodyFailureSkipsTheRest(t *testing.T) {
 		t.Fatalf("children = %+v, want item 0 finished and item 1 failed only", kids)
 	}
 	eq(t, f.rowsOf(kids[1].ID), []string{"B1@:finished:Any", "B2@:failed:"})
-	o := f.eachOutput(id, 1)
-	var got []string
-	for _, it := range o.Output.Items {
-		got = append(got, it.Status)
+	// The counts are over items, as the call form's (IMM-3222).
+	if o := f.eachOutput(id, 1).Output; o.Count != 4 || o.Finished != 1 || o.Failed != 1 || o.Skipped != 2 {
+		t.Fatalf("output = %+v", o)
 	}
-	eq(t, got, []string{"finished", "failed", "skipped", "skipped"})
 }
 
 func TestForEachBodyCancelCascades(t *testing.T) {
@@ -293,6 +287,7 @@ func TestForEachBodyWithASubWorkflowStep(t *testing.T) {
 	body := wf(flowSpec{names: []string{"Call"}})
 	known(&top, callee)
 	call(&top, &body, "Call", callee, map[string]string{"q": "{{repo}}"})
+	markYield(&body, "Call")
 	withBody(&top, "Each", body, "steps.split.output.ids", 1)
 	id := f.insertSnap(top, map[string]string{"repo": "huddle"}, RunPending)
 	f.run(id)
@@ -312,9 +307,14 @@ func TestForEachBodyWithASubWorkflowStep(t *testing.T) {
 			t.Errorf("the item's call = %+v", calls)
 		}
 	}
-	for i, it := range f.eachOutput(id, 1).Output.Items {
-		if it.Status != "finished" || !strings.Contains(string(it.Output), "n-Ok") {
-			t.Errorf("item %d = %+v, want the callee's output", i, it)
+	// The yielding Workflow step collects the callee's output (IMM-3222).
+	ys := f.eachOutput(id, 1).Output.Yields
+	if len(ys) != 2 {
+		t.Fatalf("yields = %+v", ys)
+	}
+	for i, y := range ys {
+		if y.ItemIndex != i || y.Step != "call" || !strings.Contains(string(y.Output), "n-Ok") {
+			t.Errorf("yield %d = %+v, want the callee's output", i, y)
 		}
 	}
 }

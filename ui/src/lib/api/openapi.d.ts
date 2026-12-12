@@ -6848,6 +6848,8 @@ export interface components {
             show_outputs?: string[] | null;
             /** @description The name of a skill the step invokes: lowercase letters, digits and single hyphens, at most 64 characters. Omitted is none. */
             skill?: string;
+            /** @description Mark the step yield (IMM-3222): each finished execution appends an entry to its for_each's yields. Any kind may yield. 422 without parent_step_id: only a step inside a for-each body can yield. Omitted is false. */
+            yield?: boolean;
         };
         DeleteConversationsOutputBody: {
             /**
@@ -8469,6 +8471,8 @@ export interface components {
             show_outputs?: string[] | null;
             /** @description Omit to keep. Null or an empty string clears it. */
             skill?: string | null;
+            /** @description Omit to keep. Not null. true marks the step yield (IMM-3222); 422 if the step is not in a for-each body, including a move to the top level in this patch that does not also send yield false. */
+            yield?: boolean;
         };
         PermissionModeBody: {
             /**
@@ -9417,6 +9421,8 @@ export interface components {
             /** @description An approval step's shown outputs: bare paths to earlier outputs. */
             show_outputs?: string[] | null;
             skill: string;
+            /** @description A body step that yields: each finished execution appends an entry to its for_each's yields. Absent when false, and in a run stored before yields. */
+            yield?: boolean;
         };
         SendConversationMessageInputBody: {
             /** @description Files for this message, of any type, by URL (IMM-2220): at most 20, each fetched once, when the message is accepted, from an origin the server allows (HUDDLE_ATTACHMENT_ORIGINS), each at most 20 MiB and all of them at most 32 MiB. The server sniffs each one's type: an image (PNG, JPEG, WebP, GIF) or a PDF of at most 3750000 bytes goes to the model as a content block after the text when the provider's inline_attachments is true; every other attachment is written as a file into the session's working directory, at attachments/<prompt_id>/<sanitised name>, and named in a note appended to the message. A URL on an origin not allowed, too many, too large, a bad name or a media_type that disagrees with image or PDF bytes is 422, and nothing on an origin not allowed is ever fetched; a host that cannot be reached or answers 5xx is 502. A message with attachments is never folded into a running turn: it waits for its own. A URL's query string is never stored, logged or shown. */
@@ -10603,6 +10609,8 @@ export interface components {
              * @description The workflow the step belongs to.
              */
             workflow_id: string;
+            /** @description Whether each finished execution of this body step appends an entry, {item_index, step, answer, output}, to its for_each's yields output (IMM-3222, ADR 0006 section 3.5). Any kind may yield; always false on a top-level step. */
+            yield: boolean;
         };
         WorkflowStepLink: {
             /**

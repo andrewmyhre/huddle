@@ -2764,6 +2764,10 @@
           "skill": {
             "description": "The name of a skill the step invokes: lowercase letters, digits and single hyphens, at most 64 characters. Omitted is none.",
             "type": "string"
+          },
+          "yield": {
+            "description": "Mark the step yield (IMM-3222): each finished execution appends an entry to its for_each's yields. Any kind may yield. 422 without parent_step_id: only a step inside a for-each body can yield. Omitted is false.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -7213,6 +7217,10 @@
               "string",
               "null"
             ]
+          },
+          "yield": {
+            "description": "Omit to keep. Not null. true marks the step yield (IMM-3222); 422 if the step is not in a for-each body, including a move to the top level in this patch that does not also send yield false.",
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -9736,6 +9744,10 @@
           },
           "skill": {
             "type": "string"
+          },
+          "yield": {
+            "description": "A body step that yields: each finished execution appends an entry to its for_each's yields. Absent when false, and in a run stored before yields.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -12611,6 +12623,10 @@
             "description": "The workflow the step belongs to.",
             "format": "uuid",
             "type": "string"
+          },
+          "yield": {
+            "description": "Whether each finished execution of this body step appends an entry, {item_index, step, answer, output}, to its for_each's yields output (IMM-3222, ADR 0006 section 3.5). Any kind may yield; always false on a top-level step.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -12634,6 +12650,7 @@
           "output_fields",
           "group_id",
           "parent_step_id",
+          "yield",
           "position",
           "canvas_x",
           "canvas_y",
