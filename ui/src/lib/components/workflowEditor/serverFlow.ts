@@ -797,7 +797,7 @@ const sameList = (a: string[], b: string[]) => a.length === b.length && a.every(
 function gateOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids): { out: Output; show: string[] } | { problem: string } {
 	const title = step.title.trim() || UNTITLED;
 	if (!step.outcomes.some((o) => o.label !== null)) return { problem: `Give “${title}” at least one answer, such as Approve, to save.` };
-	// Its fields as one implicit outcome ahead of its answers, so outputOf writes them shared (no answer_id).
+	// IMM-3230: its fields as one implicit outcome ahead of its answers, so outputOf writes them shared (no answer_id).
 	const shared: Outcome = { id: `gate-fields:${step.id}`, label: null, fields: step.gateFields ?? [] };
 	const answers = step.outcomes.filter((o) => o.label !== null).map((o) => ({ ...o, fields: [] }));
 	const out = outputOf({ ...step, outcomes: [shared, ...answers] }, saved, ids, 'answer');

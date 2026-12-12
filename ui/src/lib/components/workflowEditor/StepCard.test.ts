@@ -446,3 +446,132 @@ describe('StepCard in run mode (IMM-3213)', () => {
 		expect(source).toMatch(/@media \(prefers-reduced-motion: reduce\) \{\s*\.run-badge \.ring,\s*\.card\[data-run-state='waiting'\] \{\s*animation: none;/);
 	});
 });
+
+describe('StepCard: an approval gate (IMM-3230)', () => {
+	afterEach(cleanup);
+
+	const values: ValueOption[] = [
+		{ path: 'issue', group: 'Workflow inputs', label: 'Issue', type: 'text', source: 'input' },
+		{ path: 'steps.build.answer', group: 'Build', label: 'Answer chosen', type: 'text', source: 'step' },
+		{ path: 'steps.build.output.url', group: 'Build', label: 'URL', type: 'text', source: 'step' }
+	];
+	const gate = (extra: Partial<StepNode> = {}): StepNode => ({
+		id: 'g1',
+		title: 'Sign off',
+		prompt: 'Ship {{issue}}?',
+		kind: 'approval',
+		outcomes: [
+			{ id: 'o1', label: 'Approve', fields: [] },
+			{ id: 'o2', label: 'Request changes', fields: [] }
+		],
+		showOutputs: [],
+		gateFields: [],
+		...extra
+	});
+
+	/** IMM-3230: the card with the page's help, re-rendered with each change as the page would. */
+	function mount(s: StepNode = gate(), extra: { readonly?: boolean } = {}) {
+		let current = s;
+		const onchange = vi.fn();
+		const help: PromptHelp = { values: () => values, inputCount: () => 1 };
+		const view = render(StepCard, { props: { step: current, onchange, ondelete: vi.fn(), readonly: extra.readonly }, context: new Map([[PROMPT_HELP, help]]) });
+		onchange.mockImplementation((change: Partial<StepNode>) => {
+			current = { ...current, ...change };
+			void view.rerender({ step: current, onchange, ondelete: vi.fn(), readonly: extra.readonly });
+		});
+		return { onchange, now: () => current };
+	}
+
+	it('reads as an Approval: its glyph and label, its own colour, the same card frame', () => {
+		mount();
+		const card = screen.getByTestId('step-card');
+		expect(card.dataset.kind).toBe('approval');
+		expect(card.classList.contains('gate')).toBe(true);
+		expect(screen.getByTestId('step-kind').textContent?.trim()).toBe('Approval');
+		expect(screen.getByTestId('step-kind').querySelector('svg')).toBeTruthy();
+		expect(source).toMatch(/\.card\.gate \{\s*border-left-color: var\(--wf-gate, var\(--tone-orange\)\);/);
+	});
+
+	it('edits the message in place, its placeholders chips as a prompt’s', async () => {
+		const { onchange } = mount();
+		expect([...screen.getByTestId('prompt-text').querySelectorAll('.chip')].map((c) => c.getAttribute('data-kind'))).toEqual(['input']);
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit message' }));
+		const box = screen.getByRole('combobox', { name: 'Gate message' });
+		await fireEvent.input(box, { target: { value: 'Ship {{issue}} to {{region}}?' } });
+		await fireEvent.blur(box);
+		expect(onchange).toHaveBeenCalledWith({ prompt: 'Ship {{issue}} to {{region}}?' });
+		expect(screen.getByText(/No input is called \{\{region\}\}; edit the message to add it\./)).toBeTruthy();
+	});
+
+	it('shows its answers under it, adds one, and keeps the last: it has no remove', async () => {
+		const { onchange, now } = mount();
+		const answers = screen.getByTestId('gate-answers');
+		expect(within(answers).getAllByTestId('outcome').map((o) => o.getAttribute('aria-label'))).toEqual(['Answer Approve', 'Answer Request changes']);
+		// IMM-3230: no field under an answer: a gate's fields are shared.
+		expect(within(answers).queryByRole('button', { name: /Add a field/ })).toBeNull();
+		await fireEvent.click(within(answers).getByRole('button', { name: 'Remove answer Request changes' }));
+		expect(now().outcomes.map((o) => o.label)).toEqual(['Approve']);
+		expect(within(screen.getByTestId('gate-answers')).queryByRole('button', { name: /Remove answer/ })).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: 'Add an answer to Sign off' }));
+		const name = await screen.findByRole('textbox', { name: 'Answer name' });
+		await fireEvent.input(name, { target: { value: 'Hold' } });
+		await fireEvent.keyDown(name, { key: 'Enter' });
+		expect(now().outcomes.map((o) => o.label)).toEqual(['Approve', 'Hold']);
+		expect(onchange.mock.calls.some(([, unnamed]) => unnamed === 'add')).toBe(true);
+	});
+
+	it('adds a field the person fills in from its menu, and refuses Comment with the reason shown', async () => {
+		const { now } = mount();
+		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Sign off' }));
+		expect(screen.queryByRole('menuitem', { name: 'Add an outcome' })).toBeNull();
+		expect(screen.queryByRole('menuitem', { name: 'Remove all outputs' })).toBeNull();
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'Add a field' }));
+		const name = await screen.findByRole('textbox', { name: 'Field name' });
+		await fireEvent.input(name, { target: { value: 'Comment' } });
+		await fireEvent.keyDown(name, { key: 'Enter' });
+		expect(screen.getByRole('alert').textContent).toMatch(/already keeps the person’s comment/);
+		expect(name.getAttribute('aria-invalid')).toBe('true');
+		await fireEvent.input(name, { target: { value: 'Risk' } });
+		await fireEvent.keyDown(name, { key: 'Enter' });
+		expect(now().gateFields!.map((f) => f.label)).toEqual(['Risk']);
+		expect(now().outcomes.every((o) => o.fields.length === 0)).toBe(true);
+		expect(within(screen.getByTestId('gate-fields')).getAllByTestId('output-field')).toHaveLength(1);
+	});
+
+	it('picks an output to show from the earlier steps’ outputs, or takes a typed one it checks, and removes one', async () => {
+		const { now } = mount();
+		await fireEvent.click(screen.getByRole('button', { name: 'Show an output to the person answering Sign off' }));
+		const pick = screen.getByRole('combobox', { name: 'Pick an output to show' }) as HTMLSelectElement;
+		// IMM-3230: only outputs: a step's answer is not one.
+		expect([...pick.options].map((o) => o.value)).toEqual(['', 'steps.build.output.url']);
+		await fireEvent.change(pick, { target: { value: 'steps.build.output.url' } });
+		expect(now().showOutputs).toEqual(['steps.build.output.url']);
+		expect(within(screen.getByTestId('gate-shown')).getByTestId('gate-shown-output').textContent).toContain('Build: URL');
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Show an output to the person answering Sign off' }));
+		const path = screen.getByRole('textbox', { name: 'Output path to show' });
+		await fireEvent.input(path, { target: { value: 'steps.build.answer' } });
+		await fireEvent.keyDown(path, { key: 'Enter' });
+		expect(screen.getByRole('alert').textContent).toMatch(/earlier output/);
+		await fireEvent.input(path, { target: { value: 'steps.lint.output' } });
+		await fireEvent.keyDown(path, { key: 'Enter' });
+		expect(now().showOutputs).toEqual(['steps.build.output.url', 'steps.lint.output']);
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Stop showing steps.build.output.url' }));
+		expect(now().showOutputs).toEqual(['steps.lint.output']);
+	});
+
+	it('offers no more outputs to show once it shows 10', () => {
+		mount(gate({ showOutputs: Array.from({ length: 10 }, (_, i) => `steps.s${i}.output`) }));
+		expect(screen.queryByRole('button', { name: /Show an output/ })).toBeNull();
+	});
+
+	it('read-only shows its message, outputs, fields and answers with nothing to edit', () => {
+		mount(gate({ showOutputs: ['steps.build.output.url'], gateFields: [{ id: 'f1', label: 'Risk', type: 'number' }] }), { readonly: true });
+		expect(screen.getByTestId('step-kind').textContent?.trim()).toBe('Approval');
+		expect(screen.getByTestId('gate-shown-output').textContent).toContain('Build: URL');
+		expect(screen.getByTestId('gate-fields').textContent).toContain('Risk');
+		expect(screen.getByTestId('gate-answers').textContent).toContain('Request changes');
+		expect(screen.queryAllByRole('button').filter((b) => !b.classList.contains('run-badge'))).toEqual([]);
+	});
+});

@@ -390,7 +390,7 @@
 		shownInput?.focus();
 	}
 
-	/** Adds a path to the shown outputs, or says why it can't be. */
+	/** IMM-3230: adds a path to the shown outputs, or says why it can't be. */
 	function addShown(path: string) {
 		const why = showOutputProblem(shown, path);
 		if (why) {
@@ -413,7 +413,7 @@
 	}
 
 	const removeShown = (path: string) => onchange({ showOutputs: shown.filter((p) => p !== path) });
-	/** A shown path's label: the value it is, when the step can see it. */
+	/** IMM-3230: a shown path's label: the value it is, when the step can see it. */
 	const shownLabel = (path: string) => {
 		const v = values.find((x) => x.path === path);
 		return v ? `${v.group}: ${v.label}` : path;
