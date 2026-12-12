@@ -65,7 +65,7 @@ type createLinkIn struct {
 type workflowGraph struct {
 	Steps []stepRow
 	Links []sqlc.WorkflowStepLink
-	// Groups are read by the export only (IMM-3171).
+	// Groups are read by the export (IMM-3171) and the run snapshot (IMM-3262).
 	Groups []sqlc.WorkflowStepGroup
 	// Sections are read by the export and the workflow PATCH (IMM-3258).
 	Sections []sqlc.WorkflowSection

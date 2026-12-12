@@ -116,6 +116,7 @@ type RunSnapshotStep struct {
 	// the run page can draw the graph as the editor does. Absent when the step
 	// had not been placed, and in a run stored before this.
 	ShowOutputs []string `json:"show_outputs,omitempty" required:"false" doc:"An approval step's shown outputs: bare paths to earlier outputs."`
+	GroupID     string   `json:"group_id,omitempty" required:"false" format:"uuid" doc:"The visual group the step was in when the run started (IMM-3262), an id in the snapshot's groups; absent when in none, and in a run stored before this. Groups never change how a run executes."`
 	CanvasX     *float64 `json:"canvas_x,omitempty" required:"false" doc:"The step card's x on the editor's canvas when the run started; absent when unplaced or in an older run."`
 	CanvasY     *float64 `json:"canvas_y,omitempty" required:"false" doc:"The step card's y; absent exactly when canvas_x is."`
 	// Body is a for_each step's inline body (IMM-3219, ADR 0006 section 3.3):
@@ -143,6 +144,14 @@ type RunSnapshotLink struct {
 	ToStepID   string `json:"to_step_id,omitempty" required:"false" format:"uuid"`
 }
 
+// RunSnapshotGroup is a visual step group as it was when the run started
+// (IMM-3262): the label and colour the run page draws its frame with.
+type RunSnapshotGroup struct {
+	ID    string `json:"id" format:"uuid"`
+	Label string `json:"label"`
+	Color string `json:"color"`
+}
+
 // WorkflowRunSnapshot is the workflow as the run walks it.
 type WorkflowRunSnapshot struct {
 	WorkflowID  string                   `json:"workflow_id" format:"uuid"`
@@ -152,6 +161,11 @@ type WorkflowRunSnapshot struct {
 	Outputs     []WorkflowDeclaredOutput `json:"outputs,omitempty" required:"false" doc:"The outputs the workflow declared when the run started; the run's output holds their values. Absent when none, and in a run stored before outputs."`
 	Steps       []RunSnapshotStep        `json:"steps" doc:"The top-level steps in the workflow's order; the first is where the run starts. A for_each's body steps are in its body."`
 	Links       []RunSnapshotLink        `json:"links" doc:"Every top-level link, the links of one output in the order the engine numbers its branches: by the target step's position, then by link id. A body's links are in its body."`
+	// Groups are the visual groups the snapshot's steps (bodies too) are in,
+	// each once, in the order the steps first use them (IMM-3262). Only the
+	// groups in use; absent when no step is in a group, and in a run stored
+	// before this, so such a snapshot is byte-identical to one without it.
+	Groups []RunSnapshotGroup `json:"groups,omitempty" required:"false" doc:"The visual groups the steps are in, each once, in the order the steps first use them (IMM-3262); the groups no step is in are left out. Absent when no step is in a group, and in a run stored before groups."`
 	// Called is every workflow the run can call, keyed by workflow id, each
 	// once however many steps call it, taken in the same transaction as the run
 	// (D6): through sub_workflow and for_each steps, and through theirs in turn.
@@ -429,6 +443,9 @@ func snapshotOf(w sqlc.Workflow, g workflowGraph) WorkflowRunSnapshot {
 		// Only a body step yields (IMM-3222); the flag on a step the snapshot
 		// reads as top level is dropped.
 		rs.Yield = out.Yield && parent.Valid
+		if out.GroupID != nil {
+			rs.GroupID = *out.GroupID
+		}
 		stepsIn[parent] = append(stepsIn[parent], scoped{id: s.ID, step: rs})
 	}
 	// The links of an output are ordered by the target's position, then by link
@@ -484,6 +501,18 @@ func snapshotOf(w sqlc.Workflow, g workflowGraph) WorkflowRunSnapshot {
 			snap.Unplaced = append(snap.Unplaced, uuidString(s.ID))
 		}
 	}
+	// IMM-3262: the groups the placed steps use, by first use, depth first.
+	byID := make(map[string]sqlc.WorkflowStepGroup, len(g.Groups))
+	for _, gr := range g.Groups {
+		byID[uuidString(gr.ID)] = gr
+	}
+	used := map[string]bool{}
+	eachSnapshotStep(snap.Steps, "", func(st *RunSnapshotStep, _ string) {
+		if gr, ok := byID[st.GroupID]; ok && st.GroupID != "" && !used[st.GroupID] {
+			used[st.GroupID] = true
+			snap.Groups = append(snap.Groups, RunSnapshotGroup{ID: st.GroupID, Label: gr.Label, Color: gr.Color})
+		}
+	})
 	return snap
 }
 
@@ -696,7 +725,11 @@ func (s pgWorkflowRunStore) Snapshot(ctx context.Context, project, workflow pgty
 	if err != nil {
 		return WorkflowRunSnapshot{}, err
 	}
-	snap := snapshotOf(w, workflowGraph{Steps: steps, Links: links})
+	groups, err := q.ListWorkflowStepGroups(ctx, sqlc.ListWorkflowStepGroupsParams{WorkflowID: w.ID, OrganizationID: w.OrganizationID})
+	if err != nil {
+		return WorkflowRunSnapshot{}, err
+	}
+	snap := snapshotOf(w, workflowGraph{Steps: steps, Links: links, Groups: groups})
 	// Every workflow the run can call, each once, from the same transaction: a
 	// workflow that calls itself, or two that call each other, are read once.
 	var queue []string
@@ -736,7 +769,11 @@ func (s pgWorkflowRunStore) Snapshot(ctx context.Context, project, workflow pgty
 		if err != nil {
 			return WorkflowRunSnapshot{}, err
 		}
-		c := snapshotOf(cw, workflowGraph{Steps: csteps, Links: clinks})
+		cgroups, err := q.ListWorkflowStepGroups(ctx, sqlc.ListWorkflowStepGroupsParams{WorkflowID: cw.ID, OrganizationID: cw.OrganizationID})
+		if err != nil {
+			return WorkflowRunSnapshot{}, err
+		}
+		c := snapshotOf(cw, workflowGraph{Steps: csteps, Links: clinks, Groups: cgroups})
 		if snap.Called == nil {
 			snap.Called = map[string]WorkflowRunSnapshot{}
 		}

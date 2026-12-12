@@ -199,7 +199,83 @@ func TestNoBodySnapshotGoldenJSON(t *testing.T) {
 		`"links":[{"from_step_id":"44444444-4444-4444-8444-444444444444"},` +
 		`{"from_step_id":"11111111-1111-4111-8111-111111111111","answer_id":"33333333-3333-4333-8333-333333333333","to_step_id":"22222222-2222-4222-8222-222222222222"},` +
 		`{"from_step_id":"22222222-2222-4222-8222-222222222222","to_step_id":"44444444-4444-4444-8444-444444444444"}]}`
+	// IMM-3262: no groups on the graph, no group key and no groups list: the golden is unchanged.
+	if strings.Contains(string(raw), "group") {
+		t.Errorf("group keys in a snapshot with no groups: %s", raw)
+	}
 	if string(raw) != golden {
 		t.Errorf("snapshot JSON changed:\n got %s\nwant %s", raw, golden)
+	}
+}
+
+// IMM-3262: the snapshot carries each step's group and the groups in use, once
+// each in first-use order (top level first, then bodies depth first); a group
+// no step is in is left out.
+func TestSnapshotCarriesGroups(t *testing.T) {
+	t.Parallel()
+	id := func(s string) pgtype.UUID { u, _ := parseUUID(s); return u }
+	wid, a, b, each, inner, loose := id("8b0c6c55-6e0f-4b8e-9a52-1f1e0f1c2d3e"), id("11111111-1111-4111-8111-111111111111"), id("22222222-2222-4222-8222-222222222222"),
+		id("33333333-3333-4333-8333-333333333333"), id("44444444-4444-4444-8444-444444444444"), id("55555555-5555-4555-8555-555555555555")
+	gTop, gBody, gUnused := id("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"), id("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"), id("cccccccc-cccc-4ccc-8ccc-cccccccccccc")
+	row := func(sid pgtype.UUID, name string, pos int32, kind string, parent, group pgtype.UUID) stepRow {
+		return stepRow{WorkflowStep: sqlc.WorkflowStep{ID: sid, WorkflowID: wid, Name: name, Position: pos, Kind: kind, ParentStepID: parent, GroupID: group}}
+	}
+	none := pgtype.UUID{}
+	w := sqlc.Workflow{ID: wid, Name: "Grouped"}
+	g := workflowGraph{
+		Steps: []stepRow{
+			row(a, "A", 0, kindPrompt, none, gTop),
+			row(each, "Each", 1, kindForEach, none, none),
+			row(b, "B", 2, kindPrompt, none, gTop),
+			row(inner, "Inner", 3, kindPrompt, each, gBody),
+			row(loose, "Loose", 4, kindPrompt, each, none),
+		},
+		// Listed with the body's group first and an unused one: the order is the steps'.
+		Groups: []sqlc.WorkflowStepGroup{
+			{ID: gUnused, Label: "Unused", Color: "red"},
+			{ID: gBody, Label: "In body", Color: "teal"},
+			{ID: gTop, Label: "Top", Color: "blue"},
+		},
+	}
+	snap := snapshotOf(w, g)
+	if len(snap.Groups) != 2 || snap.Groups[0] != (RunSnapshotGroup{ID: uuidString(gTop), Label: "Top", Color: "blue"}) || snap.Groups[1] != (RunSnapshotGroup{ID: uuidString(gBody), Label: "In body", Color: "teal"}) {
+		t.Fatalf("groups = %+v, want Top then In body", snap.Groups)
+	}
+	if snap.Steps[0].GroupID != uuidString(gTop) || snap.Steps[1].GroupID != "" || snap.Steps[2].GroupID != uuidString(gTop) {
+		t.Errorf("top-level membership = %q %q %q", snap.Steps[0].GroupID, snap.Steps[1].GroupID, snap.Steps[2].GroupID)
+	}
+	bs := snap.Steps[1].Body.Steps
+	if bs[0].GroupID != uuidString(gBody) || bs[1].GroupID != "" {
+		t.Errorf("body membership = %q %q", bs[0].GroupID, bs[1].GroupID)
+	}
+	// Stored and read back, it is the same; an old snapshot with neither key still reads.
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back WorkflowRunSnapshot
+	if err := json.Unmarshal(raw, &back); err != nil || len(back.Groups) != 2 || back.Steps[2].GroupID != uuidString(gTop) {
+		t.Errorf("round trip: %v %s", err, raw)
+	}
+	var old WorkflowRunSnapshot
+	if err := json.Unmarshal([]byte(`{"workflow_id":"`+uuidString(wid)+`","name":"Old","description":"","inputs":[],"steps":[{"id":"`+uuidString(a)+`","name":"A","prompt":"","skill":"","profile":"","position":0,"answers":[]}],"links":[]}`), &old); err != nil || len(old.Groups) != 0 || old.Steps[0].GroupID != "" {
+		t.Errorf("an old snapshot: %v %+v", err, old)
+	}
+	// Without groups on the graph, steps carrying no group id produce none of the keys.
+	g.Groups = nil
+	for i := range g.Steps {
+		g.Steps[i].GroupID = none
+	}
+	raw, err = json.Marshal(snapshotOf(w, g))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "group") {
+		t.Errorf("a workflow with no groups has group keys: %s", raw)
+	}
+	// A step naming a group the graph does not hold adds no list entry (never, by the foreign key).
+	g.Steps[0].GroupID = gTop
+	if got := snapshotOf(w, g).Groups; len(got) != 0 {
+		t.Errorf("groups from nowhere: %+v", got)
 	}
 }

@@ -9363,6 +9363,12 @@ export interface components {
             /** @description The body's steps in the workflow's order; the first is where an item starts. */
             steps: components["schemas"]["RunSnapshotStep"][] | null;
         };
+        RunSnapshotGroup: {
+            color: string;
+            /** Format: uuid */
+            id: string;
+            label: string;
+        };
         RunSnapshotLink: {
             /** Format: uuid */
             answer_id?: string;
@@ -9398,6 +9404,11 @@ export interface components {
              */
             concurrency?: number;
             cpu_limit?: string;
+            /**
+             * Format: uuid
+             * @description The visual group the step was in when the run started (IMM-3262), an id in the snapshot's groups; absent when in none, and in a run stored before this. Groups never change how a run executes.
+             */
+            group_id?: string;
             /** Format: uuid */
             id: string;
             /** @description The callee's inputs mapped to templates. */
@@ -10464,6 +10475,8 @@ export interface components {
                 [key: string]: components["schemas"]["WorkflowRunSnapshot"];
             };
             description: string;
+            /** @description The visual groups the steps are in, each once, in the order the steps first use them (IMM-3262); the groups no step is in are left out. Absent when no step is in a group, and in a run stored before groups. */
+            groups?: components["schemas"]["RunSnapshotGroup"][] | null;
             inputs: components["schemas"]["WorkflowDeclaredInput"][] | null;
             /** @description Every top-level link, the links of one output in the order the engine numbers its branches: by the target step's position, then by link id. A body's links are in its body. */
             links: components["schemas"]["RunSnapshotLink"][] | null;

@@ -10,8 +10,10 @@ import { fromServer, TOP_REASON, type Ids } from './serverFlow';
  * The snapshot's steps and links are flattened into the live `WorkflowStep[]` / `WorkflowStepLink[]` shapes
  * `fromServer` loads: a for-each's body steps get `parent_step_id` (recursively) and its links join the list. Fields a
  * snapshot does not hold take safe defaults (see DEFAULTS). A step with no kind is a prompt (a run stored before
- * kinds). `group_id` per step and a `groups` list (IMM-3262) are read when present and the flow works without them;
- * `fromServer` takes group membership from the steps, so the list's labels and colors are not needed to load.
+ * kinds). Each step's `group_id` is read (IMM-3262) and `fromServer` takes group membership from the steps, so the
+ * flow loads without the snapshot's `groups` list: its labels and colors are not read here, since `fromServer` takes
+ * no group labels (they come from the saved groups at save time, which a run page never does). Both are absent in a
+ * run stored before IMM-3262.
  *
  * It never throws: anything it cannot build comes back in `reasons`, as an empty flow. `ids` maps editor ids to the
  * snapshot's own step, answer and group ids. No journal is given.
@@ -20,9 +22,9 @@ type Snapshot = components['schemas']['WorkflowRunSnapshot'];
 type SnapStep = components['schemas']['RunSnapshotStep'];
 type SnapLink = components['schemas']['RunSnapshotLink'];
 
-/** The snapshot shape to read, with IMM-3262's additions, which may be absent. */
-type StepIn = SnapStep & { group_id?: string | null };
-type SnapshotIn = Pick<Snapshot, 'steps' | 'links'> & { groups?: { id: string; label?: string; color?: string }[] | null };
+/** The snapshot shape to read; IMM-3262's `group_id` and `groups` may be absent (a run stored before them). */
+type StepIn = SnapStep;
+type SnapshotIn = Pick<Snapshot, 'steps' | 'links'> & Partial<Pick<Snapshot, 'groups'>>;
 
 export interface FromSnapshot {
 	flow: Flow;
