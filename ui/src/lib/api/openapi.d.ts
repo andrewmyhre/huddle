@@ -8429,6 +8429,8 @@ export interface components {
             concurrency?: number;
             /** @description Omit to keep. Null or an empty string clears it. */
             cpu_limit?: string | null;
+            /** @description With replace_body, required: the ids of the for_each's direct body steps the caller means to delete, [] for none (IMM-3239). Under the workflow's lock, if the for_each's direct body steps are not exactly these (in any order), the patch is 409 and nothing changes, so an editor that loaded the workflow before someone else added a body step cannot delete it. Nested steps go with their parents and are not listed. Ignored without replace_body. */
+            expect_body?: string[] | null;
             /**
              * Format: uuid
              * @description Omit to keep. Null puts the step in no group; otherwise the id of a group of this workflow (422 if it is not one). Groups are visual only (IMM-3170).
@@ -8469,7 +8471,7 @@ export interface components {
             profile?: string | null;
             /** @description Omit to keep. Null or an empty string clears it. */
             prompt?: string | null;
-            /** @description Turn a for_each's body into a call in one transaction (IMM-3239). true deletes the for_each's body steps (their nested bodies, answers and links go with them, as on delete) and sets call_workflow_id, and whatever else the patch sends, under the workflow's lock; it fails or succeeds whole. 422 unless the step is a for_each and the patch sends a non-null call_workflow_id. A for_each with no body is changed as without it, so a retry is safe. A position in the same patch is a place in the list without the body. Omitted or false keeps the rule that a for_each with body steps cannot call a workflow (422). */
+            /** @description Turn a for_each's body into a call in one transaction (IMM-3239). true deletes the for_each's body steps (their nested bodies, answers and links go with them, as on delete) and sets call_workflow_id, and whatever else the patch sends, under the workflow's lock; it fails or succeeds whole. 422 unless the step is a for_each and the patch sends a non-null call_workflow_id and expect_body. 409, with nothing changed, if the body under the lock is not expect_body. A for_each with no body is changed as without it, so a retry is safe. A position in the same patch is a place in the list without the body. Omitted or false keeps the rule that a for_each with body steps cannot call a workflow (422). */
             replace_body?: boolean;
             /** @description Omit to keep. Not null; the whole new list. Approval steps only. Otherwise as on create. */
             show_outputs?: string[] | null;

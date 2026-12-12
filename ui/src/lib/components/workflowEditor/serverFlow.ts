@@ -893,6 +893,8 @@ type Body = Partial<
 > & {
 	/** IMM-3239: on a for-each's patch with its call, the server deletes its body in the same write. */
 	replace_body?: true;
+	/** IMM-3239: with replace_body, the direct body step ids this plan leaves to delete; another body is a 409. */
+	expect_body?: string[];
 };
 
 /**
@@ -1445,7 +1447,12 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 			if (fe.workflowId !== (before.call_workflow_id ?? null)) call.call_workflow_id = fe.workflowId;
 			if (!sameMap(feMap, before.input_map ?? {})) call.input_map = feMap;
 			// IMM-3239: back to the call form, the call and the body's removal are one write (the server refuses both at once).
-			if (toCall.has(before.id)) replaces.push({ op: 'patch', stepId: it.id, body: { ...call, call_workflow_id: fe.workflowId, replace_body: true }, fieldNames: [] });
+			// The body it expects is what the server holds less the steps this plan moves out first: a step someone else
+			// added since this editor loaded makes it a 409, so it is never deleted unseen.
+			if (toCall.has(before.id)) {
+				const expect_body = saved.steps.filter((s) => s.parent_step_id === before.id && !kept.has(s.id)).map((s) => s.id);
+				replaces.push({ op: 'patch', stepId: it.id, body: { ...call, call_workflow_id: fe.workflowId, replace_body: true, expect_body }, fieldNames: [] });
+			}
 			else if (fe.workflowId === null && before.call_workflow_id) {
 				// To the body form: the call is cleared on its own, after the call step is made and before the body's creates.
 				clears.push({ op: 'patch', stepId: it.id, body: call, fieldNames: [] });
@@ -1835,6 +1842,10 @@ function withAnswerIds(o: Patch, ids: Ids): Body {
 /** A write that failed, with what to tell the person. */
 export class SaveFailed extends Error {}
 
+/** IMM-3239: a replace_body refused because the for-each's body on the server is not the one this editor loaded. */
+export const BODY_CHANGED =
+	'Someone else changed the steps inside this for-each since you opened the workflow, so nothing in it was deleted. Reload the page to see their change, then save again.';
+
 const gone = (e: unknown) => e instanceof ApiError && e.status === 404;
 
 /**
@@ -1979,6 +1990,9 @@ export async function applyPlan(
 			}
 		} catch (e) {
 			if (e instanceof SaveFailed) throw e;
+			// IMM-3239: someone else changed the for-each's body since this editor loaded it; nothing was deleted. Not
+			// retried: the plan would send the same stale body, so the person reloads to see the change.
+			if (o.op === 'patch' && o.body.replace_body && e instanceof ApiError && e.status === 409) throw new SaveFailed(BODY_CHANGED);
 			throw new SaveFailed(
 				o.op === 'link' || o.op === 'unlink' ? workflowLinkErrorText(e) : o.op === 'group' || o.op === 'ungroup' ? workflowGroupErrorText(e) : workflowStepErrorText(e)
 			);

@@ -9,7 +9,7 @@ import type { WorkflowRunDetail, WorkflowRunsRegistry } from '$lib/api/workflowR
 /** The server's default group colour token, not a CSS colour (IMM-3190, server/workflow_groups.go defaultGroupColor). */
 const DEFAULT_GROUP_TOKEN = 'gray' as GroupColor;
 
-type Body = Partial<StepFields> & { position?: number; group_id?: string | null; replace_body?: boolean };
+type Body = Partial<StepFields> & { position?: number; group_id?: string | null; replace_body?: boolean; expect_body?: string[] };
 
 /**
  * A fake steps and links API holding one workflow's graph (IMM-3197), with the server's rules for answers and their
@@ -79,7 +79,8 @@ type Body = Partial<StepFields> & { position?: number; group_id?: string | null;
  * the top level must send yield false with it. Omitted keeps (false on create); null is a 422 on a patch.
  * IMM-3239: `replace_body` on a for_each's patch with a non-null `call_workflow_id` deletes its body (at any depth, with
  * their links) and then makes the rest of the change, all or nothing; the server's 422s without a callee or on another
- * kind. A position is then a place in the list without the body.
+ * kind. A position is then a place in the list without the body. It needs `expect_body` (422 without), and is a 409
+ * with nothing changed when the for_each's direct body steps are not exactly those ids (in any order).
  */
 export function workflowStepsServer(
 	initial: WorkflowStep[] = [],
@@ -252,11 +253,16 @@ export function workflowStepsServer(
 			// IMM-3239: the body goes first, in the same write, and comes back if the rest is refused.
 			if ((cur.kind ?? 'prompt') !== 'for_each') throw refuse('replace_body is for a for_each step: only a for_each has a body');
 			if (!body.call_workflow_id) throw refuse("replace_body needs call_workflow_id: it replaces the for_each's body with a call");
+			if (!body.expect_body) throw refuse("replace_body needs expect_body: the ids of the for_each's body steps you mean to delete ([] for none)");
+			const want = new Set(body.expect_body);
+			const have = [...steps.values()].filter((s) => s.parent_step_id === id);
+			if (have.length !== want.size || have.some((s) => !want.has(s.id)))
+				throw clash("the for_each's body changed since you loaded it (another step was added to it or removed from it): nothing was changed; reload the workflow and try again");
 			const had = new Map([...steps].map(([k, v]) => [k, clone(v)]));
 			const hadLinks = links.map(clone);
 			dropUnder(id, false);
 			try {
-				return patchStep(id, { ...body, replace_body: undefined });
+				return patchStep(id, { ...body, replace_body: undefined, expect_body: undefined });
 			} catch (e) {
 				steps.clear();
 				for (const [k, v] of had) steps.set(k, v);

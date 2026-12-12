@@ -27,7 +27,7 @@ import {
 	type Scope
 } from './flow';
 import { workflowStepsServer } from '$lib/testing/workflowStepsServer';
-import { applyPlan, asCallForm, callKey, forgetGone, fromServer, goneRecords, joinKey, markSaved, planSave, startKey, type Ids, type Op, type Saved } from './serverFlow';
+import { applyPlan, asCallForm, BODY_CHANGED, callKey, forgetGone, fromServer, goneRecords, joinKey, markSaved, planSave, startKey, type Ids, type Op, type Saved } from './serverFlow';
 
 // IMM-3226: saving for-each bodies (ADR 0006 3.1, 3.2, 3.6): ops per scope, moves across scopes, the call-form
 // conversion both ways, cascade delete and restore, and round trips on the fake server.
@@ -425,8 +425,10 @@ describe('planSave: the call form (IMM-3226, ADR 0006 3.6)', () => {
 		edit(st, addStep(st.flow, 'row-2'));
 		await saveAndReload(server, st);
 		const restore = edit(st, deleteStep(st.flow, lastStep(st.flow, 'row-2')));
+		const body = server.state().steps.filter((s) => s.parent_step_id === 'fe').map((s) => s.id);
+		expect(body.length).toBe(2);
 		const ops = await saveAndReload(server, st, restore);
-		expect(ops).toEqual([{ op: 'patch', stepId: 'row-2', body: { call_workflow_id: W, input_map: { issue: '{{item}}' }, replace_body: true }, fieldNames: [] }]);
+		expect(ops).toEqual([{ op: 'patch', stepId: 'row-2', body: { call_workflow_id: W, input_map: { issue: '{{item}}' }, replace_body: true, expect_body: body }, fieldNames: [] }]);
 		expect(server.state().steps.map((s) => s.id)).toEqual(['a', 'fe', 'z']);
 		expect(server.state().steps[1]).toMatchObject({ call_workflow_id: W, input_map: { issue: '{{item}}' } });
 		expect(shape(asCallForm(st.flow).rows)).toEqual(shape(asCallForm(before).rows));
@@ -508,12 +510,15 @@ describe('planSave: the call form (IMM-3226, ADR 0006 3.6)', () => {
 	for (const keep of [false, true]) {
 		it(`back to the call form${keep ? ' with a step moved out' : ''}: one replace_body write, so the server holds the call whichever write fails, and a retry finishes it (IMM-3239)`, async () => {
 			const count = await (async () => {
-				const { st, back } = await savedBody(keep);
+				const { server, st, back } = await savedBody(keep);
+				// IMM-3239: it expects the body the server holds, less the step it moves out first.
+				const body = server.state().steps.filter((s) => s.parent_step_id === 'fe' && !(keep && s.name === 'New step')).map((s) => s.id);
+				expect(body.length).toBe(keep ? 2 : 3);
 				const ops = plan(st, back(st));
 				// No write removes a body step: replace_body deletes them, after any kept step has left the body.
 				expect(ops.filter((o) => o.op === 'remove')).toEqual([]);
 				const replace = ops.findIndex((o) => o.op === 'patch' && o.body.replace_body === true);
-				expect(ops[replace]).toEqual({ op: 'patch', stepId: 'row-2', body: { call_workflow_id: W, input_map: { issue: '{{item}}' }, replace_body: true }, fieldNames: [] });
+				expect(ops[replace]).toEqual({ op: 'patch', stepId: 'row-2', body: { call_workflow_id: W, input_map: { issue: '{{item}}' }, replace_body: true, expect_body: body }, fieldNames: [] });
 				if (keep) expect(ops.findIndex((o) => o.op === 'parent')).toBeLessThan(replace);
 				else expect(replace).toBe(0);
 				return ops.length;
@@ -536,19 +541,43 @@ describe('planSave: the call form (IMM-3226, ADR 0006 3.6)', () => {
 		});
 	}
 
-	it('the fake server’s replace_body: all or nothing, and refused without a call or on another kind (IMM-3239)', async () => {
+	it('the fake server’s replace_body: all or nothing, refused without a call or expect_body or on another kind, and 409 on another body (IMM-3239)', async () => {
 		const server = workflowStepsServer(oneBody().steps, oneBody().links, [], { workflows: [W] });
 		await expect(server.steps.patch('fe', { replace_body: true })).rejects.toMatchObject({ status: 422 });
 		await expect(server.steps.patch('a', { replace_body: true, call_workflow_id: W })).rejects.toMatchObject({ status: 422 });
 		await expect(server.steps.patch('fe', { call_workflow_id: W })).rejects.toMatchObject({ status: 422 });
-		await expect(server.steps.patch('fe', { replace_body: true, call_workflow_id: W, position: 4 })).rejects.toMatchObject({ status: 422 });
+		await expect(server.steps.patch('fe', { replace_body: true, call_workflow_id: W })).rejects.toMatchObject({ status: 422 });
+		for (const stale of [['b'], ['b', 'c', 'a'], []]) await expect(server.steps.patch('fe', { replace_body: true, call_workflow_id: W, expect_body: stale })).rejects.toMatchObject({ status: 409 });
+		await expect(server.steps.patch('fe', { replace_body: true, call_workflow_id: W, expect_body: ['b', 'c'], position: 4 })).rejects.toMatchObject({ status: 422 });
 		expect(tree(server)).toEqual([['A', null], ['For each fe', null], ['B', 'For each fe'], ['C', 'For each fe'], ['Z', null]]);
 		expect(linkNames(server)).toEqual(['A > For each fe', 'B > C', 'For each fe > Z']);
-		await server.steps.patch('fe', { replace_body: true, call_workflow_id: W });
+		await server.steps.patch('fe', { replace_body: true, call_workflow_id: W, expect_body: ['c', 'b'] });
 		expect(tree(server)).toEqual([['A', null], ['For each fe', null], ['Z', null]]);
 		expect(linkNames(server)).toEqual(['A > For each fe', 'For each fe > Z']);
 		expect(server.state().steps[1]).toMatchObject({ call_workflow_id: W, position: 1 });
 	});
+
+	for (const keep of [false, true]) {
+		it(`a step someone else added to the body${keep ? ', with a step moved out,' : ''} is a conflict: nothing is deleted and the call is kept (IMM-3239)`, async () => {
+			const { server, st, back } = await savedBody(keep);
+			const restore = back(st);
+			// Another editor adds a step to the body after this one loaded.
+			await server.steps.create({ name: 'Theirs', prompt: 'mine', parent_step_id: 'fe' });
+			const all = server.state().steps.map((s) => s.id);
+			const ops = plan(st, restore);
+			await expect(applyPlan(ops, st.saved, st.ids, server.steps, server.links, undefined, server.groups)).rejects.toThrow(BODY_CHANGED);
+			expect(BODY_CHANGED).toMatch(/Reload/);
+			// Nothing was deleted: every step is still there, theirs included, and the call step still holds the call.
+			expect(server.state().steps.map((s) => s.id).sort()).toEqual([...all].sort());
+			expect(server.state().steps.some((s) => s.name === 'Theirs' && s.parent_step_id === 'fe')).toBe(true);
+			expect(holdsCall(server).length).toBe(1);
+			expect(server.calls.some((c) => c[0] === 'remove')).toBe(false);
+			// A second try sends the same stale body and is refused the same way, still deleting nothing.
+			await expect(applyPlan(plan(st, restore), st.saved, st.ids, server.steps, server.links, undefined, server.groups)).rejects.toThrow(BODY_CHANGED);
+			expect(server.state().steps.length).toBe(all.length);
+			expect(holdsCall(server).length).toBe(1);
+		});
+	}
 });
 
 describe('planSave: deleting and restoring a for-each with its body (IMM-3226)', () => {

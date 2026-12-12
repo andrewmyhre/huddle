@@ -166,6 +166,9 @@ func (m *memStepStore) Update(_ context.Context, in changeStepIn) (out stepRow, 
 		return stepRow{}, err
 	}
 	if in.ReplaceBody && m.flows[in.Workflow] == in.Organization {
+		if err := checkExpectBody(m.sorted(in.Workflow), in.ID, in.ExpectBody); err != nil {
+			return stepRow{}, err
+		}
 		// The body goes first, as dropBody does in the transaction, and comes
 		// back if the change is refused (IMM-3239).
 		rows, links := append([]stepRow(nil), m.rows...), append([]sqlc.WorkflowStepLink(nil), m.links...)
