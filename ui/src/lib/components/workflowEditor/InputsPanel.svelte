@@ -87,6 +87,8 @@
 	 * card): its name in the inputs' monospace, the step and field it comes from (a press finds the step on the graph),
 	 * the field's description and, for a body step, the for-each it belongs to; all read-only. Collapsed, the names
 	 * only, as the inputs; none in a phone's pill. An input may not take a variable's name (the server's words).
+	 *
+	 * IMM-3246: under the variables, the workflow's declared outputs (OutputsList), collapsed and expanded as the inputs.
 	 */
 	let {
 		inputs,
