@@ -129,6 +129,14 @@
 		spied = item.id;
 	}
 
+	// Leaving (narrow window, collapsed panel) must not strand the flash.
+	$effect(() => () => {
+		if (!flash) return;
+		clearTimeout(flash.timer);
+		flash.el.removeAttribute('data-nav-flash');
+		flash = null;
+	});
+
 	function toggle(item: OutlineItem, open: boolean) {
 		const next = new Set(closed);
 		if (open) next.delete(item.id);
@@ -315,10 +323,10 @@
 	}
 
 	.glyph.fe {
-		color: var(--wf-foreach);
+		color: var(--tone-teal);
 	}
 
 	.glyph.rp {
-		color: var(--wf-repeat);
+		color: var(--tone-pink);
 	}
 </style>

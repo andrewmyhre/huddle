@@ -69,7 +69,7 @@
 	<div class="head">
 		<div class="tabs" role="tablist" aria-label="Navigator views">
 			{#each TABS as t, at (t.id)}
-				<button type="button" role="tab" id="nav-tab-{t.id}" aria-selected={tab === t.id} aria-controls="nav-body" tabindex={tab === t.id ? 0 : -1} onclick={() => pick(t.id)} onkeydown={(e) => tabKey(e, at)}>{t.label}</button>
+				<button type="button" role="tab" id="nav-tab-{t.id}" aria-selected={tab === t.id} aria-controls={collapsed ? undefined : 'nav-body'} tabindex={tab === t.id ? 0 : -1} onclick={() => pick(t.id)} onkeydown={(e) => tabKey(e, at)}>{t.label}</button>
 			{/each}
 		</div>
 		<button type="button" class="fold" aria-expanded={!collapsed} aria-label={collapsed ? 'Expand navigator' : 'Collapse navigator'} onclick={fold}>{collapsed ? '▸' : '▾'}</button>
