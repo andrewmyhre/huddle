@@ -588,20 +588,21 @@ describe('branch geometry (IMM-3238)', () => {
 		});
 		graph(f);
 		await vi.waitFor(() => expect(drawn()).toHaveLength(3));
-		// A has B to its right: from its node down under the row, below B's own run (196) by a SLOT, then across to lane 0
-		// (IMM-3251: past the labels, which sit just past the row's edge).
-		expect(line('a:o-go')).toBe('M296 182V214H639V320H500');
-		// B is the last card (its edge, not the row's padded one, decides): just below the card, out to its lane, the next
+		// IMM-3251: a sequential group's runs all leave under its frame (200), from 2 EXIT and GROUP_DROP (4) below it.
+		// A has B to its right: from its node down under the row, below B's own run (216) by a SLOT, then across to lane 0.
+		expect(line('a:o-go')).toBe('M296 182V234H612V320H500');
+		// B is the last card (its edge, not the row's padded one, decides): its own run first, out to its lane, the next
 		// one over, and into C a step (ENTRY) below A's connector, so the two never share their last stretch.
-		expect(line('b:o-go')).toBe('M472 182V196H649V328H500');
+		expect(line('b:o-go')).toBe('M472 182V216H622V328H500');
 		// B's loop back has A to its left: under the row, in the next slot, so no two runs share a y.
-		expect(line('b:o-back')).toBe('M528 182V232H146V20H300');
-		// IMM-3251: every label past the row's edge (600, 200), not the card's, so none sits under the row's middle.
+		expect(line('b:o-back')).toBe('M528 182V252H188V20H300');
+		// IMM-3251: each label just inside the frame's edge over its run (they fit short of the centre line, 400), so the
+		// group, the widest row, does not push the lanes out.
 		const labels = drawn().map((g) => g.querySelector('text.label')!).map((t) => [t.textContent, t.getAttribute('x'), t.getAttribute('text-anchor')]);
 		expect(labels).toEqual([
-			['Go', '606', 'start'],
-			['Go', '606', 'start'],
-			['Back', '194', 'end']
+			['Go', '594', 'end'],
+			['Go', '594', 'end'],
+			['Back', '206', 'start']
 		]);
 	});
 
@@ -692,6 +693,28 @@ describe('branch geometry (IMM-3238)', () => {
 		await vi.waitFor(() => expect(line('review:o-ok')).toBe('M340 258V290H576.5V520H500'));
 	});
 
+	it('IMM-3251: measures again once the move animations end when a resize, not an edit, says the layout changed', async () => {
+		vi.stubGlobal('ResizeObserver', FakeObserver);
+		let pending: Animation[] = [];
+		animations(() => pending);
+		layout(plain());
+		graph(flow());
+		await vi.waitFor(() => expect(line('review:o-ok')).toBe('M340 258V290H576.5V420H500'));
+		// The list resizes while the cards move: what the resize reads is mid-move, so it is read again when they end.
+		let finish = () => {};
+		pending = [{ finished: new Promise<Animation>((r) => (finish = () => r(pending[0]))) } as Animation];
+		const l = plain();
+		l.rows['row-4'] = l.cells.ship = rect(300, 460, 200, 60);
+		current = l;
+		FakeObserver.last!.fire();
+		await vi.waitFor(() => expect(line('review:o-ok')).toBe('M340 258V290H576.5V480H500'));
+		const settledAt = plain();
+		settledAt.rows['row-4'] = settledAt.cells.ship = rect(300, 500, 200, 60);
+		current = settledAt;
+		finish();
+		await vi.waitFor(() => expect(line('review:o-ok')).toBe('M340 258V290H576.5V520H500'));
+	});
+
 	/**
 	 * IMM-3250: Triage (Duplicate, Spam and Won't fix end), Review (Rejected ends, its own route jumps to Ship), a
 	 * sequential group of Build (Blocked ends) and Docs (Skip jumps to Ship, Stop ends), then Ship.
@@ -732,9 +755,9 @@ describe('branch geometry (IMM-3238)', () => {
 		// IMM-3251: the Ends run down the left (on the right, Docs's Stop and Build's Blocked would cross Review's Any lane).
 		// Triage's three: nearest the left edge first, each run a SLOT lower (half a SLOT below where a jump's would be),
 		// each label just past the row's edge over its run, out to the shared lane and down into the End node.
-		expect(line('triage:t-dup')).toBe('M340 58V81H123.5V658H360');
-		expect(line('triage:t-spam')).toBe('M400 58V99H123.5V658H360');
-		expect(line('triage:t-wontfix')).toBe('M460 58V117H123.5V658H360');
+		expect(line('triage:t-dup')).toBe('M340 58V81H188V658H360');
+		expect(line('triage:t-spam')).toBe('M400 58V99H188V658H360');
+		expect(line('triage:t-wontfix')).toBe('M460 58V117H188V658H360');
 		expect(['triage:t-dup', 'triage:t-spam', 'triage:t-wontfix'].map(labelOf)).toEqual([
 			{ text: 'Duplicate', x: 294, y: 78 },
 			{ text: 'Spam', x: 294, y: 96 },
@@ -743,11 +766,11 @@ describe('branch geometry (IMM-3238)', () => {
 		// Review's Any jump right and its Rejected End left: each side its own slot.
 		expect(labelOf('review:any')).toEqual({ text: 'Any', x: 506, y: 219 });
 		expect(labelOf('review:v-no')).toEqual({ text: 'Rejected', x: 294, y: 228 });
-		// Docs's Skip on the right, past the group's edge; its Stop leaves left under the row, past the group's other edge,
-		// a SLOT under Build's Blocked: neither sits on the group's centre line.
-		expect(labelOf('docs:d-skip')).toEqual({ text: 'Skip', x: 606, y: 393 });
-		expect(labelOf('build:b-blocked')).toEqual({ text: 'Blocked', x: 194, y: 402 });
-		expect(labelOf('docs:d-stop')).toEqual({ text: 'Stop', x: 194, y: 420 });
+		// The group's: just inside its edges under its frame, Docs's Skip on the right, Build's Blocked and (a SLOT under
+		// it) Docs's Stop on the left; none reaches the group's centre line (400).
+		expect(labelOf('docs:d-skip')).toEqual({ text: 'Skip', x: 594, y: 413 });
+		expect(labelOf('build:b-blocked')).toEqual({ text: 'Blocked', x: 206, y: 422 });
+		expect(labelOf('docs:d-stop')).toEqual({ text: 'Stop', x: 206, y: 440 });
 		// No two labels on one side of a row share a slot: any two on a side are at least a SLOT apart.
 		const side = (anchor: string) => drawn().map((g) => g.querySelector('text.label')!).filter((t) => t.getAttribute('text-anchor') === anchor).map((t) => Number(t.getAttribute('y')));
 		for (const ys of [side('start'), side('end')]) for (let i = 0; i < ys.length; i++) for (let j = i + 1; j < ys.length; j++) expect(Math.abs(ys[i] - ys[j])).toBeGreaterThanOrEqual(18);
@@ -759,7 +782,7 @@ describe('branch geometry (IMM-3238)', () => {
 		await vi.waitFor(() => expect(drawn()).toHaveLength(8));
 		const ends = drawn().filter((g) => g.dataset.kind === 'end');
 		// All six into the End node's left side at its middle (360, 658), with an arrow, each labelled with its name.
-		expect(ends.map((g) => [g.dataset.branch, g.querySelector('text.label')?.textContent, g.dataset.lane, g.querySelector('path.line')?.getAttribute('d')?.endsWith('H123.5V658H360'), g.querySelector('path.head')?.getAttribute('d')])).toEqual([
+		expect(ends.map((g) => [g.dataset.branch, g.querySelector('text.label')?.textContent, g.dataset.lane, g.querySelector('path.line')?.getAttribute('d')?.endsWith('H188V658H360'), g.querySelector('path.head')?.getAttribute('d')])).toEqual([
 			['triage:t-dup', 'Duplicate', '0', true, 'M360 658l-7 -4v8z'],
 			['triage:t-spam', 'Spam', '0', true, 'M360 658l-7 -4v8z'],
 			['triage:t-wontfix', 'Won’t fix', '0', true, 'M360 658l-7 -4v8z'],
@@ -767,9 +790,9 @@ describe('branch geometry (IMM-3238)', () => {
 			['build:b-blocked', 'Blocked', '0', true, 'M360 658l-7 -4v8z'],
 			['docs:d-stop', 'Stop', '0', true, 'M360 658l-7 -4v8z']
 		]);
-		// Docs has Build to its left: under the row (400), a SLOT below Build's own run (405), out past the group's edge.
-		expect(line('docs:d-stop')).toBe('M540 382V423H123.5V658H360');
-		// Lanes on the left clear the furthest label there (Blocked, past the group's edge at 200: 200 - 6 - 52.5 - 6 - 12).
+		// Docs has Build to its left: under the row (400), a SLOT below Build's own run (425), out past the group's edge.
+		expect(line('docs:d-stop')).toBe('M540 382V443H188V658H360');
+		// The left lane clears the group (200) and Triage's furthest label (Duplicate, 300 - 6 - 67.5), then ROOM: 188.
 		expect(document.querySelector('.graph')!.hasAttribute('data-branches-cramped')).toBe(false);
 	});
 
@@ -816,8 +839,8 @@ describe('branch geometry (IMM-3238)', () => {
 		graph(crowded());
 		await vi.waitFor(() => expect(drawn()).toHaveLength(8));
 		// Docs's Skip (the shorter span) has lane 0, Review's Any lane 1; into Ship, the inner lane enters first, a step above.
-		expect(line('docs:d-skip')).toBe('M480 382V396H654V520H500');
-		expect(line('review:any')).toBe('M460 208V222H664V528H500');
+		expect(line('docs:d-skip')).toBe('M480 382V416H612V520H500');
+		expect(line('review:any')).toBe('M460 208V222H622V528H500');
 		// No stretch of line is shared by two connectors: no vertical at one x, or horizontal at one y, that overlap.
 		type Seg = { key: string; v: boolean; at: number; a: number; z: number };
 		const segs: Seg[] = [];
@@ -844,9 +867,10 @@ describe('branch geometry (IMM-3238)', () => {
 		// 2 EXIT (12), a SLOT per run past the first, 5 and CLEAR (13): Triage's three runs (IMM-3251: on the left, half a
 		// SLOT lower) need 75.
 		expect(room('row-2')).toBe('75px');
-		// Review's two, one each side: 39. The group's: Build's own run left, then Docs's Stop under the row a SLOT lower: 57.
+		// Review's two, one each side: 39. The group's: Build's own run left, then Docs's Stop under the row a SLOT lower,
+		// all GROUP_DROP (4) lower: 61.
 		expect(room('row-3')).toBe('39px');
-		expect(room('row-4')).toBe('57px');
+		expect(room('row-4')).toBe('61px');
 		// Ship has no exits, so the add buttons after it keep the plain gap.
 		expect(document.querySelector<HTMLElement>('.add-item')!.style.getPropertyValue('--room-above')).toBe('');
 		expect(room('row-1')).toBe('');

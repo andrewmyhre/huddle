@@ -236,6 +236,8 @@
 	const ENTRY = 8;
 	/** IMM-3250: the room kept between a row's lowest run (End's bar reaches 5 below it) and the next row. */
 	const CLEAR = 13;
+	/** IMM-3251: how far under a sequential group's frame its runs start beyond 2 EXIT, so a label over one clears the frame. */
+	const GROUP_DROP = 4;
 	/** IMM-3238: the longest wait for the cards' move animations (animate:flip, 160ms) before measuring again anyway. */
 	const SETTLE_MS = 400;
 
@@ -294,7 +296,8 @@
 			});
 			// The runs under the row come below the cards' own (measured from the card, so this errs on the roomy side).
 			if (under > 0) need = (need < 0 ? 0 : need + SLOT) + (under - 1) * SLOT;
-			if (any) out.set(row.id, 2 * EXIT + Math.max(0, need) + 5 + CLEAR);
+			// IMM-3251: a sequential group's runs start GROUP_DROP under its frame, not under its cards.
+			if (any) out.set(row.id, 2 * EXIT + Math.max(0, need) + 5 + CLEAR + (n > 1 ? GROUP_DROP : 0));
 		}
 		return out;
 	});
@@ -331,7 +334,8 @@
 		const srcOf = (b: Branch) => routes.find((el) => el.dataset.route === b.key);
 		const rightward = (b: Branch) => b.side === 'right';
 		type Rect = ReturnType<typeof rel>;
-		type Exit = { b: Branch; s: Rect; c: Rect; r: Rect; cell: string; row: string; under: boolean; y: number };
+		/** IMM-3251: `group`, the row is a sequential group (several cards): its runs all leave under its frame. */
+		type Exit = { b: Branch; s: Rect; c: Rect; r: Rect; cell: string; row: string; under: boolean; group: boolean; y: number };
 		const mid = (x: Rect) => (x.left + x.right) / 2;
 		const groupBy = (list: Exit[], key: (e: Exit) => string) => {
 			const m = new Map<string, Exit[]>();
@@ -349,7 +353,7 @@
 			// the outermost card, not the row, whose padding would make its first and last steps look like middle ones.
 			const cells = [...row.querySelectorAll<HTMLElement>(':scope > [data-step-id]')].map(rel);
 			const under = rightward(b) ? c.right < Math.max(c.right, ...cells.map((x) => x.right)) - 2 : c.left > Math.min(c.left, ...cells.map((x) => x.left)) + 2;
-			exits.push({ b, s: rel(src), c, r: rel(row), cell: cell.dataset.stepId ?? '', row: row.dataset.rowId ?? '', under, y: 0 });
+			exits.push({ b, s: rel(src), c, r: rel(row), cell: cell.dataset.stepId ?? '', row: row.dataset.rowId ?? '', under, group: cells.length > 1, y: 0 });
 		}
 		// A card's own runs, 2 EXIT below it (clear of the lines merging into the next step, Outcomes' MERGE), then a SLOT
 		// per rank; a loop's half a SLOT lower, so it never shares a run with a jump from the same card.
@@ -358,7 +362,7 @@
 			(e) => `${e.cell} ${rightward(e.b) ? 'r' : 'l'}`
 		)) {
 			list.sort((p, q) => (rightward(p.b) ? mid(q.s) - mid(p.s) : mid(p.s) - mid(q.s)));
-			list.forEach((e, i) => (e.y = Math.max(e.c.bottom, e.s.bottom) + 2 * EXIT + i * SLOT + (rightward(e.b) ? 0 : SLOT / 2)));
+			list.forEach((e, i) => (e.y = Math.max(e.c.bottom, e.s.bottom, e.group ? e.r.bottom + GROUP_DROP : -Infinity) + 2 * EXIT + i * SLOT + (rightward(e.b) ? 0 : SLOT / 2)));
 		}
 		// A row's runs under it: rightward ones from the rightmost node first, then leftward ones from the leftmost.
 		for (const list of groupBy(
@@ -366,7 +370,7 @@
 			(e) => e.row
 		)) {
 			const low = Math.max(-Infinity, ...exits.filter((e) => !e.under && e.row === list[0].row).map((e) => e.y));
-			const base = Math.max(list[0].r.bottom + 2 * EXIT, low + SLOT);
+			const base = Math.max(list[0].r.bottom + GROUP_DROP + 2 * EXIT, low + SLOT);
 			const right = list.filter((e) => rightward(e.b)).sort((p, q) => mid(q.s) - mid(p.s));
 			const left = list.filter((e) => !rightward(e.b)).sort((p, q) => mid(p.s) - mid(q.s));
 			[...right, ...left].forEach((e, i) => (e.y = base + i * SLOT));
@@ -381,18 +385,24 @@
 			list.sort((p, q) => (p.b.kind === 'forward' ? p.b.lane - q.b.lane : q.b.lane - p.b.lane));
 			list.forEach((e, i) => entry.set(e.b.key, i));
 		}
-		// IMM-3251: each label sits just past its row's edge, over its own run; a scope's lanes on a side run past its
-		// furthest label there, so no lane crosses a label.
+		// IMM-3251: each label sits over its own run just past its row's edge; a scope's lanes on a side run past its
+		// furthest label there, so no lane crosses a label. Under a sequential group, whose runs all leave under its frame,
+		// a label sits just inside the frame's edge instead, when it fits short of the centre line (the line on to the next
+		// row), so the group (often the widest row) does not push the lanes out further.
+		const inside = (e: Exit) => e.group && labelWidth(e.b.label) + 2 * LABEL_GAP <= (e.r.right - e.r.left) / 2;
 		const sideKey = (b: Branch) => `${b.scope ?? ''}|${b.side}`;
 		const reach = new Map<string, number>();
-		for (const { b, r } of exits) {
-			if (!b.label) continue;
+		for (const e of exits) {
+			const { b, r } = e;
+			if (!b.label || inside(e)) continue;
 			const w = labelWidth(b.label);
 			const k = sideKey(b);
 			if (rightward(b)) reach.set(k, Math.max(reach.get(k) ?? -Infinity, r.right + LABEL_GAP + w));
 			else reach.set(k, Math.min(reach.get(k) ?? Infinity, r.left - LABEL_GAP - w));
 		}
-		for (const { b, s, r, y } of exits) {
+		for (const e of exits) {
+			const { b, s, r, y } = e;
+			const within = inside(e);
 			const sx = mid(s);
 			const right = rightward(b);
 			const targetEl = b.kind === 'end' ? endEls.find((el) => el.dataset.end === (b.scope ?? '')) : rowEls.find((el) => el.dataset.rowId === b.targetRow);
@@ -415,12 +425,12 @@
 				const lane = Math.max(...boxes.map((x) => x.right), label === undefined ? -Infinity : label + LABEL_GAP) + ROOM + b.lane * LANE;
 				if (base.width > 0 && lane > base.width - 2) fits = false;
 				if (frame && lane > frame.right - 2) fits = false;
-				out.push({ b, line: `M${sx} ${s.bottom}V${y}H${lane}V${ty}H${t.right}`, head: `M${t.right} ${ty}l7 -4v8z`, lx: r.right + LABEL_GAP, ly: y - 3, anchor: 'start' });
+				out.push({ b, line: `M${sx} ${s.bottom}V${y}H${lane}V${ty}H${t.right}`, head: `M${t.right} ${ty}l7 -4v8z`, lx: within ? r.right - LABEL_GAP : r.right + LABEL_GAP, ly: y - 3, anchor: within ? 'end' : 'start' });
 			} else {
 				const lane = Math.min(...boxes.map((x) => x.left), label === undefined ? Infinity : label - LABEL_GAP) - ROOM - b.lane * LANE;
 				if (base.width > 0 && lane < 2) fits = false;
 				if (frame && lane < frame.left + 2) fits = false;
-				out.push({ b, line: `M${sx} ${s.bottom}V${y}H${lane}V${ty}H${t.left}`, head: `M${t.left} ${ty}l-7 -4v8z`, lx: r.left - LABEL_GAP, ly: y - 3, anchor: 'end' });
+				out.push({ b, line: `M${sx} ${s.bottom}V${y}H${lane}V${ty}H${t.left}`, head: `M${t.left} ${ty}l-7 -4v8z`, lx: within ? r.left + LABEL_GAP : r.left - LABEL_GAP, ly: y - 3, anchor: within ? 'start' : 'end' });
 			}
 		}
 		cramped = !fits;
@@ -475,7 +485,12 @@
 
 	onMount(() => {
 		if (typeof ResizeObserver === 'undefined' || !wrap) return;
-		ro = new ResizeObserver(() => measure(drag ? [] : branchList));
+		// IMM-3251: an edit that moves rows resizes the list while the cards' move animations run, so this measure may read
+		// them mid-move: measure again once they end, as the effect does (a connector drawn over its own node blocked it).
+		ro = new ResizeObserver(() => {
+			measure(drag ? [] : branchList);
+			if (list) settled(list).then((moved) => moved && measure(drag ? [] : branchList));
+		});
 		ro.observe(wrap);
 		if (list) ro.observe(list);
 		watchRows();
