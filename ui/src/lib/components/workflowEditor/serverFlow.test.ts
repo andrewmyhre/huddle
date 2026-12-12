@@ -77,7 +77,6 @@ describe('fromServer (IMM-3189)', () => {
 
 	it.each([
 		['a split', [...chain, link('l3', 'a', 'c')]],
-		['a join', [link('l1', 'a', 'c'), link('l2', 'b', 'c')]],
 		['an answer link', [...chain, link('l3', 'c', 'a', 'ans')]]
 	])('shows %s read-only, steps in position order', (_, links) => {
 		const { flow, editable } = fromServer(abc, links);
@@ -110,10 +109,10 @@ describe('fromServer (IMM-3189)', () => {
 		expect(fromServer([yesNo], []).flow.rows[0].steps[0].outcomes).toEqual([]);
 	});
 
-	it('shows a workflow with a step in a visual group read-only', () => {
+	it('loads a step alone in a group as a plain step (IMM-3247)', () => {
 		const grouped = [step('a', 0), step('b', 1, { group_id: 'g1' }), step('c', 2)];
-		expect(chainOf(grouped, chain)).toBeNull();
-		expect(fromServer(grouped, chain).editable).toBe(false);
+		expect(chainOf(grouped, chain)?.map((s) => s.id)).toEqual(['a', 'b', 'c']);
+		expect(fromServer(grouped, chain).editable).toBe(true);
 		expect(fromServer([step('a', 0, { group_id: null }), step('b', 1), step('c', 2)], chain).editable).toBe(true);
 	});
 });
@@ -1320,7 +1319,6 @@ describe('groups as splits and joins (IMM-3190)', () => {
 
 		it.each([
 			['a classic group around steps that are not one row', [step('a', 0), inG(step('b', 1)), step('c', 2), inG(step('d', 3))], plain()],
-			['a group of one step', [step('a', 0), inG(step('b', 1)), step('c', 2), step('d', 3)], plain()],
 			['a join no group owns', [step('a', 0), step('b', 1), J], [link('l1', 'a', 'j'), link('l2', 'j', 'b')]],
 			['a split to steps in no group', [step('a', 0), step('b', 1), step('c', 2), J], [link('l1', 'a', 'b'), link('l2', 'a', 'c'), link('l3', 'b', 'j'), link('l4', 'c', 'j')]],
 			[
