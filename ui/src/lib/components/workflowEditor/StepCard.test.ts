@@ -190,6 +190,20 @@ describe('StepCard: placeholders in the prompt (IMM-3200)', () => {
 		expect(screen.getByTestId('prompt-text').classList.contains('clamp')).toBe(true);
 	});
 
+	it('says what the item placeholders of a body step are (IMM-3226)', () => {
+		const help: PromptHelp = {
+			values: () => [
+				...values,
+				{ path: 'item', group: 'Item', label: 'Item', type: 'text', source: 'item' },
+				{ path: 'item_index', group: 'Item', label: 'Item index', type: 'number', source: 'item' }
+			],
+			inputCount: () => 2
+		};
+		render(StepCard, { props: { step: { ...step, prompt: '{{item}} {{item.title}} {{item_index}} {{steps.plan.answer}}' }, onchange: vi.fn(), ondelete: vi.fn() }, context: new Map([[PROMPT_HELP, help]]) });
+		const titles = [...screen.getByTestId('prompt-text').querySelectorAll('.chip')].map((c) => c.getAttribute('title'));
+		expect(titles).toEqual(['The for-each’s item this run is for', 'title of the for-each’s item', 'The place of the item in the for-each’s list, from 0', 'A value of an earlier step']);
+	});
+
 	it('blames the 20-input cap for an undeclared name only at the cap (IMM-3200)', () => {
 		mount('{{ghost}}', { inputCount: 20 });
 		expect(screen.getByText(/No input is called \{\{ghost\}\}: a workflow takes at most 20 inputs\./)).toBeTruthy();

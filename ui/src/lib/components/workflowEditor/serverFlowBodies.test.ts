@@ -5,7 +5,7 @@ import type { WorkflowStep } from '$lib/api/workflowSteps';
 import type { WorkflowStepLink } from '$lib/api/workflowLinks';
 import { allRows, bodyOf, removeForEach, updateStep, type Flow, type ForEach, type Row } from './flow';
 import { workflowStepsServer } from '$lib/testing/workflowStepsServer';
-import { applyPlan, asCallForm, BODY_REASON, callFormView, callKey, forgetGone, fromServer, goneRecords, joinKey, notYetSaved, planSave, TOP_REASON, type Op, type Saved } from './serverFlow';
+import { applyPlan, asCallForm, callFormView, callKey, forgetGone, fromServer, goneRecords, joinKey, planSave, TOP_REASON, type Op, type Saved } from './serverFlow';
 
 // IMM-3225: loading for-each bodies (ADR 0006), the call form as a one-step body, Workflow steps, and the fake
 // server's scope rules.
@@ -34,11 +34,9 @@ function shape(rows: Row[]): Shape[] {
 	return rows.map((r) => (r.forEach ? { [r.forEach.name]: shape(bodyOf(r.forEach)) } : r.steps.length === 1 && !r.repeat ? r.steps[0].title : r.steps.map((s) => s.title)));
 }
 
-/** A no-edit save: no ops, or the pause bodies have until IMM-3226. Either way nothing is written. */
+/** A no-edit save writes nothing (IMM-3226: bodies and Workflow steps included). */
 function writesNothing(flow: Flow, saved: Saved, ids: ReturnType<typeof fromServer>['ids']) {
-	const plan = planSave(flow, saved, ids);
-	if ('ops' in plan) expect(plan.ops).toEqual([]);
-	else expect(plan.problem).toBe(notYetSaved(flow));
+	expect(planSave(flow, saved, ids)).toEqual({ ops: [] });
 }
 
 describe('fromServer: for-each bodies (IMM-3225)', () => {
@@ -54,15 +52,14 @@ describe('fromServer: for-each bodies (IMM-3225)', () => {
 	it('builds a body from the steps whose parent_step_id is the for-each, numbering its rows after the top level', () => {
 		const { steps, links } = oneBody();
 		const { flow, ids, editable, reasons } = fromServer(steps, links);
-		// IMM-3225 review: drawn as loaded, but read-only until IMM-3226 saves bodies.
-		expect({ editable, reasons }).toEqual({ editable: false, reasons: [BODY_REASON] });
+		// IMM-3226: editable, now that a save writes bodies.
+		expect({ editable, reasons }).toEqual({ editable: true, reasons: [] });
 		expect(shape(flow.rows)).toEqual(['A', { 'For each fe': ['B', 'C'] }, 'Z']);
 		expect(allRows(flow.rows).map((r) => r.id)).toEqual(['row-1', 'row-2', 'row-4', 'row-5', 'row-3']);
 		expect(flow.rows[1].forEach).toMatchObject({ stepId: 'a', workflowId: null, inputMap: {} });
 		// Ids: body steps too, so run mode and saving find them.
 		expect([...ids.steps]).toEqual(expect.arrayContaining([['b', 'b'], ['c', 'c'], ['row-2', 'fe']]));
 		writesNothing(flow, { steps, links }, ids);
-		expect('problem' in planSave(flow, { steps, links }, ids)).toBe(true);
 	});
 
 	it('starts a body at its lowest-positioned step, whatever the top level does', () => {
@@ -84,7 +81,7 @@ describe('fromServer: for-each bodies (IMM-3225)', () => {
 		];
 		const links = [link('l1', 'a', 'outer'), link('l2', 'b', 'inner'), link('l3', 'c', 'deep')];
 		const { flow, ids, editable } = fromServer(steps, links);
-		expect(editable).toBe(false); // Drawn as loaded, read-only until IMM-3226 (BODY_REASON).
+		expect(editable).toBe(true); // IMM-3226: editable.
 		expect(shape(flow.rows)).toEqual(['A', { 'For each outer': ['B', { 'For each inner': ['C', { 'For each deep': ['D'] }] }] }]);
 		const inner = allRows(flow.rows).find((r) => r.forEach?.name === 'For each inner')!;
 		expect(inner.forEach).toMatchObject({ stepId: 'b', fieldId: 'saved-b-items' });
@@ -116,7 +113,7 @@ describe('fromServer: for-each bodies (IMM-3225)', () => {
 			link('l9', 'r', null, 'done')
 		];
 		const { flow, ids, editable } = fromServer(steps, links);
-		expect(editable).toBe(false); // Drawn as loaded, read-only until IMM-3226 (BODY_REASON).
+		expect(editable).toBe(true); // IMM-3226: editable.
 		const body = bodyOf(flow.rows[1].forEach!);
 		expect(shape(body)).toEqual(['G', ['P1', 'P2'], ['R']]);
 		expect(body[0].steps[0]).toMatchObject({ kind: 'approval', outcomes: [{ label: 'Approve' }] });
@@ -138,7 +135,7 @@ describe('fromServer: for-each bodies (IMM-3225)', () => {
 		];
 		const links = [link('l1', 'a', 'fe'), link('l2', 's', 'p1'), link('l3', 's', 'p2'), link('l4', 'p1', 'j'), link('l5', 'p2', 'j')];
 		const { flow, editable } = fromServer(steps, links);
-		expect(editable).toBe(false); // Drawn as loaded, read-only until IMM-3226 (BODY_REASON).
+		expect(editable).toBe(true); // IMM-3226: editable.
 		expect(shape(bodyOf(flow.rows[1].forEach!))).toEqual([['P1', 'P2']]);
 	});
 
@@ -164,7 +161,6 @@ describe('the call form as a one-step body (IMM-3225, ADR 0006 3.6)', () => {
 		expect(bodyOf(fe.forEach!)).toEqual([
 			{ id: 'row-4', steps: [{ id: callKey(fe.id), title: 'Workflow step', prompt: '', outcomes: [], kind: 'workflow', callWorkflowId: W, inputMap: { issue: '{{item}}' }, yield: true }] }
 		]);
-		expect(notYetSaved(flow)).toBeNull();
 		expect(planSave(flow, { steps: steps(), links }, ids)).toEqual({ ops: [] });
 		expect(asCallForm(flow).rows[1].forEach).toMatchObject({ workflowId: W, inputMap: { issue: '{{item}}' } });
 	});
@@ -205,19 +201,25 @@ describe('the call form as a one-step body (IMM-3225, ADR 0006 3.6)', () => {
 		expect(planSave(again.flow, back, again.ids)).toEqual({ ops: [] });
 	});
 
-	it('pauses once the body holds more than the call, as any body does', () => {
+	it('converts once the body holds more than the call (IMM-3226): the call step made at the top level, the call cleared, the new step made in the body, then the call step moved in', () => {
 		const { flow, ids } = fromServer(steps(), links);
 		const fe = flow.rows[1];
 		const more: Flow = { rows: flow.rows.map((r) => (r === fe ? { ...r, forEach: { ...r.forEach!, body: [...bodyOf(r.forEach!), { id: 'row-9', steps: [{ id: 'n', title: 'N', prompt: '', outcomes: [] }] }] } } : r)) };
-		expect(planSave(more, { steps: steps(), links }, ids)).toEqual({ problem: notYetSaved(more) });
-		expect(notYetSaved(more)).toContain('For-each bodies can’t be saved yet.');
+		const plan = planSave(more, { steps: steps(), links }, ids);
+		if ('problem' in plan) throw new Error(plan.problem);
+		expect(plan.ops.slice(0, 4)).toEqual([
+			{ op: 'create', stepId: callKey('row-2'), body: { name: 'Workflow step', kind: 'sub_workflow', call_workflow_id: W, input_map: { issue: '{{item}}' } }, fieldNames: [] },
+			{ op: 'patch', stepId: 'row-2', body: { call_workflow_id: null, input_map: {} }, fieldNames: [] },
+			{ op: 'create', stepId: 'n', body: { name: 'N', kind: 'prompt', prompt: '' }, fieldNames: [], parent: 'row-2' },
+			{ op: 'parent', stepId: callKey('row-2'), parent: 'row-2' }
+		]);
 	});
 
 	it('loads a call form nested in a body as a one-step body there', () => {
 		const nested = [source(), forEach('outer', 1), source('b', 2, inBody('outer')), forEach('inner', 3, { list_path: 'steps.b.output.items', call_workflow_id: W, ...inBody('outer') })];
 		const nl = [link('l1', 'a', 'outer'), link('l2', 'b', 'inner')];
 		const { flow, ids, editable } = fromServer(nested, nl);
-		expect(editable).toBe(false); // Drawn as loaded, read-only until IMM-3226 (BODY_REASON).
+		expect(editable).toBe(true); // IMM-3226: editable.
 		const inner = allRows(flow.rows).find((r) => r.forEach?.name === 'For each inner')!;
 		expect(bodyOf(inner.forEach!)[0].steps[0]).toMatchObject({ id: callKey(inner.id), kind: 'workflow', callWorkflowId: W, yield: true });
 		writesNothing(flow, { steps: nested, links: nl }, ids);
@@ -232,11 +234,11 @@ describe('sub_workflow steps as Workflow steps (IMM-3225)', () => {
 		const steps = [step('a', 0), workflowStep('w', 1)];
 		const links = [link('l1', 'a', 'w')];
 		const { flow, ids, editable } = fromServer(steps, links);
-		expect(editable).toBe(false); // Drawn as loaded, read-only until IMM-3226 (BODY_REASON).
+		expect(editable).toBe(true); // IMM-3226: editable.
 		expect(flow.rows[1].steps[0]).toEqual({ id: 'w', title: 'Call w', prompt: '', kind: 'workflow', callWorkflowId: W, inputMap: { x: '{{steps.a.output.y}}' }, outcomes: [{ id: 'saved-answer-w-yes', label: 'Yes', fields: [], saved: true }] });
 		expect(ids.steps.get('w')).toBe('w');
 		expect(ids.answers.get('saved-answer-w-yes')).toBe('w-yes');
-		expect(fromServer(steps, links).reasons).toEqual([BODY_REASON]);
+		expect(fromServer(steps, links).reasons).toEqual([]);
 		writesNothing(flow, { steps, links }, ids);
 		// Deleted, its record keeps the settings the editor does not show (IMM-3201), for a save to bring back.
 		const gone = { rows: [flow.rows[0]] };
@@ -254,7 +256,7 @@ describe('sub_workflow steps as Workflow steps (IMM-3225)', () => {
 		];
 		const links = [link('l1', 'a', 'g1'), link('l2', 'g1', 'g2'), link('l3', 'g2', 'r'), link('l4', 'r', 'r'), link('l5', 'r', 'fe', 'done')];
 		const { flow, ids, editable } = fromServer(steps, links);
-		expect(editable).toBe(false); // Drawn as loaded, read-only until IMM-3226 (BODY_REASON).
+		expect(editable).toBe(true); // IMM-3226: editable.
 		expect(shape(flow.rows)).toEqual(['A', ['G1', 'Call g2'], ['Call r'], { 'For each fe': ['Call b'] }]);
 		expect(flow.rows[1]).toMatchObject({ mode: 'sequential' });
 		expect(flow.rows[1].steps[1]).toMatchObject({ kind: 'workflow' });
@@ -308,7 +310,7 @@ describe('bodies the editor can’t show (IMM-3225)', () => {
 	});
 });
 
-describe('saving around loaded bodies until IMM-3226', () => {
+describe('saving around loaded bodies', () => {
 	it('removes a for-each with its body, the server cascading the body', async () => {
 		const { steps, links } = oneBody();
 		const server = workflowStepsServer(steps, links);
@@ -323,12 +325,20 @@ describe('saving around loaded bodies until IMM-3226', () => {
 		expect(server.state().links.map((l) => [l.from_step_id, l.to_step_id])).toEqual([['a', 'z']]);
 	});
 
-	it('pauses a body step moved to the top level: its parent_step_id PATCH is IMM-3226’s', () => {
+	it('moves a body step to the top level with a parent_step_id PATCH, its body link cut first (IMM-3226)', () => {
 		const { steps, links } = oneBody();
 		const { flow, ids } = fromServer(steps, links);
 		const b = bodyOf(flow.rows[1].forEach!)[0];
-		const out: Flow = { rows: [...flow.rows.map((r) => (r.forEach ? { ...r, forEach: { ...r.forEach, body: bodyOf(r.forEach).filter((x) => x !== b && x.steps[0].id !== 'c') } } : r)), b] };
-		expect(planSave(out, { steps, links }, ids)).toEqual({ problem: '“B” can’t be moved out of its for-each body yet. Undo to save.' });
+		const out: Flow = { rows: [...flow.rows.map((r) => (r.forEach ? { ...r, forEach: { ...r.forEach, body: bodyOf(r.forEach).filter((x) => x !== b) } } : r)), b] };
+		const plan = planSave(out, { steps, links }, ids);
+		if ('problem' in plan) throw new Error(plan.problem);
+		expect(plan.ops).toEqual([
+			{ op: 'unlink', linkId: 'l3' },
+			{ op: 'parent', stepId: 'b', parent: null },
+			{ op: 'move', stepId: 'c', position: 2 },
+			{ op: 'move', stepId: 'z', position: 3 },
+			{ op: 'link', stepId: 'z', to: 'b' }
+		]);
 	});
 });
 

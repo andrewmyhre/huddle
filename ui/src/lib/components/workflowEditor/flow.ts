@@ -142,7 +142,7 @@ export interface ForEach {
 	/**
 	 * The call form (IMM-3191, ADR 0006 3.6): the workflow run once per item, null until one is picked. Shown as a body
 	 * holding one Workflow step; a step added to that body moves the call onto a real Workflow step first (openBody).
-	 * IMM-3225 and IMM-3226 load and save it as such a body; until then it stays here, as the server holds it.
+	 * IMM-3225 and IMM-3226 load and save it as such a body; folded back (asCallForm), it saves here, as the server holds it.
 	 */
 	workflowId: string | null;
 	/** Each input of the called workflow mapped to a template; the item is {{item}} (IMM-3191). */

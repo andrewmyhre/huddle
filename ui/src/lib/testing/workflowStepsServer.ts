@@ -461,7 +461,10 @@ export function workflowStepsServer(
 	const runsApi = {
 		async start(workflowID: string, given: Record<string, string> = {}) {
 			write(['run-start', workflowID, given]);
-			// As server/workflow_runs.go Start: the blocking warnings first (no_steps, no_exit), then cleanRunInputs.
+			// As server/workflow_runs.go Start: errBodiesNotRunnable (IMM-3226: this workflow's own bodies; callees are not
+			// held here), the blocking warnings (no_steps, no_exit), then cleanRunInputs.
+			if ([...steps.values()].some((s) => parentOf(s) !== null))
+				throw refuse('the workflow cannot run: for-each bodies are not runnable yet (the workflow, or one it calls, has a for_each with body steps)');
 			const blocking = new Set([...(steps.size === 0 ? ['no_steps'] : []), ...reachWarnings().filter((w) => w.kind === 'no_exit').map((w) => w.kind)]);
 			if (blocking.size > 0) throw refuse(`the workflow cannot run: ${[...blocking].sort().join(', ')} (fix the workflow, see its links' validation)`);
 			const declared = workflow?.inputs ?? [];
