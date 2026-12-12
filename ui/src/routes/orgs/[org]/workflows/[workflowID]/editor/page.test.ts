@@ -3677,11 +3677,11 @@ describe('workflow editor page: route by answer (IMM-3237)', () => {
 		await pick('Output Approve, goes to the next step', 'End');
 		await waitFor(() => expect(server.calls).toEqual([['link', 'g', APPROVE, null]]));
 		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
-		await waitFor(() => expect(drawn()).toEqual([['Approve · End', 'end'], ['Request changes', 'back']]));
+		await waitFor(() => expect(drawn()).toEqual([['Approve', 'end'], ['Request changes', 'back']]));
 		unmount();
 
 		render(Page);
-		await waitFor(() => expect(drawn()).toEqual([['Approve · End', 'end'], ['Request changes', 'back']]));
+		await waitFor(() => expect(drawn()).toEqual([['Approve', 'end'], ['Request changes', 'back']]));
 		expect((await node('Output Approve, ends the run')).dataset.thenKind).toBe('end');
 	});
 
@@ -3696,6 +3696,36 @@ describe('workflow editor page: route by answer (IMM-3237)', () => {
 		await node('Output Request changes, goes back to Plan');
 		await fireEvent.click(tools.getByRole('button', { name: 'Redo' }));
 		await waitFor(() => expect(server.state().links.some((l) => l.answer_id === CHANGES)).toBe(false));
+	});
+
+	it('IMM-3251: drags an output onto End, then back onto the next step, each one undo entry, saving each', async () => {
+		const server = setup();
+		render(Page);
+		const drag = async (from: HTMLElement, to: Element) => {
+			await fireEvent.pointerDown(from, { clientX: 10, clientY: 10, button: 0, pointerType: 'mouse' });
+			await fireEvent.pointerMove(to, { clientX: 10, clientY: 200, pointerType: 'mouse' });
+			await fireEvent.pointerUp(to, { clientX: 10, clientY: 200, pointerType: 'mouse' });
+			// The click that ends a drag is swallowed until the next task; a person's next click comes later than that.
+			await new Promise((r) => setTimeout(r, 0));
+		};
+		await drag(await node('Output Approve, goes to the next step'), document.querySelector('[data-end=""]')!);
+		await waitFor(() => expect(server.calls).toEqual([['link', 'g', APPROVE, null]]));
+		await node('Output Approve, ends the run');
+		expect(screen.getByTestId('connect-announce').textContent).toBe('Output Approve now ends the run');
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+
+		const tools = within(screen.getByRole('group', { name: 'Editor' }));
+		await fireEvent.click(tools.getByRole('button', { name: 'Undo' }));
+		await node('Output Approve, goes to the next step');
+		await fireEvent.click(tools.getByRole('button', { name: 'Redo' }));
+		await node('Output Approve, ends the run');
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+
+		// Back onto Ship, where it would go anyway: Next again.
+		await drag(await node('Output Approve, ends the run'), document.querySelector('[data-step-id="ship"]')!);
+		await node('Output Approve, goes to the next step');
+		await fireEvent.click(tools.getByRole('button', { name: 'Undo' }));
+		await node('Output Approve, ends the run');
 	});
 });
 

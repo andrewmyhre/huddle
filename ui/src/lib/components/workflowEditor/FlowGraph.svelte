@@ -1107,7 +1107,7 @@
 		</svg>
 	{/if}
 	<!-- IMM-3251: a reconnect made by dragging or tapping, said for a screen reader. -->
-	<p class="visually-hidden" role="status" data-testid="connect-announce">{announce}</p>
+	<p class="visually-hidden" aria-live="polite" data-testid="connect-announce">{announce}</p>
 </div>
 
 {#if connecting?.mode === 'drag' && connecting.over && 'problem' in connecting.over.result}

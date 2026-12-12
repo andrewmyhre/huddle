@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { WorkflowRunStep } from '$lib/api/workflowRuns';
-import { assignLanes, branches, routeKey, takenRoute, takenRoutes, thenKind, type Branch } from './branches';
+import { assignLanes, branches, parseRoute, routeKey, takenRoute, takenRoutes, thenKind, type Branch } from './branches';
 import type { CardRun } from './runGraph';
 import type { Flow, Outcome, StepNode, Then } from './flow';
 
@@ -28,17 +28,43 @@ describe('branches (IMM-3238)', () => {
 			['plan:any', 'forward', '', 'ship', 'row-4', 0, 3],
 			['review:o-ok', 'forward', 'Approve', 'ship', 'row-4', 1, 3],
 			['review:o-again', 'back', 'Again', 'plan', 'row-1', 1, 0],
-			['review:o-stop', 'end', 'Stop', null, null, 1, 1]
+			// IMM-3251: End is the scope's End node, one past its last row.
+			['review:o-stop', 'end', 'Stop', null, null, 1, 4]
 		]);
 	});
 
 	it('gives connectors whose spans touch their own lanes, shortest nearest the cards, per side', () => {
 		const lanes = Object.fromEntries(branches(flow()).map((b) => [b.key, b.lane]));
-		// Approve (rows 1 to 3) is shorter than Plan's own (0 to 3), so it takes the inner lane.
-		expect(lanes).toEqual({ 'plan:any': 1, 'review:o-ok': 0, 'review:o-again': 0, 'review:o-stop': 0 });
+		// Approve (rows 1 to 3) is shorter than Plan's own (0 to 3), so it takes the inner lane. IMM-3251: Stop's End runs
+		// down the left, outside Again's loop it touches at Review (see the next test).
+		expect(lanes).toEqual({ 'plan:any': 1, 'review:o-ok': 0, 'review:o-again': 0, 'review:o-stop': 1 });
 		const span = (key: string, from: number, to: number): Branch => ({ key, stepId: key, outcomeId: null, label: '', kind: 'forward', target: 'x', targetRow: 'x', scope: null, from, to, side: 'right', lane: 0 });
 		// Spans that do not touch share a lane; touching rows at the ends count as touching.
 		expect(assignLanes([span('a', 0, 1), span('b', 2, 3), span('c', 1, 2)]).map((b) => b.lane)).toEqual([0, 0, 1]);
+	});
+
+	it('IMM-3251: runs a scope’s Ends down one shared lane, on the side whose lanes they cross fewer times', () => {
+		const sides = (f: Flow) => Object.fromEntries(branches(f).map((b) => [b.key, `${b.side} ${b.lane}`]));
+		// On the right, Stop's run out of Review would cross Plan's lane (rows 0 to 3, past Review); on the left it meets
+		// only Again, which ends at Review. So the left.
+		expect(sides(flow())).toEqual({ 'plan:any': 'right 1', 'review:o-ok': 'right 0', 'review:o-again': 'left 0', 'review:o-stop': 'left 1' });
+		// No crossing either way: the right, outside the jump. Every End of the scope shares the lane.
+		const f: Flow = {
+			rows: [
+				{ id: 'row-1', steps: [node('a', [out('a-no', 'No', 'end'), out('a-go', 'Go', { step: 'c' })])] },
+				{ id: 'row-2', steps: [node('b')] },
+				{ id: 'row-3', steps: [node('c', [], 'end')] }
+			]
+		};
+		expect(sides(f)).toEqual({ 'a:a-no': 'right 1', 'a:a-go': 'right 0', 'c:any': 'right 1' });
+		// A Stop out of B would cross Go's lane on the right (Go runs past B), so then they all take the left.
+		f.rows[1].steps[0] = node('b', [], 'end');
+		expect(sides(f)).toEqual({ 'a:a-no': 'left 0', 'a:a-go': 'right 0', 'b:any': 'left 0', 'c:any': 'left 0' });
+	});
+
+	it('IMM-3251: reads a route key back, a step id holding a colon (a call form’s) included', () => {
+		expect(parseRoute(routeKey('plan', 'o-1'))).toEqual({ stepId: 'plan', outcomeId: 'o-1' });
+		expect(parseRoute(routeKey('row-2:call', null))).toEqual({ stepId: 'row-2:call', outcomeId: null });
 	});
 
 	it('labels a step’s own route Any beside named outcomes, and draws nothing for a parallel group or a Repeat', () => {
