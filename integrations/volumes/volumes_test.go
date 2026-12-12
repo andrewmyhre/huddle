@@ -717,15 +717,38 @@ func TestSaveWithAnUnpublishedAdmittedListTakesOnlyLonghorn(t *testing.T) {
 	}
 }
 
-// A platform that cannot be read is a failure of the backend, not a refusal
-// of the user's request.
-func TestSaveWhenTheAdmittedListCannotBeReadIsNotARefusal(t *testing.T) {
-	r := newRig(t, nil)
-	r.k.SetAdmission(fakeAdmission{err: errors.New("boom")})
-	_, err := r.save(nil, volList(v("data", "1Gi", "longhorn")))
-	var ref integrations.Refusal
-	if err == nil || errors.As(err, &ref) {
-		t.Fatalf("err = %v, want a non-refusal error", err)
+// A platform list that cannot be read admits only longhorn: a longhorn save
+// goes through, another class is a refusal, not a plain error.
+func TestSaveWhenTheAdmittedListCannotBeReadTakesOnlyLonghorn(t *testing.T) {
+	r, warns := offerRig(t, fakeAdmission{err: errors.New("boom")})
+	if _, err := r.save(nil, volList(v("data", "1Gi", "longhorn"))); err != nil {
+		t.Fatalf("longhorn was refused: %v", err)
+	}
+	_, err := r.save(nil, volList(v("web", "1Gi", "nfs")))
+	refusal(t, err, `storage class "nfs" cannot be used`)
+	if len(*warns) == 0 {
+		t.Error("no warning logged")
+	}
+}
+
+// A cluster default the platform does not admit is not a usable default.
+func TestSaveDefaultClassNotAdmittedIsRefused(t *testing.T) {
+	r, _ := offerRig(t, fakeAdmission{classes: []string{"nfs"}, known: true})
+	_, err := r.save(nil, volList(v("data", "1Gi", "default")))
+	refusal(t, err, "default storage class is not one of the allowed ones")
+}
+
+// Test() reports from the admitted classes, not the cluster's.
+func TestTestCountsOnlyAdmittedClasses(t *testing.T) {
+	r, _ := offerRig(t, fakeAdmission{classes: []string{"nfs"}, known: true})
+	res, err := r.k.Test(context.Background(), nil, integrations.Config{})
+	if err != nil || !res.OK || !strings.Contains(res.Message, "1 storage classes") {
+		t.Errorf("Test = %+v %v, want 1 class offered", res, err)
+	}
+	r, _ = offerRig(t, fakeAdmission{classes: []string{"ebs"}, known: true})
+	res, _ = r.k.Test(context.Background(), nil, integrations.Config{})
+	if res.OK {
+		t.Errorf("Test OK with no admitted class the config names: %+v", res)
 	}
 }
 
