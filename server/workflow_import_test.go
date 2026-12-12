@@ -50,7 +50,7 @@ func (m *memWorkflowStore) Import(_ context.Context, p importPlan) (sqlc.Workflo
 	for i, st := range p.Steps {
 		row := stepRow{WorkflowStep: sqlc.WorkflowStep{ID: st.In.ID, WorkflowID: w.ID, Kind: st.In.Kind, Name: st.In.Name,
 			Prompt: st.In.Prompt, SkillName: st.In.Skill, ProfileName: st.In.Profile, Position: int32(i), CallWorkflowID: st.In.CallWorkflow,
-			OutputFields: outputFieldsJSON(st.In.OutputFields), InputMap: inputMapJSON(st.In.InputMap), ListPath: st.In.ListPath, Concurrency: concurrencyOf(st.In.Concurrency), ShowOutputs: showOutputsJSON(st.In.ShowOutputs), GroupID: st.Group, ParentStepID: st.In.Parent}}
+			OutputFields: outputFieldsJSON(st.In.OutputFields), InputMap: inputMapJSON(st.In.InputMap), ListPath: st.In.ListPath, Concurrency: concurrencyOf(st.In.Concurrency), ShowOutputs: showOutputsJSON(st.In.ShowOutputs), GroupID: st.Group, ParentStepID: st.In.Parent, Yield: st.In.Yield}}
 		if st.Canvas != nil {
 			row.CanvasX = pgtype.Float8{Float64: st.Canvas[0], Valid: true}
 			row.CanvasY = pgtype.Float8{Float64: st.Canvas[1], Valid: true}

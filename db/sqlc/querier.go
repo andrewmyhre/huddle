@@ -881,6 +881,7 @@ type Querier interface {
 	// join_rule (IMM-3193) is all_succeed on every kind but a join.
 	// parent_step_id (IMM-3217) is the for-each whose body the step is in, or null
 	// for top level; the caller has checked it under the workflow's lock.
+	// yield (IMM-3222) is set only on a body step; the caller has checked that too.
 	InsertWorkflowStep(ctx context.Context, arg InsertWorkflowStepParams) (WorkflowStep, error)
 	// No rows: the step is not in that workflow of that organization.
 	InsertWorkflowStepAnswer(ctx context.Context, arg InsertWorkflowStepAnswerParams) (WorkflowStepAnswer, error)
@@ -1978,7 +1979,8 @@ type Querier interface {
 	UpdateWorkflow(ctx context.Context, arg UpdateWorkflowParams) (Workflow, error)
 	// Sets the name, the prompt and the skill; the caller sends the
 	// values to keep. The position is not here: ReorderWorkflowSteps moves a step.
-	// parent_step_id (IMM-3217) is checked by the caller under the workflow's lock.
+	// parent_step_id (IMM-3217) and yield (IMM-3222) are checked by the caller
+	// under the workflow's lock.
 	UpdateWorkflowStep(ctx context.Context, arg UpdateWorkflowStepParams) (WorkflowStep, error)
 	// The caller sends the values to keep.
 	UpdateWorkflowStepGroup(ctx context.Context, arg UpdateWorkflowStepGroupParams) (WorkflowStepGroup, error)

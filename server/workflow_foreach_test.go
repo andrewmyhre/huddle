@@ -87,9 +87,19 @@ type eachOut struct {
 			Answer string
 			Output json.RawMessage
 		}
+		// Yields are a body's entries (IMM-3222).
+		Yields                           []eachYield
 		Count, Finished, Failed, Skipped int
 		Truncated                        bool
 	}
+}
+
+// eachYield is one entry of a body for-each's yields (IMM-3222).
+type eachYield struct {
+	ItemIndex int `json:"item_index"`
+	Step      string
+	Answer    string
+	Output    json.RawMessage
 }
 
 func (f *noticeFix) eachOutput(run pgtype.UUID, seq int) eachOut {

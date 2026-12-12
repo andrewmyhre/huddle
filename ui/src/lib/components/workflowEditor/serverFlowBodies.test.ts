@@ -243,7 +243,7 @@ describe('the call form as a one-step body (IMM-3225, ADR 0006 3.6)', () => {
 			{ op: 'create', stepId: callKey('row-2'), body: { name: 'Workflow step', kind: 'sub_workflow', call_workflow_id: W, input_map: { issue: '{{item}}' } }, fieldNames: [] },
 			{ op: 'patch', stepId: 'row-2', body: { call_workflow_id: null, input_map: {} }, fieldNames: [] },
 			{ op: 'create', stepId: 'n', body: { name: 'N', kind: 'prompt', prompt: '' }, fieldNames: [], parent: 'row-2' },
-			{ op: 'parent', stepId: callKey('row-2'), parent: 'row-2' }
+			{ op: 'parent', stepId: callKey('row-2'), parent: 'row-2', yield: true }
 		]);
 	});
 

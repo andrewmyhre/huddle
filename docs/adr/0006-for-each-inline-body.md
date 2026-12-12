@@ -143,8 +143,8 @@ The child run per item reuses `childRunAt` and IMM-3181's run view as they are; 
 ## 6. Open items
 
 - **Classic editor retirement.** The new editor must first reach parity (input mapping for workflow calls, the keyboard and screen-reader path the list editor gives). A separate issue under IMM-3215.
-- **Yield storage and size.** Whether `yield` is a column on `workflow_steps` or part of the step's existing fields, and the cap on `yields` (the call form drops per-item outputs over 64 KiB and sets `truncated`; the same rule is the likely choice), are settled in the engine issue.
-- **Yield outside a body.** Whether a top-level step marked `yield` is refused (422) or a non-blocking warning.
+- **Yield storage and size.** Settled in IMM-3222: `yield` is a boolean column `workflow_steps.yield`, default false (migration 000128), in the step create, PATCH and list routes, the run snapshot, YAML, OpenAPI and the client. `yields` follows the call form's per-item rule: over 64 KiB each entry's `output` is dropped (its `item_index`, `step` and `answer` kept) and `truncated` is set.
+- **Yield outside a body.** Settled in IMM-3222: refused. `yield: true` on a top-level step is a 422 on create and PATCH ("only a step inside a for-each body can yield"), and so is a `parent_step_id` PATCH that moves a yielding step to the top level unless it also sends `yield: false`; a CHECK holds the rule in the table, and the YAML import reports it at the step's path. Any kind may yield in a body, a join and a nested for-each included.
 - **Typed yields.** A way to give entries a typed `output` for pickers is a later decision, not part of this cut.
 - **Outer item** in a nested for-each, and **branching on item answers**: not now (section 2); revisit when a workflow needs them.
 

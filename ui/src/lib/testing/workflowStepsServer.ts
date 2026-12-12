@@ -66,6 +66,9 @@ type Body = Partial<StepFields> & { position?: number; group_id?: string | null 
  * group's members share a scope. A move to another scope drops the step's links that now cross scopes; a link joins
  * steps of one scope; removing a step removes its body, at any depth, with their links. Ids are not checked as uuids.
  * The first top-level step is the start for `unreachable`.
+ * IMM-3222: `yield` as the server holds it (checkStepScope): only a step in a for-each body may yield, of any kind; on
+ * create and patch a step that would be at the top level with yield true is a 422 in the server's words, so a move to
+ * the top level must send yield false with it. Omitted keeps (false on create); null is a 422 on a patch.
  */
 export function workflowStepsServer(
 	initial: WorkflowStep[] = [],
@@ -99,8 +102,9 @@ export function workflowStepsServer(
 	/** IMM-3225: the for_each whose body holds a step, null at the top level. */
 	const parentOf = (s: WorkflowStep) => s.parent_step_id ?? null;
 
-	/** IMM-3225: the server's checkStepScope, for what step `id` will be: its kind, callee, parent and group. */
-	function checkScope(id: string, kind: string, callee: string | null, parent: string | null, group: string | null) {
+	/** IMM-3225: the server's checkStepScope, for what step `id` will be: its kind, callee, parent, group and yield (IMM-3222). */
+	function checkScope(id: string, kind: string, callee: string | null, parent: string | null, group: string | null, yields = false) {
+		if (yields && parent === null) throw refuse('only a step inside a for-each body can yield: send parent_step_id, or yield false');
 		const cycle = 'a step cannot be moved into itself or into a step of its own body';
 		if (parent !== null) {
 			const p = steps.get(parent);
@@ -230,13 +234,16 @@ export function workflowStepsServer(
 				list_path: '',
 				concurrency: 1,
 				join_rule: 'all_succeed',
-				parent_step_id: null
+				parent_step_id: null,
+				yield: false
 			} as unknown as WorkflowStep;
 			const step = settle(blank, body, true);
-			// IMM-3225: the body it joins, if any; it goes last in the order like any new step.
+			// IMM-3225: the body it joins, if any; it goes last in the order like any new step. IMM-3222: yield needs one.
 			const parent = body.parent_step_id || null;
-			if (parent !== null) checkScope(step.id, kind, step.call_workflow_id ?? null, parent, null);
+			const yields = body.yield ?? false;
+			if (parent !== null || yields) checkScope(step.id, kind, step.call_workflow_id ?? null, parent, null, yields);
 			step.parent_step_id = parent;
+			step.yield = yields;
 			steps.set(step.id, step);
 			return clone(step);
 		},
@@ -251,8 +258,12 @@ export function workflowStepsServer(
 			if (body.group_id !== undefined) step.group_id = body.group_id;
 			// IMM-3225: the scope rules for the step as it will be, then a move drops the links that now cross scopes.
 			const parent = body.parent_step_id !== undefined ? body.parent_step_id || null : parentOf(cur);
-			checkScope(id, cur.kind ?? 'prompt', step.call_workflow_id ?? null, parent, step.group_id ?? null);
+			// IMM-3222: omitted keeps, null is refused; checked against the parent the step will have.
+			if ((body.yield as boolean | null | undefined) === null) throw refuse('yield may be left out but not null');
+			const yields = body.yield ?? cur.yield ?? false;
+			checkScope(id, cur.kind ?? 'prompt', step.call_workflow_id ?? null, parent, step.group_id ?? null, yields);
 			step.parent_step_id = parent;
+			step.yield = yields;
 			steps.set(id, step);
 			if (parent !== parentOf(cur))
 				links = links.filter((l) => (l.from_step_id !== id && l.to_step_id !== id) || l.to_step_id === null || parentOf(steps.get(l.from_step_id)!) === parentOf(steps.get(l.to_step_id)!));

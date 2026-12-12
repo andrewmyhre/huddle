@@ -40,6 +40,12 @@ import (
 // workflow_runs.item holds the item. The fan-out, D7, cancel, restart and the
 // caps are the call form's; a body costs one depth level per item, as a call
 // does, and each item run has its own branch and execution limits.
+//
+// A body's result is its yields (IMM-3222, ADR 0006 section 3.5), not items:
+// when the fan-out ends, each item run's finished executions of the body steps
+// marked yield are read back, by item index and then seq, failed and cancelled
+// items included, and the step stores {yields, count, finished, failed,
+// skipped}. They are read from the rows, so a restart rebuilds them the same.
 
 // maxForEachItems is how many items one for-each may run over (D14).
 const maxForEachItems = 50
@@ -51,8 +57,8 @@ const maxForEachItems = 50
 // snapshot with the parent's inputs and the item.
 type forEachPlan struct {
 	specs []subSpec
-	// body is whether the step runs its inline body. IMM-3222 builds a body's
-	// output from its yields; the call form keeps its items.
+	// body is whether the step runs its inline body. A body's output is its
+	// yields (IMM-3222); the call form keeps its items.
 	body        bool
 	concurrency int
 }
@@ -328,6 +334,9 @@ func (w *runWalk) beginForEach(ctx context.Context, b *runBranch) error {
 	}
 	if len(plan.specs) == 0 {
 		out := forEachOutput(e, ctx, nil)
+		if plan.body {
+			out = forEachBodyOutput(e, ctx, nil, nil)
+		}
 		x, err := e.insertSettledKind(ctx, w, b.path, step, kindForEach, RunFinished, anyAnswer, out, "")
 		if err != nil {
 			return err
@@ -433,6 +442,98 @@ func forEachOutput(e *WorkflowEngine, ctx context.Context, items []forEachItem) 
 		}
 		out := map[string]any{
 			"items": list, "count": len(list), "finished": counts[itemFinished],
+			"failed": counts[itemFailed] + counts[itemCancelled], "skipped": counts[itemSkipped],
+		}
+		if !withOutput {
+			out["truncated"] = true
+		}
+		b, _ := json.Marshal(map[string]any{"answer": anyAnswer, "output": out})
+		return b
+	}
+	full := build(true)
+	if size, err := e.q.WorkflowOutputSize(ctx, full); err == nil && size <= maxStepOutputBytes {
+		return full
+	}
+	return build(false)
+}
+
+// forEachYield is one entry of a body for-each's yields (IMM-3222, ADR 0006
+// section 3.5): one finished execution of a body step marked yield, with the
+// item it ran for and the step's slug, so entries of several steps can be told
+// apart. Output is the step's own output (steps.<slug>.output in a template).
+type forEachYield struct {
+	ItemIndex int             `json:"item_index"`
+	Step      string          `json:"step"`
+	Answer    string          `json:"answer"`
+	Output    json.RawMessage `json:"output,omitempty"`
+}
+
+// yieldingSteps are the ids of the body steps marked yield (IMM-3222). Only the
+// body's own steps: a step of a nested body yields into its own for-each.
+func yieldingSteps(step *RunSnapshotStep) map[string]bool {
+	out := map[string]bool{}
+	if step.Body == nil {
+		return out
+	}
+	for i := range step.Body.Steps {
+		if step.Body.Steps[i].Yield {
+			out[step.Body.Steps[i].ID] = true
+		}
+	}
+	return out
+}
+
+// itemYields are the yields of one item run (IMM-3222): each finished execution
+// of a yielding step, in seq order, whatever the run's status, so a failed or
+// cancelled item keeps what it yielded before it stopped. A step inside a
+// Repeat yields once per round.
+func (e *WorkflowEngine) itemYields(ctx context.Context, index int, run pgtype.UUID, yielding map[string]bool) ([]forEachYield, error) {
+	execs, err := e.q.ListWorkflowRunStepsForEngine(ctx, run)
+	if err != nil {
+		return nil, fmt.Errorf("read the item run's steps: %w", err)
+	}
+	sort.SliceStable(execs, func(i, j int) bool { return execs[i].Seq < execs[j].Seq })
+	var out []forEachYield
+	for _, x := range execs {
+		if x.Status != RunFinished || !yielding[uuidString(x.StepID)] {
+			continue
+		}
+		var stored struct {
+			Output json.RawMessage `json:"output"`
+		}
+		_ = json.Unmarshal(x.Output, &stored)
+		y := forEachYield{ItemIndex: index, Step: stepSlugOf(x.StepName), Answer: x.Answer, Output: stored.Output}
+		if y.Answer == "" {
+			y.Answer = anyAnswer
+		}
+		if len(y.Output) == 0 || string(y.Output) == "null" {
+			y.Output = json.RawMessage(`{}`)
+		}
+		out = append(out, y)
+	}
+	return out, nil
+}
+
+// forEachBodyOutput is a body for-each's stored output (IMM-3222), {answer,
+// output: {yields, count, finished, failed, skipped}}, the counts over items as
+// the call form's are. Over the output cap the entries' outputs are dropped and
+// truncated is set, as the call form drops its items' outputs, rather than
+// failing a run whose work all succeeded.
+func forEachBodyOutput(e *WorkflowEngine, ctx context.Context, items []forEachItem, yields []forEachYield) json.RawMessage {
+	counts := map[string]int{}
+	for i := range items {
+		counts[items[i].Status]++
+	}
+	build := func(withOutput bool) json.RawMessage {
+		list := make([]forEachYield, len(yields))
+		copy(list, yields)
+		if !withOutput {
+			for i := range list {
+				list[i].Output = nil
+			}
+		}
+		out := map[string]any{
+			"yields": list, "count": len(items), "finished": counts[itemFinished],
 			"failed": counts[itemFailed] + counts[itemCancelled], "skipped": counts[itemSkipped],
 		}
 		if !withOutput {
@@ -570,9 +671,29 @@ func (e *WorkflowEngine) runForEach(ctx context.Context, run sqlc.WorkflowRun, s
 	if launchFailure != "" {
 		problems = append(problems, launchFailure)
 	}
-	// A body's item result is its child's final output, as a call's is; IMM-3222
-	// replaces it with the body's yields when plan.body is set.
-	output := forEachOutput(e, ctx, items)
+	// A body's result is its yields (IMM-3222), read from every item run that
+	// was made, by item index and then seq; the call form keeps its items.
+	var output json.RawMessage
+	if plan.body {
+		yielding := yieldingSteps(step)
+		yields := []forEachYield{}
+		for i := 0; len(yielding) > 0 && i < n; i++ {
+			if children[i] == nil {
+				continue
+			}
+			ys, err := e.itemYields(ctx, i, children[i].ID, yielding)
+			if err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				return err
+			}
+			yields = append(yields, ys...)
+		}
+		output = forEachBodyOutput(e, ctx, items, yields)
+	} else {
+		output = forEachOutput(e, ctx, items)
+	}
 	if len(problems) > 0 {
 		reason := strings.Join(problems, "; ")
 		if skipped > 0 {

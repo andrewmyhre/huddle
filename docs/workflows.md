@@ -98,13 +98,14 @@ The engine runs join steps and parallel links since IMM-3165 (see *Parallel bran
 
 ### For-each bodies (IMM-3217, ADR 0006)
 
-A `for_each` step may hold an **inline body**: ordinary steps, run once per item, instead of a called workflow. Storage and the step and link routes are in (IMM-3217), the per-scope warnings (IMM-3218), the body in the run snapshot (IMM-3219, *The snapshot* below), YAML export and import (IMM-3223, *YAML format* below), the editor (IMM-3224 to IMM-3227) and the engine (IMM-3220, *For-each steps* below); body template scope (IMM-3221, *Templates in a body* below); yields follow under epic IMM-3215 (`docs/adr/0006-for-each-inline-body.md`).
+A `for_each` step may hold an **inline body**: ordinary steps, run once per item, instead of a called workflow. Storage and the step and link routes are in (IMM-3217), the per-scope warnings (IMM-3218), the body in the run snapshot (IMM-3219, *The snapshot* below), YAML export and import (IMM-3223, *YAML format* below), the editor (IMM-3224 to IMM-3227) and the engine (IMM-3220, *For-each steps* below); body template scope (IMM-3221, *Templates in a body* below); and yields (IMM-3222, the `yield` flag below and *Yields* under *For-each steps*), under epic IMM-3215 (`docs/adr/0006-for-each-inline-body.md`).
 
 - **Data (migration 000126).** `workflow_steps.parent_step_id` names the body's for-each, or is null for a top-level step. The foreign key `(parent_step_id, workflow_id)` to `workflow_steps(id, workflow_id)` keeps the parent in the same workflow, and `ON DELETE CASCADE` deletes a for-each's body with it, nested bodies included; the positions then close up as for any delete. A CHECK refuses a step that is its own parent. A partial index covers `parent_step_id`.
 - **API.** Every step the API returns has `parent_step_id` (a uuid or null). `POST .../steps` takes an optional `parent_step_id`; `PATCH` takes it too (omitted keeps it, null moves the step to the top level). A step moved to another scope takes its own body with it.
 - **Rules, under the workflow's row lock** (`checkStepScope` in `server/workflow_steps.go`), each a 422 with its own detail: the parent is a step of this workflow; it is a `for_each`; it has no `call_workflow_id` (a for-each has either a called workflow or a body, not both); a step cannot move into itself or into a step of its own body; and a for-each that has body steps cannot get a `call_workflow_id`. A body step may be of any kind, a nested for-each included.
 - **Scopes.** A scope is the top level or one for-each's body. Links stay within a scope (see *Links*), and so do a group's members (see *Step groups*). A `PATCH` that moves a step to another scope drops, in the same transaction, the step's links whose other end is now in another scope, as removing an answer drops its link; the step's End links stay.
 - **Positions** stay global and dense across every scope (the editor writes a body right after its for-each). A scope starts at its lowest-positioned step, so a run starts at the **lowest top-level step**, which is position 0 whenever the workflow has no body. The graph check's start is the first top-level step (`validateGraph`).
+- **Yield (IMM-3222, migration 000128).** `workflow_steps.yield` (boolean, default false) marks a body step whose finished executions append to its for-each's `yields` (see *Yields*). Every step the API returns has `yield`; `POST .../steps` takes an optional `yield` and `PATCH` takes it too (omitted keeps it, null is a 422). Any kind may yield: a prompt step, a Workflow step, a nested for-each, a parallel group's join or a gate. **Only a step inside a for-each body can yield**: `yield: true` on a top-level step is a 422 on create and on PATCH ("only a step inside a for-each body can yield"), checked under the workflow's lock with the parent the step will have, so a PATCH that moves a yielding step to the top level is refused unless it also sends `yield: false`. A CHECK (`NOT yield OR parent_step_id IS NOT NULL`) holds the same rule for any other writer. The run snapshot's steps carry `yield: true` on a yielding body step (absent when false).
 - **Runnable (IMM-3220).** A workflow with bodies starts like any other, subject to the blocking warnings in every scope (see *Runs*). The start refuses only body steps the snapshot cannot place, because their chain of for-eachs never reaches the top level (a parent cycle, which the rules above refuse on write): 422 "N body step(s) are in a for-each that is not reached from the top level", so a body step is never silently left out of a run.
 
 ### Declared step outputs (IMM-3176)
@@ -560,7 +561,7 @@ A for-each step runs the workflow it calls once per item of a list an earlier st
 - **The item.** Each item becomes a child run of the callee, from the callee's entry of the top run's snapshot, with the step's `input_map` rendered once per item: `{{item}}` (a text item, or an object as JSON), `{{item.<field>}}` and `{{item_index}}` (from 0), plus the calling run's inputs and earlier steps' outputs. Every item's inputs are worked out and checked (the callee's declared inputs, as for a sub-workflow) **before** any child starts, so a mapping that does not fit fails the step with no child created.
 - **Order and concurrency.** At most `concurrency` (1 to 4, default 1) children run at once. They are created in list order as slots free, so at concurrency 1 item k+1 starts only after item k's run ended: a strict burn-down. Above 1 the items run in parallel and dependencies between them are not respected.
 - **Failure (D7).** When a child fails (or is cancelled) no further item is started; the running ones finish and the rest are recorded `skipped`. Then the step fails, and its execution's output still holds every item's result. The step's error names each failed item and its run.
-- **The result.** The stored output is `{answer: "Any", output: {items, count, finished, failed, skipped}}`; `items` is in item order, each `{index, run_id, status, answer, output}` with `status` `finished`, `failed`, `cancelled` or `skipped` and `output` the child's final output object (absent on skipped). A cancelled child counts as failed. Over 64 KiB the per-item outputs are dropped and `truncated` is set. The step has the implicit Any output only, so its link is followed on success; a failed for-each fails its branch like any step.
+- **The result.** The call form's stored output is `{answer: "Any", output: {items, count, finished, failed, skipped}}` (a body's is its yields, *Yields* below); `items` is in item order, each `{index, run_id, status, answer, output}` with `status` `finished`, `failed`, `cancelled` or `skipped` and `output` the child's final output object (absent on skipped). A cancelled child counts as failed. Over 64 KiB the per-item outputs are dropped and `truncated` is set. The step has the implicit Any output only, so its link is followed on success; a failed for-each fails its branch like any step.
 - **Caps.** 50 items per for-each (the step fails before any child starts), 200 child runs per run tree (checked for the whole list before the first child: a list that does not fit fails the step), depth 5 (a for-each in a run at depth 5 fails with the depth message), 8 prompt sessions per run tree. A waiting for-each holds no session slot, so the caps cannot deadlock.
 - **Restart.** The step's execution stays `running` while its children run, with no session. After a restart the engine finds each item's child by `(execution, item_index)`, awaits the ones that exist (starting any still open) and creates only the missing items; a finished child is not run again.
 - **Cancel.** Cancelling the top run cascades over the whole tree, as for sub-workflows. When a run ends in any state other than finished the engine also cancels every child run still open, so none is orphaned.
@@ -572,11 +573,36 @@ A for-each with an inline body (see *For-each bodies*) runs the body once per it
 
 - **The child.** Each item is a child run of the **same workflow** (`workflow_id` is the run's own workflow, or null once deleted). Its snapshot is the for-each's `body` (its steps and links as the snapshot's own) under the workflow's id, name, description and declared inputs, with no `called` map (calls in the body, a Workflow step or a for-each callee, resolve through the top run's map, D6) and no declared outputs. Its `inputs` copy the parent run's values. `workflow_name` is `<parent run's name> › <for-each name>`, so a nested body reads `Flow › Each › Inner`. The body's first step is where the item starts; an End link or an unlinked output in the body ends the item.
 - **The item (migration 000127).** `workflow_runs.item jsonb` holds the item, any JSON value from the list; a CHECK allows it on child runs only, at most 64 KiB. A call-form child has none. Templates in the body read it (*Templates in a body* below). The same migration adds `workflow_run_steps.scope jsonb` (an object, at most 256 KiB, a CHECK), which holds a body for-each's frozen outer scope (IMM-3221) and is null on every other execution.
-- **The result.** An item's `answer` and `output` are its child's final output, the body's last finished execution by `seq` (`finalRunOutput`), as a called workflow that declares no outputs gives. After a Workflow step that is the callee's output, so a body of one Workflow step yields the same `items` as the call form. The for-each's stored output has the call form's shape, `{items, count, finished, failed, skipped}`, until IMM-3222 replaces it with yields for bodies.
+- **The result.** A body's result is its yields (IMM-3222, *Yields* below), not `items`.
 - **Limits.** A body's item costs one depth level (a body for-each in a run at depth 5 fails with "the body of step X would run 6 levels deep"), and a body holding a Workflow step costs two. Each item counts against the tree's 200 child runs, checked for the whole list before the first child. `maxRunBranches` (100) and the per-step execution cap (3) apply per item run, so a Repeat in a body gets 3 rounds per item. Concurrency, D7, cancel and restart are the call form's.
 - **API.** The run read's `children` entries carry `item`: a string item as it is, any other value as compact JSON, cut to 500 characters; absent on a call's child.
 
 Tests: `server/workflow_foreach_body_test.go` (in memory: 3 items at concurrency 1 and 2, D7, cancel, restart with a finished and an unwalked item, a nested body, a Workflow step in a body, the depth and tree caps, per-item execution limits, the call form's children, the item label) and `workflow_foreach_body_db_test.go` (the fan-out, D7, the item label and the column CHECKs over Postgres).
+
+#### Yields (IMM-3222, ADR 0006 section 3.5)
+
+A body step marked `yield` (see *For-each bodies*) adds to its for-each's output. The code is `itemYields` and `forEachBodyOutput` in `server/workflow_foreach.go`.
+
+- **The output.** A body for-each stores `{answer: "Any", output: {yields, count, finished, failed, skipped}}`. The counts are over items, as the call form's. The call form keeps `items`, unchanged. Example:
+
+  ```json
+  {"answer": "Any", "output": {"count": 2, "finished": 1, "failed": 1, "skipped": 0, "yields": [
+    {"item_index": 0, "step": "plan", "answer": "Any", "output": {"summary": "..."}},
+    {"item_index": 0, "step": "implement", "answer": "Done", "output": {"pr": 12}},
+    {"item_index": 1, "step": "plan", "answer": "Any", "output": {"summary": "..."}}
+  ]}}
+  ```
+
+- **An entry** is one finished execution of a yielding step: `item_index`, `step` (the step's slug, so entries of several steps can be told apart), `answer` (the answer it took, Any when none) and `output` (the step's own output, what `steps.<slug>.output` reads in the body; `{}` when it stored none). For a Workflow step that is the callee's output; for a nested for-each its own `{yields, count, ...}` (or `items` for a call form); for a join its branch summary. Entries need not share a shape.
+- **Order.** By item index, then by execution `seq` within the item. Several steps may yield, and a yielding step inside a Repeat yields once per round.
+- **Failed, cancelled and skipped items.** Only finished executions yield. A failed or cancelled item keeps the entries it yielded before it stopped; a skipped item has none. A failed for-each stores its yields with its error, as the call form stores its items.
+- **None.** A body with no yielding step, or an empty list, gives `yields: []`. That is allowed, not a warning.
+- **Size.** Over 64 KiB (`pg_column_size`, the step output cap) each entry's `output` is dropped, its `item_index`, `step` and `answer` kept, and `truncated: true` is set, as the call form drops its items' outputs; the step still finishes.
+- **Restart.** The entries are read from each item run's rows when the fan-out ends, so after a restart an item that finished before the stop gives the same entries.
+- **Only the body's own steps.** A step of a nested body yields into its own (nested) for-each; the outer for-each sees it only if the nested for-each itself yields.
+- **Declared outputs.** A body item run resolves the workflow's declared outputs with the same scope as its templates (`scopeOf`, its item and frozen outer scope included); an item's final output is not exposed by the for-each.
+
+Tests: `server/workflow_yield_test.go` (in memory: two yielding steps in item order, only marked steps, a Repeat, a failed item keeping earlier entries, a nested for-each, a join, truncation, restart, the call form, an empty list), `workflow_yield_db_test.go` (the main cases, truncation and restart over Postgres, and the route rules, the column and its CHECK), and `workflow_yield_routes_test.go` (the 422s, every kind in a body, and the snapshot).
 
 #### Templates in a body (IMM-3221)
 
@@ -718,6 +744,7 @@ steps:
         name: Implement
         kind: sub_workflow
         workflow: Implement
+        yield: true              # each item adds the callee's output to each_issue's yields
     next: summarise              # the for-each's Any, in the top-level list
 ```
 
@@ -727,7 +754,7 @@ steps:
   - **Depth.** Bodies nest at most 4 deep (a top-level for-each's body is depth 1), the ADR's depth cap; deeper is a problem at the `steps` that goes over.
   - **Export** lists each scope's steps in the store's order (position, then id) and hands out keys depth first in file order, whatever the stored positions, so export, import and export again is the same file. A stored link whose ends are in different scopes (an older row) is left out, as the import would refuse it. A declared output names a top-level step: a body step is invisible outside its body, so an output taken from one is left out of an export like any stale one.
   - **Import** writes the steps depth first (a for-each, its body, then the next step), each body step with `parent_step_id` set to its for-each, and runs `checkStepScope` and `checkLinkEnds`, the step and link routes' scope rules, over the whole plan before writing; a failure there is a problem at the step's path.
-  - **`yield: true` is refused** ("yield is not supported yet", at `steps[...].yield`): the server has no yield flag yet (IMM-3222). The format refuses rather than drops what it cannot keep, as it does for an unknown field. `yield: false` is no yield; the export never writes `yield`.
+  - **`yield: true`** marks a body step yield (IMM-3222): the export writes it on each yielding body step and the import sets the flag. On a top-level step it is a problem at `steps[...].yield` ("only a step inside a for-each body can yield"), as the step routes refuse it. `yield: false` is no yield, and the export leaves it out.
 
 ### Export and import routes (IMM-3082)
 

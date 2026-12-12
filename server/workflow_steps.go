@@ -122,6 +122,9 @@ var (
 	errParentCycle      = errors.New("a step cannot be moved into its own body")
 	errBodyAndCall      = errors.New("a for_each with body steps cannot call a workflow")
 	errGroupScope       = errors.New("a group's members must share a scope")
+	// errYieldTopLevel is yield on a step that is not in a for-each body
+	// (IMM-3222, ADR 0006 section 3.5): only a body step can yield.
+	errYieldTopLevel = errors.New("only a step inside a for-each body can yield")
 )
 
 // answerIn is one entry of a step's answers as the caller sends them: an entry
@@ -179,6 +182,9 @@ type createStepIn struct {
 	// Parent is the for-each whose body the step joins, invalid for top level
 	// (IMM-3217).
 	Parent pgtype.UUID
+	// Yield marks a body step whose finished executions append to its
+	// for-each's yields (IMM-3222); errYieldTopLevel without a Parent.
+	Yield bool
 }
 
 type changeStepIn struct {
@@ -212,6 +218,10 @@ type changeStepIn struct {
 	// step's links that would cross scopes.
 	Parent    pgtype.UUID
 	SetParent bool
+	// Yield is the step's yield flag to write (IMM-3222): the caller sends the
+	// value to keep. With the parent the step has when the lock is held, a
+	// top-level step that would yield is errYieldTopLevel.
+	Yield bool
 }
 
 // workflowStepStore is what the API reads and writes through. Every write of
@@ -370,8 +380,12 @@ func moveOrder(ids []pgtype.UUID, id pgtype.UUID, to int) ([]pgtype.UUID, error)
 // The parent must be a for_each of this workflow with no called workflow, and
 // not the step itself or one of the step's descendants; a for_each with body
 // steps calls no workflow; and the other members of the step's group are in its
-// scope. A workflow with no body steps passes every rule as before.
-func checkStepScope(all []stepRow, id pgtype.UUID, kind string, callee, parent, group pgtype.UUID) error {
+// scope. A workflow with no body steps passes every rule as before. A step that
+// yields must be in a body (IMM-3222), whatever its kind.
+func checkStepScope(all []stepRow, id pgtype.UUID, kind string, callee, parent, group pgtype.UUID, yield bool) error {
+	if yield && !parent.Valid {
+		return errYieldTopLevel
+	}
 	by := make(map[pgtype.UUID]*stepRow, len(all))
 	for i := range all {
 		by[all[i].ID] = &all[i]
@@ -423,19 +437,19 @@ func checkStepScope(all []stepRow, id pgtype.UUID, kind string, callee, parent, 
 func (s pgWorkflowStepStore) Create(ctx context.Context, in createStepIn) (stepRow, error) {
 	var out stepRow
 	err := s.locked(ctx, in.Organization, in.Workflow, func(q *sqlc.Queries) error {
-		if in.Parent.Valid {
+		if in.Parent.Valid || in.Yield {
 			all, err := readSteps(ctx, q, in.Organization, in.Workflow)
 			if err != nil {
 				return err
 			}
-			if err := checkStepScope(all, in.ID, in.Kind, in.CallWorkflow, in.Parent, pgtype.UUID{}); err != nil {
+			if err := checkStepScope(all, in.ID, in.Kind, in.CallWorkflow, in.Parent, pgtype.UUID{}, in.Yield); err != nil {
 				return err
 			}
 		}
 		ml, mr, cl := resourceText(in.Resources)
 		st, err := q.InsertWorkflowStep(ctx, sqlc.InsertWorkflowStepParams{ID: in.ID, WorkflowID: in.Workflow, OrganizationID: in.Organization,
 			Kind: in.Kind, Name: in.Name, Prompt: in.Prompt, SkillName: in.Skill, ProfileName: in.Profile, MemoryLimit: ml, MemoryRequest: mr, CpuLimit: cl,
-			CallWorkflowID: in.CallWorkflow, InputMap: inputMapJSON(in.InputMap), ListPath: in.ListPath, Concurrency: concurrencyOf(in.Concurrency), JoinRule: joinRuleOf(in.JoinRule), OutputFields: outputFieldsJSON(in.OutputFields), ShowOutputs: showOutputsJSON(in.ShowOutputs), ParentStepID: in.Parent, CreatedBy: in.Actor})
+			CallWorkflowID: in.CallWorkflow, InputMap: inputMapJSON(in.InputMap), ListPath: in.ListPath, Concurrency: concurrencyOf(in.Concurrency), JoinRule: joinRuleOf(in.JoinRule), OutputFields: outputFieldsJSON(in.OutputFields), ShowOutputs: showOutputsJSON(in.ShowOutputs), ParentStepID: in.Parent, Yield: in.Yield, CreatedBy: in.Actor})
 		if err != nil {
 			return err
 		}
@@ -552,7 +566,7 @@ func (s pgWorkflowStepStore) Update(ctx context.Context, in changeStepIn) (stepR
 		if in.SetParent {
 			parent = in.Parent
 		}
-		if err := checkStepScope(all, in.ID, cur.Kind, in.CallWorkflow, parent, group); err != nil {
+		if err := checkStepScope(all, in.ID, cur.Kind, in.CallWorkflow, parent, group, in.Yield); err != nil {
 			return err
 		}
 		// The fields' answers are settled again against the answers as they
@@ -564,7 +578,7 @@ func (s pgWorkflowStepStore) Update(ctx context.Context, in changeStepIn) (stepR
 		ml, mr, cl := resourceText(in.Resources)
 		if _, err := q.UpdateWorkflowStep(ctx, sqlc.UpdateWorkflowStepParams{ID: in.ID, WorkflowID: in.Workflow, OrganizationID: in.Organization,
 			Name: in.Name, Prompt: in.Prompt, SkillName: in.Skill, ProfileName: in.Profile, MemoryLimit: ml, MemoryRequest: mr, CpuLimit: cl, GroupID: group,
-			CallWorkflowID: in.CallWorkflow, InputMap: inputMapJSON(in.InputMap), ListPath: in.ListPath, Concurrency: concurrencyOf(in.Concurrency), JoinRule: joinRuleOf(in.JoinRule), OutputFields: outputFieldsJSON(in.OutputFields), ShowOutputs: showOutputsJSON(in.ShowOutputs), ParentStepID: parent, UpdatedBy: in.Actor}); err != nil {
+			CallWorkflowID: in.CallWorkflow, InputMap: inputMapJSON(in.InputMap), ListPath: in.ListPath, Concurrency: concurrencyOf(in.Concurrency), JoinRule: joinRuleOf(in.JoinRule), OutputFields: outputFieldsJSON(in.OutputFields), ShowOutputs: showOutputsJSON(in.ShowOutputs), ParentStepID: parent, Yield: in.Yield, UpdatedBy: in.Actor}); err != nil {
 			return err
 		}
 		if parent != cur.ParentStepID {
@@ -777,6 +791,7 @@ type WorkflowStep struct {
 	OutputFields   []OutputField     `json:"output_fields" doc:"For prompt steps: the structured output the step declares, in order. Empty means free output: the agent may return any object. With fields, the engine asks the agent for exactly these, checks the reply and fails the step naming the field that is missing or of the wrong type. For an approval step: the values the person may fill in when answering (the output also holds their comment). Always empty on the other kinds."`
 	GroupID        *string           `json:"group_id" format:"uuid" nullable:"true" doc:"The visual group the step is in (IMM-3170), or null for none. Groups do not change how a run executes."`
 	ParentStepID   *string           `json:"parent_step_id" format:"uuid" nullable:"true" doc:"The for_each step whose inline body this step is in (IMM-3217, ADR 0006), or null for a top-level step. A scope is the top level or one body: links and group members stay within one scope."`
+	Yield          bool              `json:"yield" doc:"Whether each finished execution of this body step appends an entry, {item_index, step, answer, output}, to its for_each's yields output (IMM-3222, ADR 0006 section 3.5). Any kind may yield; always false on a top-level step."`
 	Position       int               `json:"position" doc:"The step's place in the workflow, counting from 0 with no gaps, across every scope. Each scope starts at its lowest-positioned step: a run starts at the lowest top-level step."`
 	CanvasX        *float64          `json:"canvas_x" nullable:"true" doc:"The step card's x on the graph editor's canvas, from -100000 to 100000, or null when it has not been placed (the editor lays it out). Separate from position, which is the order and marks the first step."`
 	CanvasY        *float64          `json:"canvas_y" nullable:"true" doc:"The step card's y on the canvas; null exactly when canvas_x is."`
@@ -826,7 +841,7 @@ func workflowStepOut(s stepRow) WorkflowStep {
 		parent = &p
 	}
 	return WorkflowStep{
-		GroupID: gid, ParentStepID: parent, CanvasX: cx, CanvasY: cy,
+		GroupID: gid, ParentStepID: parent, Yield: s.Yield, CanvasX: cx, CanvasY: cy,
 		Kind: s.Kind, CallWorkflowID: callee, InputMap: inputMapOf(s.InputMap), ListPath: s.ListPath, Concurrency: int(s.Concurrency), JoinRule: joinRuleOf(s.JoinRule), OutputFields: outputFieldsOf(s.OutputFields), ShowOutputs: showOutputsOf(s.ShowOutputs),
 		ID: uuidString(s.ID), WorkflowID: uuidString(s.WorkflowID), Name: s.Name, Prompt: s.Prompt, Answers: answers,
 		Skill: s.SkillName, Profile: s.ProfileName, MemoryLimit: s.MemoryLimit.String, MemoryRequest: s.MemoryRequest.String, CPULimit: s.CpuLimit.String, Position: int(s.Position), CreatedBy: s.CreatedBy, UpdatedBy: s.UpdatedBy,
@@ -884,6 +899,7 @@ type CreateWorkflowStepInput struct {
 		OutputFields   []OutputField     `json:"output_fields,omitempty" required:"false" doc:"Prompt and approval steps only (422 on the other kinds): the structured output the step declares, or the values a person fills in at the gate, at most 20 fields; see the field's own rules. A gate may not declare a field named comment (its output has one already). Omitted is none, which keeps the free output."`
 		ShowOutputs    []string          `json:"show_outputs,omitempty" required:"false" doc:"Approval steps only (422 on the other kinds): at most 10 bare paths to earlier outputs, steps.<step>.output or one field of it, shown beside the message."`
 		ParentStepID   string            `json:"parent_step_id,omitempty" required:"false" format:"uuid" doc:"The for_each step whose inline body the step joins (IMM-3217, ADR 0006). Omitted is top level. 422 if it is not a step of this workflow, not a for_each, or a for_each that calls a workflow (call_workflow_id set). The step goes last in the workflow's order, like any new step."`
+		Yield          bool              `json:"yield,omitempty" required:"false" doc:"Mark the step yield (IMM-3222): each finished execution appends an entry to its for_each's yields. Any kind may yield. 422 without parent_step_id: only a step inside a for-each body can yield. Omitted is false."`
 	}
 }
 
@@ -912,6 +928,7 @@ type PatchWorkflowStepInput struct {
 		GroupID        OmittableNullable[string]    `json:"group_id,omitempty" required:"false" format:"uuid" doc:"Omit to keep. Null puts the step in no group; otherwise the id of a group of this workflow (422 if it is not one). Groups are visual only (IMM-3170)."`
 		Position       Omittable[int]               `json:"position,omitempty" required:"false" doc:"Omit to keep. Moves the step to this place in the list (0 is first); the steps it passes shift by one. 422 if it is not one of the workflow's places."`
 		ParentStepID   OmittableNullable[string]    `json:"parent_step_id,omitempty" required:"false" format:"uuid" doc:"Omit to keep. Null moves the step to the top level; otherwise the for_each step whose body it moves into (IMM-3217). The rules of create apply, and 422 if the target is the step itself or in its own body. A move to another scope drops, in the same transaction, the step's links whose other end is now in another scope; its own body moves with it. 422 if the step is in a group whose other members are in another scope (send group_id null with the move)."`
+		Yield          Omittable[bool]              `json:"yield,omitempty" required:"false" doc:"Omit to keep. Not null. true marks the step yield (IMM-3222); 422 if the step is not in a for-each body, including a move to the top level in this patch that does not also send yield false."`
 	}
 }
 
@@ -981,6 +998,8 @@ func (a *WorkflowStepAPI) storeErr(ctx context.Context, what string, err error) 
 		return huma.Error422UnprocessableEntity("a step cannot be moved into itself or into a step of its own body")
 	case errors.Is(err, errBodyAndCall):
 		return huma.Error422UnprocessableEntity("this for_each has body steps, so it cannot call a workflow: a for_each has either a called workflow or a body, not both")
+	case errors.Is(err, errYieldTopLevel):
+		return huma.Error422UnprocessableEntity("only a step inside a for-each body can yield: send parent_step_id, or yield false")
 	case errors.Is(err, errGroupScope):
 		return huma.Error422UnprocessableEntity("a group's members must be in one scope (the top level or one for_each body): move the step out of its group, or the group's other steps with it")
 	case errors.Is(err, errStepNotFound):
@@ -1346,7 +1365,7 @@ func (a *WorkflowStepAPI) Create(ctx context.Context, in *CreateWorkflowStepInpu
 	if err != nil {
 		return nil, err
 	}
-	s, err := a.store.Create(ctx, createStepIn{ID: id, Organization: org, Workflow: wf, Kind: kind, Name: name, Prompt: prompt, Skill: skill, Profile: profile, Resources: res, Answers: answers, stepKindFields: kf, Parent: parent, Actor: actor})
+	s, err := a.store.Create(ctx, createStepIn{ID: id, Organization: org, Workflow: wf, Kind: kind, Name: name, Prompt: prompt, Skill: skill, Profile: profile, Resources: res, Answers: answers, stepKindFields: kf, Parent: parent, Yield: in.Body.Yield, Actor: actor})
 	if err != nil {
 		return nil, a.storeErr(ctx, "store workflow step", err)
 	}
@@ -1366,7 +1385,7 @@ func (a *WorkflowStepAPI) Patch(ctx context.Context, in *PatchWorkflowStepInput)
 	if err != nil {
 		return nil, err
 	}
-	for field, null := range map[string]bool{"show_outputs": in.Body.ShowOutputs.Null, "name": in.Body.Name.Null, "answers": in.Body.Answers.Null, "position": in.Body.Position.Null, "kind": in.Body.Kind.Null, "input_map": in.Body.InputMap.Null, "concurrency": in.Body.Concurrency.Null, "join_rule": in.Body.JoinRule.Null, "output_fields": in.Body.OutputFields.Null} {
+	for field, null := range map[string]bool{"show_outputs": in.Body.ShowOutputs.Null, "name": in.Body.Name.Null, "answers": in.Body.Answers.Null, "position": in.Body.Position.Null, "kind": in.Body.Kind.Null, "input_map": in.Body.InputMap.Null, "concurrency": in.Body.Concurrency.Null, "join_rule": in.Body.JoinRule.Null, "output_fields": in.Body.OutputFields.Null, "yield": in.Body.Yield.Null} {
 		if null {
 			return nil, huma.Error422UnprocessableEntity(field + " may be left out but not null")
 		}
@@ -1383,7 +1402,7 @@ func (a *WorkflowStepAPI) Patch(ctx context.Context, in *PatchWorkflowStepInput)
 	if err != nil {
 		return nil, a.storeErr(ctx, "read workflow step", err)
 	}
-	c := changeStepIn{ID: id, Workflow: wf, Organization: org, Name: cur.Name, Prompt: cur.Prompt, Skill: cur.SkillName, Profile: cur.ProfileName, Actor: actor,
+	c := changeStepIn{ID: id, Workflow: wf, Organization: org, Name: cur.Name, Prompt: cur.Prompt, Skill: cur.SkillName, Profile: cur.ProfileName, Actor: actor, Yield: cur.Yield,
 		Resources:      resourcesOf(cur.MemoryLimit, cur.MemoryRequest, cur.CpuLimit),
 		stepKindFields: stepKindFields{CallWorkflow: cur.CallWorkflowID, InputMap: inputMapOf(cur.InputMap), ListPath: cur.ListPath, Concurrency: int(cur.Concurrency), JoinRule: joinRuleOf(cur.JoinRule), OutputFields: outputFieldsOf(cur.OutputFields), ShowOutputs: showOutputsOf(cur.ShowOutputs)}}
 	if in.Body.Kind.Sent && in.Body.Kind.Value != cur.Kind {
@@ -1541,6 +1560,10 @@ func (a *WorkflowStepAPI) Patch(ctx context.Context, in *PatchWorkflowStepInput)
 				return nil, err
 			}
 		}
+	}
+	// Yield (IMM-3222); the store checks it against the parent under the lock.
+	if in.Body.Yield.Sent {
+		c.Yield = in.Body.Yield.Value
 	}
 	s, err := a.store.Update(ctx, c)
 	if err != nil {
