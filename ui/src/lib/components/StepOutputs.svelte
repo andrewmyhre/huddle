@@ -3,7 +3,8 @@
 
 	/**
 	 * The Outputs of a prompt step (IMM-3176): the values the step hands to later steps, each with a label and a
-	 * type chosen from a list. A list of objects has rows for the fields of each item. No JSON is typed; the name a
+	 * type chosen from a list, and a List box that makes it a list of that type (IMM-3274). An object has rows for
+	 * its fields. No JSON is typed; the name a
 	 * later step reads it by is made from the label and shown under the row.
 	 */
 	let {
@@ -50,7 +51,7 @@
 	}
 	function typeChanged(r: FieldRow, type: string) {
 		r.type = type;
-		if (type === 'object_list' && r.fields.length === 0) r.fields = [newSubRow()];
+		if (type === 'object' && r.fields.length === 0) r.fields = [newSubRow()];
 	}
 	const names = $derived(previewNames(rows));
 </script>
@@ -78,15 +79,19 @@
 						{#each FIELD_TYPES as t (t.value)}<option value={t.value}>{t.label}</option>{/each}
 					</select>
 				</label>
+				<label class="check">
+					<input type="checkbox" aria-label="Output {i + 1} is a list" bind:checked={r.list} {disabled} />
+					<span>List</span>
+				</label>
 			</div>
 			<label class="grow">
 				<span class="lab">What it holds (optional, the agent reads it)</span>
 				<input type="text" aria-label="Output {i + 1} description" bind:value={r.description} {disabled} maxlength="500" autocomplete="off" />
 			</label>
 			{#if names[i] !== ''}<p class="name">Later steps read it as <code>output.{names[i]}</code></p>{/if}
-			{#if r.type === 'object_list'}
+			{#if r.type === 'object'}
 				<div class="subs" role="group" aria-label="Fields of each item of output {i + 1}">
-					<p class="note">Each item of the list has these fields.</p>
+					<p class="note">The object has these fields, and each item of a list of objects has them.</p>
 					{#each r.fields as s, j (s.key)}
 						<div class="sub" role="group" aria-label="Item field {j + 1} of output {i + 1}">
 							<label class="grow">
@@ -98,6 +103,10 @@
 								<select aria-label="Output {i + 1} item field {j + 1} type" value={s.type} onchange={(e) => (s.type = e.currentTarget.value)} {disabled}>
 									{#each SUB_FIELD_TYPES as t (t.value)}<option value={t.value}>{t.label}</option>{/each}
 								</select>
+							</label>
+							<label class="check">
+								<input type="checkbox" aria-label="Output {i + 1} item field {j + 1} is a list" bind:checked={s.list} {disabled} />
+								<span>List</span>
 							</label>
 							<label class="grow">
 								<span class="lab">What it holds (optional)</span>
@@ -148,6 +157,11 @@
 		padding: var(--space-xs, 0.25rem);
 		border: var(--edge-width) dashed var(--border);
 		border-radius: var(--radius-xs);
+	}
+	.check {
+		display: flex;
+		align-items: end;
+		gap: var(--space-xs, 0.25rem);
 	}
 	.sub {
 		display: grid;

@@ -112,7 +112,7 @@ describe('group settings (IMM-3184)', () => {
 describe('for-each (IMM-3184)', () => {
 	const withList = (): Flow => {
 		const f = flowOf([['q'], ['b'], ['c']]);
-		f.rows[0].steps[0].outcomes = [{ id: 'o1', label: null, fields: [{ id: 'issues', label: 'Issues', type: 'list' }] }];
+		f.rows[0].steps[0].outcomes = [{ id: 'o1', label: null, fields: [{ id: 'issues', label: 'Issues', type: 'text', list: true }] }];
 		return f;
 	};
 
@@ -166,7 +166,7 @@ describe('for-each (IMM-3184)', () => {
 });
 
 describe('outcomes (IMM-3196)', () => {
-	const field = (id: string, label = '', type: 'text' | 'number' | 'list' = 'text') => ({ id, label, type });
+	const field = (id: string, label = '', type: 'text' | 'number' | 'list' = 'text') => (type === 'list' ? { id, label, type: 'text' as const, list: true } : { id, label, type });
 
 	it('adds a field to a step with none as its implicit outcome, and to the outcome asked (else the last)', async () => {
 		const { addField } = await import('./flow');

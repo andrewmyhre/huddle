@@ -8214,17 +8214,19 @@ export interface components {
             answer_id?: string;
             /** @description Tells the agent what to put in the field: at most 500 characters. Empty when there is none. */
             description?: string;
-            /** @description object_list only: the fields of each object, at least 1 and at most 20, of type text, number, yes_no or text_list. */
+            /** @description object only: the fields of the object (or of each item of a list of objects), at least 1 and at most 20, of type text, number or yes_no, each optionally a list. */
             fields?: components["schemas"]["OutputSubField"][] | null;
             /** @description What the field is called to a person: 1 to 100 characters once trimmed. */
             label: string;
+            /** @description True when the field is a list of its type (a list of text, of numbers, of yes/no values or of objects). Omitted is false. */
+            list?: boolean;
             /** @description The field's name: a lowercase letter, then lowercase letters, digits and underscores, at most 40 characters. Unique in the step. Later steps read it as steps.<step>.output.<name>. */
             name: string;
             /**
-             * @description text (a string), number, yes_no (true or false), text_list (a list of strings) or object_list (a list of objects with the fields below). Every declared field is required in the agent's reply, but an empty string or an empty list is a valid value.
+             * @description text (a string), number, yes_no (true or false) or object (an object with the fields below). The legacy text_list and object_list are still accepted and mean text and object with list set. Every declared field is required in the agent's reply, but an empty string or an empty list is a valid value.
              * @enum {string}
              */
-            type: "text" | "number" | "yes_no" | "text_list" | "object_list";
+            type: "text" | "number" | "yes_no" | "object" | "text_list" | "object_list";
             /** @description Promote the field to a workflow variable (IMM-3233): any later step reads it as {{name}}, the field's name, which resolves as steps.<step>.output.<name> does (the latest finished execution of this step the reading step can see; empty before it has run). A variable of a for-each body step is visible only inside that body. 422 when the name is item, item_index or steps, is the name of one of the workflow's inputs, or is promoted by another field of the workflow, and on a step that yields. Omitted is false. */
             variable?: boolean;
         };
@@ -8233,10 +8235,12 @@ export interface components {
             description?: string;
             /** @description What the field is called to a person: 1 to 100 characters once trimmed. */
             label: string;
+            /** @description True when the field is a list of its type. Omitted is false. */
+            list?: boolean;
             /** @description The field's name: a lowercase letter, then lowercase letters, digits and underscores, at most 40 characters. Unique in the object. */
             name: string;
             /**
-             * @description text (a string), number, yes_no (true or false) or text_list (a list of strings).
+             * @description text (a string), number or yes_no (true or false). The legacy text_list is still accepted and means text with list set.
              * @enum {string}
              */
             type: "text" | "number" | "yes_no" | "text_list";
@@ -10209,19 +10213,21 @@ export interface components {
         WorkflowDeclaredOutput: {
             /** @description At most 500 characters; empty when none. */
             description: string;
-            /** @description For an object_list: the fields of each object. */
+            /** @description For an object: the fields of the object (or of each item of a list of objects). */
             fields?: components["schemas"]["OutputSubField"][] | null;
             /** @description The step field it is taken from: steps.<step>.output.<field>, or steps.<step>.answer. */
             from: string;
             /** @description What a person sees: 1 to 100 characters once trimmed. */
             label: string;
+            /** @description True when the source field was a list of its type. Omitted is false. */
+            list?: boolean;
             /** @description What a caller reads: steps.<step>.output.<name>. A lowercase letter, then lowercase letters, digits and underscores, at most 40 characters. Unique in the workflow. */
             name: string;
             /**
-             * @description The type of the source field when the workflow was saved.
+             * @description The base type of the source field when the workflow was saved. The legacy text_list and object_list mean text and object with list set.
              * @enum {string}
              */
-            type: "text" | "number" | "yes_no" | "text_list" | "object_list";
+            type: "text" | "number" | "yes_no" | "object" | "text_list" | "object_list";
         };
         WorkflowDeclaredOutputIn: {
             /** @description At most 500 characters. Omitted is empty. */
@@ -10230,9 +10236,11 @@ export interface components {
             from: string;
             /** @description 1 to 100 characters once trimmed. */
             label: string;
+            /** @description Whether the editor showed the source as a list. When sent it must equal the source field's list flag (422 otherwise). Omitted is not checked. */
+            list?: boolean;
             /** @description A lowercase letter, then lowercase letters, digits and underscores, at most 40 characters. Unique in the workflow. */
             name: string;
-            /** @description The type the editor showed for the source. When sent it must equal the source field's type, so a form that is out of date is refused (422). Omitted is not checked. */
+            /** @description The base type the editor showed for the source. When sent it must equal the source field's type, so a form that is out of date is refused (422). Omitted is not checked. The legacy text_list and object_list mean text and object with list set. */
             type?: string;
         };
         WorkflowGroup: {

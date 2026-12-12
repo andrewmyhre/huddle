@@ -87,6 +87,7 @@ type DocOutput struct {
 	Description string         `yaml:"description,omitempty"`
 	From        string         `yaml:"from"`
 	Type        string         `yaml:"type,omitempty"`
+	List        bool           `yaml:"list,omitempty"`
 	Fields      []DocOutputSub `yaml:"fields,omitempty"`
 }
 
@@ -153,11 +154,14 @@ type DocStep struct {
 }
 
 // DocOutputField is one declared output field of a prompt step
-// (OutputField); an object_list field holds the fields of its objects.
+// (OutputField); an object field holds the fields of its objects. List makes
+// it a list of its type (IMM-3274); the import still reads the legacy text_list
+// and object_list types.
 type DocOutputField struct {
 	Name        string         `yaml:"name"`
 	Label       string         `yaml:"label"`
 	Type        string         `yaml:"type"`
+	List        bool           `yaml:"list,omitempty"`
 	Description string         `yaml:"description,omitempty"`
 	Fields      []DocOutputSub `yaml:"fields,omitempty"`
 	// Answer is the label of the step's answer the field belongs to, absent
@@ -168,11 +172,12 @@ type DocOutputField struct {
 	Variable bool `yaml:"variable,omitempty"`
 }
 
-// DocOutputSub is a field of the objects of an object_list field.
+// DocOutputSub is a field of the objects of an object field.
 type DocOutputSub struct {
 	Name        string `yaml:"name"`
 	Label       string `yaml:"label"`
 	Type        string `yaml:"type"`
+	List        bool   `yaml:"list,omitempty"`
 	Description string `yaml:"description,omitempty"`
 }
 
@@ -184,9 +189,11 @@ type DocOutputSub struct {
 func outputFieldsOfDoc(in []DocOutputField) []OutputField {
 	out := make([]OutputField, 0, len(in))
 	for _, f := range in {
-		o := OutputField{Name: f.Name, Label: f.Label, Type: f.Type, Description: f.Description, Variable: f.Variable}
+		o := OutputField{Name: f.Name, Label: f.Label, Type: f.Type, List: f.List, Description: f.Description, Variable: f.Variable}
+		o.Type, o.List = legacyType(o.Type, o.List)
 		for _, s := range f.Fields {
-			o.Fields = append(o.Fields, OutputSubField{Name: s.Name, Label: s.Label, Type: s.Type, Description: s.Description})
+			st, sl := legacyType(s.Type, s.List)
+			o.Fields = append(o.Fields, OutputSubField{Name: s.Name, Label: s.Label, Type: st, List: sl, Description: s.Description})
 		}
 		out = append(out, o)
 	}
@@ -196,9 +203,9 @@ func outputFieldsOfDoc(in []DocOutputField) []OutputField {
 func docOutputFields(in []OutputField, answerLabels map[string]string) []DocOutputField {
 	var out []DocOutputField
 	for _, f := range in {
-		o := DocOutputField{Name: f.Name, Label: f.Label, Type: f.Type, Description: f.Description, Answer: answerLabels[f.AnswerID], Variable: f.Variable}
+		o := DocOutputField{Name: f.Name, Label: f.Label, Type: f.Type, List: f.List, Description: f.Description, Answer: answerLabels[f.AnswerID], Variable: f.Variable}
 		for _, s := range f.Fields {
-			o.Fields = append(o.Fields, DocOutputSub{Name: s.Name, Label: s.Label, Type: s.Type, Description: s.Description})
+			o.Fields = append(o.Fields, DocOutputSub{Name: s.Name, Label: s.Label, Type: s.Type, List: s.List, Description: s.Description})
 		}
 		out = append(out, o)
 	}
@@ -355,15 +362,11 @@ func exportWorkflowYAML(w sqlc.Workflow, steps []stepRow, links []sqlc.WorkflowS
 	}
 	for _, o := range outputsOf(w.Outputs) {
 		if !outputNeedsCalleeOf(gsteps, o.From) {
-			if typ, _, problem := outputSource(gsteps, o.From); problem != "" || typ != o.Type {
+			if typ, list, _, problem := outputSource(gsteps, o.From); problem != "" || typ != o.Type || list != o.List {
 				continue
 			}
 		}
-		d := DocOutput{Name: o.Name, Label: o.Label, Description: o.Description, From: o.From, Type: o.Type}
-		for _, f := range o.Fields {
-			d.Fields = append(d.Fields, DocOutputSub{Name: f.Name, Label: f.Label, Type: f.Type, Description: f.Description})
-		}
-		doc.Outputs = append(doc.Outputs, d)
+		doc.Outputs = append(doc.Outputs, docOutputOf(o))
 	}
 	groupKeys := map[pgtype.UUID]string{}
 	gused := map[string]bool{}
@@ -1235,9 +1238,15 @@ func checkDocOutputs(d *WorkflowDoc, callees map[string][]WorkflowDeclaredOutput
 			}
 			sub := make([]OutputSubField, 0, len(o.Fields))
 			for _, f := range o.Fields {
-				sub = append(sub, OutputSubField{Name: f.Name, Label: f.Label, Type: f.Type, Description: f.Description})
+				st, sl := legacyType(f.Type, f.List)
+				sub = append(sub, OutputSubField{Name: f.Name, Label: f.Label, Type: st, List: sl, Description: f.Description})
 			}
-			clean, err := cleanWorkflowOutputs([]WorkflowDeclaredOutputIn{{Name: o.Name, Label: o.Label, Description: o.Description, From: o.From, Type: o.Type}}, steps)
+			in := WorkflowDeclaredOutputIn{Name: o.Name, Label: o.Label, Description: o.Description, From: o.From, Type: o.Type}
+			if o.List {
+				yes := true
+				in.List = &yes
+			}
+			clean, err := cleanWorkflowOutputs([]WorkflowDeclaredOutputIn{in}, steps)
 			if err != nil {
 				msg := strings.TrimPrefix(err.Error(), "outputs[0]: ")
 				field := ".from"
@@ -1317,9 +1326,9 @@ func outputNeedsCallee(steps []graphStep, from string) bool {
 }
 
 func docOutputOf(o WorkflowDeclaredOutput) DocOutput {
-	d := DocOutput{Name: o.Name, Label: o.Label, Description: o.Description, From: o.From, Type: o.Type}
+	d := DocOutput{Name: o.Name, Label: o.Label, Description: o.Description, From: o.From, Type: o.Type, List: o.List}
 	for _, f := range o.Fields {
-		d.Fields = append(d.Fields, DocOutputSub{Name: f.Name, Label: f.Label, Type: f.Type, Description: f.Description})
+		d.Fields = append(d.Fields, DocOutputSub{Name: f.Name, Label: f.Label, Type: f.Type, List: f.List, Description: f.Description})
 	}
 	return d
 }

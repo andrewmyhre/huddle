@@ -603,7 +603,7 @@ func TestWorkflowEngineAnswerOutputs(t *testing.T) {
 		a := snap.Steps[0].Answers
 		snap.Steps[0].OutputFields = []OutputField{
 			{Name: "summary", Label: "Summary", Type: fieldText},
-			{Name: "issue_ids", Label: "Issue ids", Type: fieldTextList, AnswerID: a[0].ID},
+			{Name: "issue_ids", Label: "Issue ids", Type: fieldText, List: true, AnswerID: a[0].ID},
 			{Name: "why", Label: "Why", Type: fieldText, AnswerID: a[1].ID},
 		}
 		return snap
@@ -789,7 +789,7 @@ func TestWorkflowEnginePromptContextCapAndFence(t *testing.T) {
 func TestWorkflowEngineDeclaredOutputs(t *testing.T) {
 	t.Parallel()
 	declare := func(snap WorkflowRunSnapshot) WorkflowRunSnapshot {
-		snap.Steps[0].OutputFields = []OutputField{{Name: "issue_ids", Label: "Issue ids", Type: fieldTextList, Description: "In dependency order."}}
+		snap.Steps[0].OutputFields = []OutputField{{Name: "issue_ids", Label: "Issue ids", Type: fieldText, List: true, Description: "In dependency order."}}
 		return snap
 	}
 	spec := flowSpec{names: []string{"Split", "Build"}, answers: map[string][]string{"Split": {"Split", "Ready"}}, links: []string{"Split:Split>Build"}}

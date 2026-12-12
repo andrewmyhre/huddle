@@ -94,7 +94,7 @@ describe('prompt placeholders in the new editor (IMM-3200)', () => {
 			id,
 			title,
 			prompt: '',
-			outcomes: fields.length ? [{ id: `${id}-o`, label: null, fields: fields.map((f, i) => ({ id: `${id}-f${i}`, label: f, type: i === 0 ? 'list' : 'text' })) }] : []
+			outcomes: fields.length ? [{ id: `${id}-o`, label: null, fields: fields.map((f, i) => ({ id: `${id}-f${i}`, label: f, type: 'text' as const, ...(i === 0 ? { list: true } : {}) })) }] : []
 		});
 		const flow: Flow = {
 			rows: [
@@ -112,7 +112,7 @@ describe('prompt placeholders in the new editor (IMM-3200)', () => {
 	});
 
 	it('offers a for-each row above the step as a step with its counts, not one below (IMM-3200)', () => {
-		const st = (id: string, title: string): StepNode => ({ id, title, prompt: '', outcomes: [{ id: `${id}-o`, label: null, fields: [{ id: `${id}-f`, label: 'Ids', type: 'list' }] }] });
+		const st = (id: string, title: string): StepNode => ({ id, title, prompt: '', outcomes: [{ id: `${id}-o`, label: null, fields: [{ id: `${id}-f`, label: 'Ids', type: 'text', list: true }] }] });
 		const each = (id: string, name: string): Flow['rows'][number] => ({ id, steps: [], forEach: { stepId: 'a', fieldId: 'a-f', concurrency: 1, workflowId: null, inputMap: {}, name: ` ${name} ` } });
 		const flow: Flow = { rows: [{ id: 'r1', steps: [st('a', 'Plan')] }, each('fe', 'Each issue'), { id: 'r3', steps: [st('b', 'Sum')] }, each('fe2', 'After')] };
 		const values = stepValues(flow, 'b', []);
@@ -124,7 +124,7 @@ describe('prompt placeholders in the new editor (IMM-3200)', () => {
 	});
 
 	it('offers a body step its own earlier steps, the outer steps before its for-each and the item; no later step (IMM-3224)', () => {
-		const st = (id: string, title: string, list = false): StepNode => ({ id, title, prompt: '', outcomes: list ? [{ id: `${id}-o`, label: null, fields: [{ id: `${id}-f`, label: 'Ids', type: 'list' }] }] : [] });
+		const st = (id: string, title: string, list = false): StepNode => ({ id, title, prompt: '', outcomes: list ? [{ id: `${id}-o`, label: null, fields: [{ id: `${id}-f`, label: 'Ids', type: 'text', list: true }] }] : [] });
 		const each = (id: string, stepId: string, name: string, body: Flow['rows']): Flow['rows'][number] => ({ id, steps: [], forEach: { stepId, fieldId: `${stepId}-f`, concurrency: 1, workflowId: null, inputMap: {}, name, body } });
 		const flow: Flow = {
 			rows: [
@@ -170,7 +170,7 @@ describe('prompt placeholders in the new editor (IMM-3200)', () => {
 });
 
 describe('a body for-each’s yields in suggestions (IMM-3228)', () => {
-	const st = (id: string, title: string, extra: Partial<StepNode> = {}): StepNode => ({ id, title, prompt: '', outcomes: [{ id: `${id}-o`, label: null, fields: [{ id: `${id}-f`, label: 'Ids', type: 'list' }] }], ...extra });
+	const st = (id: string, title: string, extra: Partial<StepNode> = {}): StepNode => ({ id, title, prompt: '', outcomes: [{ id: `${id}-o`, label: null, fields: [{ id: `${id}-f`, label: 'Ids', type: 'text', list: true }] }], ...extra });
 	const each = (id: string, name: string, extra: Partial<NonNullable<Flow['rows'][number]['forEach']>>): Flow['rows'][number] => ({ id, steps: [], forEach: { stepId: 'a', fieldId: 'a-f', concurrency: 1, workflowId: null, inputMap: {}, name, ...extra } });
 	const after = (fe: Flow['rows'][number]): Flow => ({ rows: [{ id: 'r1', steps: [st('a', 'Plan')] }, fe, { id: 'r9', steps: [st('z', 'Later')] }] });
 	const of = (flow: Flow) => stepValues(flow, 'z', []).filter((v) => v.path.startsWith('steps.each.'));

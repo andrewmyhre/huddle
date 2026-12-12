@@ -15,9 +15,19 @@ import { stepSlug, TYPE_WORDS } from '$lib/api/workflowOutputs';
  */
 
 /** The type of a value. `object` is a whole output, or an item with no known fields: it is written as JSON. */
-export type ValueType = 'text' | 'number' | 'yes_no' | 'text_list' | 'object_list' | 'object';
+export type ValueType = 'text' | 'number' | 'yes_no' | 'text_list' | 'number_list' | 'yes_no_list' | 'object_list' | 'object' | 'one_object';
 
-export const isListType = (t: ValueType) => t === 'text_list' || t === 'object_list';
+export const isListType = (t: ValueType) => t.endsWith('_list');
+
+/**
+ * IMM-3274: the picker type of a declared field, from its base type and list flag (the legacy `text_list` and
+ * `object_list` read as text and object lists). A declared object is `one_object`: `object` here is a whole output.
+ */
+export function valueTypeOf(type: string, list?: boolean): ValueType {
+	if (type === 'text_list' || type === 'object_list') return type;
+	if (type === 'object') return list ? 'object_list' : 'one_object';
+	return (list ? `${type}_list` : type) as ValueType;
+}
 export const typeWords = (t: string): string => (t === 'object' ? 'everything it returned' : (TYPE_WORDS[t] ?? t));
 
 /** One value a field may be wired to. */
@@ -93,7 +103,7 @@ function stepValues(s: StepLike, slug: string, workflows: ValueContext['workflow
 	const kind = kindOf(s as { kind?: WorkflowStep['kind'] });
 	if (kind === 'sub_workflow') {
 		const outs = workflows?.find((w) => w.id === s.call_workflow_id)?.outputs ?? [];
-		for (const o of outs) out.push(base(`steps.${slug}.output.${o.name}`, o.label, o.type, { itemFields: itemFieldsOf(o.fields) }));
+		for (const o of outs) out.push(base(`steps.${slug}.output.${o.name}`, o.label, valueTypeOf(o.type, o.list), { itemFields: itemFieldsOf(o.fields) }));
 		if (outs.length === 0) out.push(base(`steps.${slug}.output`, 'Everything it returned', 'object', { whole: true }));
 	} else if (kind === 'for_each') {
 		for (const c of ['count', 'finished', 'failed', 'skipped']) out.push(base(`steps.${slug}.output.${c}`, `Items ${c === 'count' ? 'in total' : c}`, 'number'));
@@ -101,14 +111,14 @@ function stepValues(s: StepLike, slug: string, workflows: ValueContext['workflow
 		return [];
 	} else {
 		const fields = s.output_fields ?? [];
-		for (const f of fields) out.push(base(`steps.${slug}.output.${f.name}`, f.label, f.type, { itemFields: itemFieldsOf(f.fields) }));
+		for (const f of fields) out.push(base(`steps.${slug}.output.${f.name}`, f.label, valueTypeOf(f.type, f.list), { itemFields: itemFieldsOf(f.fields) }));
 		if (fields.length === 0) out.push(base(`steps.${slug}.output`, 'Everything it returned', 'object', { whole: true }));
 	}
 	return out;
 }
 
-function itemFieldsOf(fields: { name: string; label: string; type: string }[] | null | undefined): ValueOption['itemFields'] {
-	return fields && fields.length > 0 ? fields.map((f) => ({ name: f.name, label: f.label, type: f.type as ValueType })) : undefined;
+function itemFieldsOf(fields: { name: string; label: string; type: string; list?: boolean }[] | null | undefined): ValueOption['itemFields'] {
+	return fields && fields.length > 0 ? fields.map((f) => ({ name: f.name, label: f.label, type: valueTypeOf(f.type, f.list) })) : undefined;
 }
 
 /** What is available at a step (or after the run), in the order a person reads: inputs, then steps in workflow order. */
@@ -142,7 +152,8 @@ export function itemValues(options: ValueOption[], listPath: string): ValueOptio
 	const list = options.find((o) => o.path === listPath && isListType(o.type));
 	const out: ValueOption[] = [];
 	const add = (path: string, label: string, type: ValueType) => out.push({ path, group: ITEM_GROUP, label, type, source: 'item' });
-	add('item', list?.type === 'text_list' ? 'The item' : 'The whole item', list?.type === 'text_list' ? 'text' : 'object');
+	const scalar = list ? ({ text_list: 'text', number_list: 'number', yes_no_list: 'yes_no' } as const)[list.type as 'text_list'] : undefined;
+	add('item', scalar ? 'The item' : 'The whole item', scalar ?? 'object');
 	for (const f of list?.itemFields ?? []) add(`item.${f.name}`, f.label, f.type);
 	add('item_index', 'The item’s place in the list, from 0', 'number');
 	return out;

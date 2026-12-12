@@ -1,5 +1,5 @@
 import { ApiError } from '$lib/api';
-import { outputsProblem, previewNames, toFields, type FieldRow, type OutputField } from '$lib/api/outputFields';
+import { outputsProblem, previewNames, splitType, toFields, type FieldRow, type OutputField } from '$lib/api/outputFields';
 import { workflowGroupErrorText, type WorkflowGroup, type WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
 import { workflowLinkErrorText, type WorkflowLinksRegistry, type WorkflowStepLink } from '$lib/api/workflowLinks';
 import { ANY_ANSWER, workflowStepErrorText, type AnswerInput, type StepFields, type WorkflowStep, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
@@ -86,23 +86,11 @@ export interface Ids {
 	solo?: Set<string>;
 }
 
-// IMM-3245: every server type, yes_no and object_list included.
-const FROM_SERVER: Partial<Record<OutputField['type'], OutputType>> = {
-	text: 'text',
-	number: 'number',
-	yes_no: 'yes_no',
-	text_list: 'list',
-	object_list: 'object_list'
-};
-const TO_SERVER: Record<OutputType, OutputField['type']> = {
-	text: 'text',
-	number: 'number',
-	yes_no: 'yes_no',
-	list: 'text_list',
-	object_list: 'object_list'
-};
-/** IMM-3245: a server type a for-each may run over (the server's not_a_list check). */
-const isServerList = (t: OutputField['type']) => t === 'text_list' || t === 'object_list';
+// IMM-3274: a server field is a base type and a list flag; the legacy text_list and object_list read as text and object lists.
+const KNOWN_TYPES = new Set(['text', 'number', 'yes_no', 'object', 'text_list', 'object_list']);
+const draftType = (f: { type: string; list?: boolean }) => splitType(f.type, f.list) as { type: OutputType; list: boolean };
+/** IMM-3245: a server field a for-each may run over (the server's not_a_list check). */
+const isServerList = (f: { type: string; list?: boolean }) => splitType(f.type, f.list).list;
 
 const kindOf = (s: WorkflowStep) => s.kind ?? 'prompt';
 /** IMM-3252: the server kind a step card saves as. */
@@ -153,14 +141,14 @@ function listSource(s: WorkflowStep, before: WorkflowStep[], all: WorkflowStep[]
 	if (VARIABLE_NAME.test(bare) && !RESERVED_VARIABLES.includes(bare)) {
 		const owners = all.filter((x) => fieldsOf(x).some((f) => f.variable && f.name === bare));
 		if (owners.length !== 1 || !before.includes(owners[0]) || kindOf(owners[0]) !== 'prompt') return null;
-		const field = fieldsOf(owners[0]).find((f) => f.name === bare && isServerList(f.type));
+		const field = fieldsOf(owners[0]).find((f) => f.name === bare && isServerList(f));
 		return field ? { step: owners[0], field, byVariable: true } : null;
 	}
 	const m = LIST_PATH.exec(s.list_path ?? '');
 	if (!m) return null;
 	const named = all.filter((x) => slugOf(x.name) === m[1]);
 	if (named.length !== 1 || !before.includes(named[0]) || kindOf(named[0]) !== 'prompt') return null;
-	const field = fieldsOf(named[0]).find((f) => f.name === m[2] && isServerList(f.type));
+	const field = fieldsOf(named[0]).find((f) => f.name === m[2] && isServerList(f));
 	return field ? { step: named[0], field } : null;
 }
 
@@ -534,7 +522,7 @@ export function rowsOf(
 	// IMM-3225: a Workflow step (sub_workflow) has answers to branch on but no fields of its own (the server refuses them).
 	const fits = (s: WorkflowStep) =>
 		kindOf(s) === 'approval' ? fieldsOf(s).every((f) => !f.answer_id) : kindOf(s) === 'sub_workflow' ? fieldsOf(s).length === 0 : kindOf(s) === 'prompt' && (outcomesFit(s) || resumable(s, journal) !== null);
-	const shown = (s: WorkflowStep) => fits(s) && fieldsOf(s).every((f) => FROM_SERVER[f.type]);
+	const shown = (s: WorkflowStep) => fits(s) && fieldsOf(s).every((f) => KNOWN_TYPES.has(f.type));
 	const hidden = (s: WorkflowStep) => kindOf(s) === 'join' && !s.group_id;
 	// IMM-3190: a for_each step (IMM-3191) is a row of its own, in no group, with no answers or fields.
 	const forEach = (s: WorkflowStep) => kindOf(s) === 'for_each' && !s.group_id && answersOf(s).length === 0 && fieldsOf(s).length === 0;
@@ -893,7 +881,7 @@ export function fromServer(
 		ids.steps.set(s.id, s.id);
 		const drafts = (fs: OutputField[]) =>
 			fs
-				.filter((f) => FROM_SERVER[f.type])
+				.filter((f) => KNOWN_TYPES.has(f.type))
 				.map((f) => {
 					const id = savedFieldId(s.id, f.name);
 					ids.fields.set(id, f.name);
@@ -902,14 +890,16 @@ export function fromServer(
 					return {
 						id,
 						label: f.label,
-						type: FROM_SERVER[f.type]!,
+						type: draftType(f).type,
+						...(draftType(f).list ? { list: true } : {}),
 						...(f.variable ? { variable: true, name: f.name } : {}),
 						...(f.description ? { description: f.description } : {}),
-						...(f.type === 'object_list'
+						...(draftType(f).type === 'object'
 							? {
 									fields: (f.fields ?? []).map((x) => {
 										ids.fields.set(`${id}-${x.name}`, x.name);
-										return { id: `${id}-${x.name}`, label: x.label, type: FROM_SERVER[x.type] as SubFieldType, name: x.name, ...(x.description ? { description: x.description } : {}) };
+										const sx = draftType(x);
+										return { id: `${id}-${x.name}`, label: x.label, type: sx.type as SubFieldType, ...(sx.list ? { list: true } : {}), name: x.name, ...(x.description ? { description: x.description } : {}) };
 									})
 								}
 							: {})
@@ -1346,12 +1336,13 @@ function outputOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids, nou
 			name: name ?? '',
 			saved: name !== undefined,
 			label: d.label,
-			type: TO_SERVER[d.type],
+			type: d.type,
+			list: !!d.list,
 			description: d.description ?? '',
 			// IMM-3245: a list of objects' fields, a saved one under its saved name (as loaded, or as a save named it).
 			fields: (d.fields ?? []).map((x, j) => {
 				const sub = x.name ?? ids.fields.get(x.id);
-				return { key: j, name: sub ?? '', saved: sub !== undefined, label: x.label, type: TO_SERVER[x.type], description: x.description ?? '' };
+				return { key: j, name: sub ?? '', saved: sub !== undefined, label: x.label, type: x.type, list: !!x.list, description: x.description ?? '' };
 			}),
 			...(answer ? { answer_id: answer } : {})
 		};
@@ -1370,7 +1361,7 @@ function outputOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids, nou
 		// IMM-3234: a promoted field saves as a variable.
 		if (d.variable) fields[at].variable = true;
 		// IMM-3245: each written field of a list of objects, by id, to the name it is written under, kept once saved.
-		if (d.type === 'object_list') {
+		if (d.type === 'object') {
 			const written = (d.fields ?? []).filter((x) => x.name !== undefined || ids.fields.has(x.id) || x.label.trim() !== '');
 			written.forEach((x, j) => fields[at].fields?.[j] && subNames.push([x.id, fields[at].fields![j].name]));
 		}
@@ -1488,8 +1479,8 @@ function gateOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids): { ou
 
 const sameFields = (a: OutputField[], b: OutputField[]) => {
 	// IMM-3245: a list of objects' fields count too.
-	const sub = (f: OutputField) => (f.type === 'object_list' ? (f.fields ?? []).map((x) => [x.name, x.label, x.type, x.description ?? '']) : []);
-	const norm = (fs: OutputField[]) => JSON.stringify(fs.map((f) => [f.name, f.label, f.type, f.description ?? '', f.answer_id ?? '', f.variable === true, sub(f)]));
+	const sub = (f: OutputField) => (draftType(f).type === 'object' ? (f.fields ?? []).map((x) => [x.name, x.label, draftType(x).type, draftType(x).list, x.description ?? '']) : []);
+	const norm = (fs: OutputField[]) => JSON.stringify(fs.map((f) => [f.name, f.label, draftType(f).type, draftType(f).list, f.description ?? '', f.answer_id ?? '', f.variable === true, sub(f)]));
 	return norm(a) === norm(b);
 };
 

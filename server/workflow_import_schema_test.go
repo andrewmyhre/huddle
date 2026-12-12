@@ -18,7 +18,7 @@ import (
 // which fits.
 func bigOutcomesDoc(shared bool) WorkflowDoc {
 	long := strings.Repeat("d", 500)
-	list := DocOutputField{Name: "items", Label: "Items", Type: fieldObjectList}
+	list := DocOutputField{Name: "items", Label: "Items", Type: fieldObject, List: true}
 	for i := 0; i < maxOutputFields; i++ {
 		list.Fields = append(list.Fields, DocOutputSub{Name: fmt.Sprintf("s%d", i), Label: "S", Type: fieldText, Description: long})
 	}

@@ -25,6 +25,8 @@ export interface VariableInfo {
 	/** The field's label, as its outcome shows it. */
 	label: string;
 	type: OutputFieldDraft['type'];
+	/** IMM-3274: a list of its type. */
+	list: boolean;
 	/** The for-each row whose body holds the promoting step, or null at the top level. */
 	scope: Scope;
 	/** That for-each's name, for "in For each …"; null at the top level. */
@@ -46,6 +48,7 @@ export function fieldNames(step: StepNode, savedName: SavedName = () => undefine
 			saved: name !== undefined,
 			label: f.label,
 			type: 'text',
+			list: false,
 			description: ''
 		};
 	});
@@ -74,6 +77,7 @@ export function variablesOf(flow: Flow, savedName: SavedName = () => undefined):
 							fieldId: f.id,
 							label: f.label.trim() || name,
 							type: f.type,
+							list: !!f.list,
 							scope,
 							forEach
 						});

@@ -540,14 +540,22 @@ type gateWaker interface {
 }
 
 // emptyValue is the value a field has when the person left it out.
-func emptyValue(typ string) json.RawMessage {
+func emptyValue(typ string, list bool, subs []OutputSubField) json.RawMessage {
+	if list {
+		return json.RawMessage("[]")
+	}
 	switch typ {
 	case fieldNumber:
 		return json.RawMessage("0")
 	case fieldYesNo:
 		return json.RawMessage("false")
-	case fieldTextList, fieldObjectList:
-		return json.RawMessage("[]")
+	case fieldObject:
+		obj := make(map[string]json.RawMessage, len(subs))
+		for _, s := range subs {
+			obj[s.Name] = emptyValue(s.Type, s.List, nil)
+		}
+		b, _ := json.Marshal(obj)
+		return b
 	}
 	return json.RawMessage(`""`)
 }
@@ -574,7 +582,7 @@ func gateOutput(fields []OutputField, label, comment string, given map[string]an
 	for _, f := range fields {
 		v, ok := given[f.Name]
 		if !ok || v == nil {
-			obj[f.Name] = emptyValue(f.Type)
+			obj[f.Name] = emptyValue(f.Type, f.List, f.Fields)
 			continue
 		}
 		raw, err := json.Marshal(v)

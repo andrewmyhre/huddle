@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -115,7 +116,8 @@ steps:
         description: One line.
       - name: tasks
         label: Tasks
-        type: object_list
+        type: object
+        list: true
         fields:
           - name: title
             label: Title
@@ -370,5 +372,56 @@ func TestWorkflowExportOfADeletedCalleeImportsWithoutAnEmptyName(t *testing.T) {
 	// null, and the graph warns missing_workflow or empty_body), so the file is accepted.
 	if _, probs := ImportWorkflowYAML(data); len(probs) != 0 {
 		t.Fatalf("problems %v", probs)
+	}
+}
+
+// IMM-3274: the import reads the legacy text_list and object_list types and the
+// new base type with list: true alike, and the export writes the new form.
+func TestWorkflowYAMLListToggleAndLegacyTypes(t *testing.T) {
+	src := func(a, b string) string {
+		return `version: 1
+name: X
+steps:
+  - key: a
+    name: A
+    prompt: p
+    output_fields:
+      - name: ids
+        label: Ids
+` + a + `
+      - name: leaves
+        label: Leaves
+` + b + `
+        fields:
+          - name: tags
+            label: Tags
+` + strings.ReplaceAll(a, "        ", "            ") + `
+          - name: id
+            label: Id
+            type: text
+`
+	}
+	read := func(y string) []OutputField {
+		doc, probs := ImportWorkflowYAML([]byte(y))
+		if len(probs) > 0 {
+			t.Fatalf("problems %v", probs)
+		}
+		got, err := cleanOutputFields(outputFieldsOfDoc(doc.Steps[0].OutputFields))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	legacy := read(src("        type: text_list", "        type: object_list"))
+	current := read(src("        type: text\n        list: true", "        type: object\n        list: true"))
+	if !reflect.DeepEqual(legacy, current) {
+		t.Fatalf("legacy %+v != current %+v", legacy, current)
+	}
+	if legacy[0].Type != fieldText || !legacy[0].List || legacy[1].Type != fieldObject || !legacy[1].List || !legacy[1].Fields[0].List || legacy[1].Fields[1].List {
+		t.Errorf("read = %+v", legacy)
+	}
+	out := docOutputFields(legacy, nil)
+	if out[0].Type != "text" || !out[0].List || out[1].Type != "object" || !out[1].List || !out[1].Fields[0].List {
+		t.Errorf("exported = %+v", out)
 	}
 }

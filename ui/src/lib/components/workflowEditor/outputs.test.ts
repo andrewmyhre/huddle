@@ -6,7 +6,7 @@ import { fromServerOutputs, newOutput, outputProblems, outputSources, outputsKey
 import { updateRow, updateStep } from './flow';
 
 /** IMM-3246: the new editor's outputs model. */
-const stepOf = (id: string, title: string, fields: { id: string; label: string; type: 'text' | 'number' | 'list' }[] = [], extra: Partial<StepNode> = {}): StepNode => ({
+const stepOf = (id: string, title: string, fields: { id: string; label: string; type: 'text' | 'number'; list?: boolean }[] = [], extra: Partial<StepNode> = {}): StepNode => ({
 	id,
 	title,
 	prompt: '',
@@ -20,7 +20,7 @@ const none = () => undefined;
 function flow(): Flow {
 	return {
 		rows: [
-			{ id: 'r1', steps: [stepOf('a', 'Plan', [{ id: 'a-f1', label: 'Summary', type: 'text' }, { id: 'a-f2', label: 'Ids', type: 'list' }])] },
+			{ id: 'r1', steps: [stepOf('a', 'Plan', [{ id: 'a-f1', label: 'Summary', type: 'text' }, { id: 'a-f2', label: 'Ids', type: 'text', list: true }])] },
 			{
 				id: 'fe',
 				steps: [],

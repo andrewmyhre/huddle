@@ -63,7 +63,7 @@ describe('fromServer (IMM-3189)', () => {
 		expect(a.outcomes[0].fields.map((f) => [f.label, f.type])).toEqual([
 			['Summary', 'text'],
 			['Count', 'number'],
-			['Items', 'list']
+			['Items', 'text']
 		]);
 		expect(a.outcomes[0].fields.map((f) => ids.fields.get(f.id))).toEqual(['summary', 'count', 'items']);
 		expect(flow.rows[0].steps[0].outcomes).toEqual([]);
@@ -162,7 +162,7 @@ describe('planSave (IMM-3189)', () => {
 		const { flow, ids, saved } = loaded([step('a', 0, { output_fields: fields })], []);
 		const implicit = flow.rows[0].steps[0].outcomes[0];
 		const tabs = implicit.fields;
-		const fresh = { ...newField(), label: 'Summary', type: 'list' as const };
+		const fresh = { ...newField(), label: 'Summary', type: 'text' as const, list: true };
 		const unnamed = newField();
 		const next = updateStep(flow, 'a', {
 			outcomes: [{ ...implicit, fields: [{ ...tabs[0], label: 'Short summary' }, fresh, unnamed] }]
@@ -182,7 +182,8 @@ describe('planSave (IMM-3189)', () => {
 						{
 							name: 'summary_2',
 							label: 'Summary',
-							type: 'text_list',
+							type: 'text',
+							list: true,
 							description: ''
 						}
 					]

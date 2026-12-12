@@ -24,7 +24,7 @@ func TestCleanWorkflowOutputs(t *testing.T) {
 	t.Parallel()
 	fields := []OutputField{
 		{Name: "summary", Label: "Summary", Type: fieldText},
-		{Name: "leaves", Label: "Leaves", Type: fieldObjectList, Fields: []OutputSubField{{Name: "id", Label: "Id", Type: fieldText}}},
+		{Name: "leaves", Label: "Leaves", Type: fieldObject, List: true, Fields: []OutputSubField{{Name: "id", Label: "Id", Type: fieldText}}},
 	}
 	callee := &graphCallee{Name: "child", Outputs: []WorkflowDeclaredOutput{{Name: "pr_url", Type: fieldText}}}
 	steps := []graphStep{
@@ -40,7 +40,7 @@ func TestCleanWorkflowOutputs(t *testing.T) {
 	}
 	got, err := cleanWorkflowOutputs([]WorkflowDeclaredOutputIn{
 		{Name: "a", Label: " A ", From: "steps.split.output.summary"},
-		{Name: "b", Label: "B", From: "steps.split.output.leaves", Type: fieldObjectList},
+		{Name: "b", Label: "B", From: "steps.split.output.leaves", Type: legacyObjectList},
 		{Name: "c", Label: "C", From: "steps.split.answer"},
 		{Name: "d", Label: "D", From: "steps.run_child.output.pr_url"},
 		{Name: "e", Label: "E", From: "steps.each.output.failed"},
@@ -48,7 +48,7 @@ func TestCleanWorkflowOutputs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got[0].Label != "A" || got[0].Type != fieldText || got[1].Type != fieldObjectList || len(got[1].Fields) != 1 || got[2].Type != fieldText || got[3].Type != fieldText || got[4].Type != fieldNumber {
+	if got[0].Label != "A" || got[0].Type != fieldText || got[1].Type != fieldObject || !got[1].List || len(got[1].Fields) != 1 || got[2].Type != fieldText || got[3].Type != fieldText || got[4].Type != fieldNumber {
 		t.Fatalf("got %+v", got)
 	}
 	bad := map[string]WorkflowDeclaredOutputIn{
@@ -269,7 +269,7 @@ func TestOutputsRoute(t *testing.T) {
 func TestCallerWarnsWhenTheCalleeNoLongerDeclaresWhatItReads(t *testing.T) {
 	t.Parallel()
 	callee := &graphCallee{Name: "Build", Inputs: []WorkflowDeclaredInput{{Name: "x"}},
-		Outputs: []WorkflowDeclaredOutput{{Name: "pr_url", Type: fieldText}, {Name: "ids", Type: fieldTextList}}}
+		Outputs: []WorkflowDeclaredOutput{{Name: "pr_url", Type: fieldText}, {Name: "ids", Type: fieldText, List: true}}}
 	run := graphStep{ID: "r", Name: "Run build", Kind: kindSubWorkflow, CallWorkflow: "w", Callee: callee}
 	free := &graphCallee{Name: "Free", Inputs: []WorkflowDeclaredInput{{Name: "x"}}}
 	runFree := graphStep{ID: "f", Name: "Run free", Kind: kindSubWorkflow, CallWorkflow: "w2", Callee: free}

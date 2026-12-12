@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { nameFromLabel, newFieldRow, outputsProblem, previewNames, toFields, toRows } from './outputFields';
+import { FIELD_TYPES, nameFromLabel, newFieldRow, outputsProblem, previewNames, SUB_FIELD_TYPES, toFields, toRows } from './outputFields';
 
 describe('output field names', () => {
 	it('are made from the label', () => {
@@ -18,6 +18,25 @@ describe('output field names', () => {
 		b.label = 'Issue ids';
 		expect(toFields([...rows, a, b]).map((f) => f.name)).toEqual(['issue_ids', 'issue_ids_2', 'issue_ids_3']);
 	});
+	it('read a base type and a list flag, and the legacy list types as the same (IMM-3274)', () => {
+		const rows = toRows([
+			{ name: 'a', label: 'A', type: 'text_list', description: '' },
+			{ name: 'b', label: 'B', type: 'number', list: true, description: '' },
+			{ name: 'c', label: 'C', type: 'object_list', description: '', fields: [{ name: 'd', label: 'D', type: 'text_list', description: '' }, { name: 'e', label: 'E', type: 'yes_no', description: '' }] },
+			{ name: 'f', label: 'F', type: 'object', description: '', fields: [{ name: 'g', label: 'G', type: 'number', list: true, description: '' }] }
+		]);
+		expect(rows.map((r) => [r.type, r.list])).toEqual([['text', true], ['number', true], ['object', true], ['object', false]]);
+		expect(rows[2].fields.map((x) => [x.type, x.list])).toEqual([['text', true], ['yes_no', false]]);
+		// The save writes the new form only: list only when set.
+		expect(toFields(rows)).toEqual([
+			{ name: 'a', label: 'A', type: 'text', list: true, description: '' },
+			{ name: 'b', label: 'B', type: 'number', list: true, description: '' },
+			{ name: 'c', label: 'C', type: 'object', list: true, description: '', fields: [{ name: 'd', label: 'D', type: 'text', list: true, description: '' }, { name: 'e', label: 'E', type: 'yes_no', description: '' }] },
+			{ name: 'f', label: 'F', type: 'object', description: '', fields: [{ name: 'g', label: 'G', type: 'number', list: true, description: '' }] }
+		]);
+		expect(FIELD_TYPES.map((t) => t.value)).toEqual(['text', 'number', 'yes_no', 'object']);
+		expect(SUB_FIELD_TYPES.map((t) => t.value)).toEqual(['text', 'number', 'yes_no']);
+	});
 	it('keep the answer a saved field belongs to (IMM-3195)', () => {
 		const id = '00000000-0000-4000-8000-000000000001';
 		const rows = toRows([
@@ -30,8 +49,10 @@ describe('output field names', () => {
 		const blank = newFieldRow();
 		const list = newFieldRow();
 		list.label = 'Leaves';
-		list.type = 'object_list';
+		list.type = 'object';
+		list.list = true;
 		expect(toFields([blank, list]).map((f) => f.name)).toEqual(['leaves']);
+		expect(toFields([blank, list])[0].list).toBe(true);
 		expect(outputsProblem([blank, list])).toContain('Leaves');
 		expect(outputsProblem([blank])).toBeNull();
 	});

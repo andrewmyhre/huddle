@@ -20,7 +20,7 @@ const W = '00000000-0000-4000-8000-00000000aaaa';
 const issues: OutputField = {
 	name: 'issues',
 	label: 'Issues',
-	type: 'object_list',
+	type: 'object', list: true,
 	description: 'Every open issue',
 	fields: [
 		{ name: 'id', label: 'Id', type: 'number', description: 'Its number' },
@@ -74,7 +74,7 @@ describe('loading yes/no and list-of-objects fields (IMM-3245)', () => {
 			{
 				id: 'saved-a-issues',
 				label: 'Issues',
-				type: 'object_list',
+				type: 'object', list: true,
 				description: 'Every open issue',
 				fields: [
 					{ id: 'saved-a-issues-id', label: 'Id', type: 'number', name: 'id', description: 'Its number' },
@@ -89,7 +89,7 @@ describe('loading yes/no and list-of-objects fields (IMM-3245)', () => {
 		const gate = step('g', 0, { kind: 'approval', answers: [{ id: 'aaaaaaaa-0000-4000-8000-000000000001', label: 'Approve', condition: '' }], output_fields: [done, issues] } as Partial<WorkflowStep>);
 		const { flow, editable } = fromServer([gate], []);
 		expect(editable).toBe(true);
-		expect(stepsOf(flow)[0].gateFields!.map((f) => f.type)).toEqual(['yes_no', 'object_list']);
+		expect(stepsOf(flow)[0].gateFields!.map((f) => f.type)).toEqual(['yes_no', 'object']);
 	});
 });
 
@@ -99,7 +99,7 @@ describe('saving yes/no and list-of-objects fields (IMM-3245)', () => {
 		const st = open(server);
 		setFields(st, () => [
 			{ id: 'f1', label: 'Done', type: 'yes_no' },
-			{ id: 'f2', label: 'Open issues', type: 'object_list', description: 'Each one open', fields: [{ id: 'x1', label: 'Issue id', type: 'number' }, { id: 'x2', label: 'Labels', type: 'list', description: 'Its labels' }] }
+			{ id: 'f2', label: 'Open issues', type: 'object', list: true, description: 'Each one open', fields: [{ id: 'x1', label: 'Issue id', type: 'number' }, { id: 'x2', label: 'Labels', type: 'text', list: true, description: 'Its labels' }] }
 		]);
 		const ops = await saveAndReload(server, st);
 		expect(ops).toEqual([
@@ -111,11 +111,11 @@ describe('saving yes/no and list-of-objects fields (IMM-3245)', () => {
 						{
 							name: 'open_issues',
 							label: 'Open issues',
-							type: 'object_list',
+							type: 'object', list: true,
 							description: 'Each one open',
 							fields: [
 								{ name: 'issue_id', label: 'Issue id', type: 'number', description: '' },
-								{ name: 'labels', label: 'Labels', type: 'text_list', description: 'Its labels' }
+								{ name: 'labels', label: 'Labels', type: 'text', list: true, description: 'Its labels' }
 							]
 						}
 					]
@@ -127,7 +127,7 @@ describe('saving yes/no and list-of-objects fields (IMM-3245)', () => {
 	it('keeps a saved field of the objects’ name when its label changes, so references hold', async () => {
 		const server = workflowStepsServer([step('a', 0)], []);
 		const st = open(server);
-		setFields(st, () => [{ id: 'f2', label: 'Issues', type: 'object_list', fields: [{ id: 'x1', label: 'Id', type: 'number' }] }]);
+		setFields(st, () => [{ id: 'f2', label: 'Issues', type: 'object', list: true, fields: [{ id: 'x1', label: 'Id', type: 'number' }] }]);
 		await saveAndReload(server, st);
 		// Renamed after the save that named it, in the same visit (no reload).
 		setFields(st, (fs) => fs.map((f) => ({ ...f, fields: f.fields!.map((x) => ({ ...x, label: 'Issue number' })) })));
@@ -146,7 +146,7 @@ describe('saving yes/no and list-of-objects fields (IMM-3245)', () => {
 			{
 				name: 'issues',
 				label: 'Issues',
-				type: 'object_list',
+				type: 'object', list: true,
 				description: '',
 				fields: [
 					{ name: 'id', label: 'Id', type: 'number', description: 'Its number' },
@@ -186,13 +186,13 @@ describe('the server’s checks, in its words (IMM-3245)', () => {
 		return s;
 	};
 	it.each([
-		['a list of objects with no field', [{ id: 'f', label: 'Issues', type: 'object_list' }], 'Output field “Issues”: a list of objects needs at least one field for the objects.'],
-		['a list of objects with only an unnamed new field', [{ id: 'f', label: 'Issues', type: 'object_list', fields: [{ id: 'x', label: '', type: 'text' }] }], 'Output field “Issues”: a list of objects needs at least one field for the objects.'],
-		['21 fields of the objects', [{ id: 'f', label: 'Issues', type: 'object_list', fields: Array.from({ length: 21 }, (_, i) => ({ id: `x${i}`, label: `F${i}`, type: 'text' })) }], 'Output field “Issues”: an object has at most 20 fields.'],
+		['a list of objects with no field', [{ id: 'f', label: 'Issues', type: 'object', list: true }], 'Output field “Issues”: an object needs at least one field.'],
+		['a list of objects with only an unnamed new field', [{ id: 'f', label: 'Issues', type: 'object', list: true, fields: [{ id: 'x', label: '', type: 'text' }] }], 'Output field “Issues”: an object needs at least one field.'],
+		['21 fields of the objects', [{ id: 'f', label: 'Issues', type: 'object', list: true, fields: Array.from({ length: 21 }, (_, i) => ({ id: `x${i}`, label: `F${i}`, type: 'text' })) }], 'Output field “Issues”: an object has at most 20 fields.'],
 		['a label over 100 characters', [{ id: 'f', label: 'L'.repeat(101), type: 'yes_no' }], `Output field “${'L'.repeat(101)}”: the label must be 1 to 100 characters.`],
 		['a description over 500 characters', [{ id: 'f', label: 'Done', type: 'yes_no', description: 'd'.repeat(501) }], 'Output field “Done”: the description must be at most 500 characters.'],
-		['a field of the objects with a long description', [{ id: 'f', label: 'Issues', type: 'object_list', fields: [{ id: 'x', label: 'Id', type: 'number', description: 'd'.repeat(501) }] }], 'Output field “Issues” field “Id”: the description must be at most 500 characters.'],
-		['a NUL character', [{ id: 'f', label: 'Issues', type: 'object_list', fields: [{ id: 'x', label: 'I\u0000d', type: 'number' }] }], 'Output field “Issues” field “I\u0000d”: must not contain a NUL character.'],
+		['a field of the objects with a long description', [{ id: 'f', label: 'Issues', type: 'object', list: true, fields: [{ id: 'x', label: 'Id', type: 'number', description: 'd'.repeat(501) }] }], 'Output field “Issues” field “Id”: the description must be at most 500 characters.'],
+		['a NUL character', [{ id: 'f', label: 'Issues', type: 'object', list: true, fields: [{ id: 'x', label: 'I\u0000d', type: 'number' }] }], 'Output field “Issues” field “I\u0000d”: must not contain a NUL character.'],
 		['21 fields', Array.from({ length: 21 }, (_, i) => ({ id: `f${i}`, label: `F${i}`, type: 'text' })), 'A step declares at most 20 output fields. Remove one to save.']
 	] as [string, OutputFieldDraft[], string][])('pauses saving on %s', (_, fields, want) => {
 		expect(problem(st(fields))).toBe(want);
@@ -208,16 +208,16 @@ describe('the server’s checks, in its words (IMM-3245)', () => {
 			}
 			return 'accepted';
 		};
-		const f = (extra: Partial<OutputField> = {}) => ({ name: 'issues', label: 'Issues', type: 'object_list', description: '', ...extra });
+		const f = (extra: Partial<OutputField> = {}) => ({ name: 'issues', label: 'Issues', type: 'object', list: true, description: '', ...extra });
 		const s = (extra: Record<string, unknown> = {}) => ({ name: 'id', label: 'Id', type: 'number', description: '', ...extra });
-		expect(await refused([f()])).toBe('output field "issues": a list of objects needs at least one field for the objects');
+		expect(await refused([f()])).toBe('output field "issues": an object needs at least one field');
 		expect(await refused([f({ fields: Array.from({ length: 21 }, (_, i) => s({ name: `f${i}` })) as never })])).toBe('output field "issues": an object has at most 20 fields');
-		expect(await refused([f({ fields: [s({ type: 'object_list' })] as never })])).toBe('output field "issues" field "id": a list of objects cannot hold another list of objects; declare it with fields of text, number, yes_no or text_list');
+		expect(await refused([f({ fields: [s({ type: 'object' })] as never })])).toBe('output field "issues" field "id": an object cannot hold another object; declare it with fields of text, number or yes_no, each of which may be a list');
 		expect(await refused([f({ fields: [s(), s()] as never })])).toBe('output field "issues" field "id" is declared twice');
 		expect(await refused([f({ fields: [s({ label: ' ' })] as never })])).toBe('output field "issues" field 0: the label must be 1 to 100 characters');
 		expect(await refused([f({ fields: [s({ name: 'Id' })] as never })])).toBe('output field "issues" field 0: name "Id" must be a lowercase letter, then lowercase letters, digits or underscores, at most 40 characters');
-		expect(await refused([f({ type: 'yes_no', fields: [s()] as never })])).toBe('output field "issues": only an object_list field has fields');
-		expect(await refused([f({ type: 'date' as never })])).toBe('output field "issues": type must be one of text, number, yes_no, text_list, object_list');
+		expect(await refused([f({ type: 'yes_no', fields: [s()] as never })])).toBe('output field "issues": only an object field has fields');
+		expect(await refused([f({ type: 'date' as never })])).toBe('output field "issues": type must be one of text, number, yes_no, object');
 		expect(await refused([f({ type: 'yes_no', description: 'd'.repeat(501) })])).toBe('output_fields[0]: the description must be at most 500 characters');
 		expect(await refused([f({ fields: [s({ label: ' Id ' })] as never })])).toBe('accepted');
 		expect(stored(server)![0].fields).toEqual([s()]);
@@ -258,6 +258,56 @@ describe('suggestions into a list of objects (IMM-3245)', () => {
 		expect(values.find((v) => v.path === 'steps.find.output.issues')!.itemFields).toEqual([
 			{ name: 'id', label: 'Id', type: 'number' },
 			{ name: 'urgent', label: 'Urgent', type: 'yes_no' }
+		]);
+	});
+});
+
+describe('every base type as a list or not (IMM-3274)', () => {
+	const base = ['text', 'number', 'yes_no', 'object'] as const;
+	const combos = base.flatMap((type) => [false, true].map((list) => ({ type, list })));
+	const label = ({ type, list }: { type: string; list: boolean }) => `${type}${list ? ' list' : ''}`;
+	const fieldOf = ({ type, list }: { type: (typeof base)[number]; list: boolean }): OutputField => ({
+		name: `${type}${list ? '_list' : ''}`,
+		label: label({ type, list }),
+		type,
+		...(list ? { list: true } : {}),
+		description: '',
+		...(type === 'object' ? { fields: [{ name: 'n', label: 'N', type: 'number' as const, description: '' }, { name: 'tags', label: 'Tags', type: 'text' as const, list: true, description: '' }] } : {})
+	});
+
+	it('loads all eight, saves nothing without an edit, and saves a new one in the new form', async () => {
+		const server = workflowStepsServer([step('a', 0, { output_fields: combos.map(fieldOf) })], []);
+		const st = open(server);
+		expect(fieldsOfStep(st).map((f) => [f.type, f.list === true])).toEqual(combos.map((c) => [c.type, c.list]));
+		expect(plan(st)).toEqual([]);
+		// A new list of numbers beside them.
+		setFields(st, (fs) => [...fs, { id: 'new', label: 'Scores', type: 'number', list: true }]);
+		await saveAndReload(server, st);
+		expect(stored(server)!.at(-1)).toEqual({ name: 'scores', label: 'Scores', type: 'number', list: true, description: '' });
+		expect(fieldsOfStep(st).at(-1)).toMatchObject({ type: 'number', list: true });
+	});
+
+	it('loads the legacy list types as text and objects with list set, and writes them back in the new form only on an edit', async () => {
+		const legacy = [
+			{ name: 'ids', label: 'Ids', type: 'text_list', description: '' },
+			{ name: 'parts', label: 'Parts', type: 'object_list', description: '', fields: [{ name: 'tags', label: 'Tags', type: 'text_list', description: '' }] }
+		] as OutputField[];
+		const server = workflowStepsServer([step('a', 0, { output_fields: legacy })], []);
+		const st = open(server);
+		expect(fieldsOfStep(st)).toMatchObject([{ type: 'text', list: true }, { type: 'object', list: true, fields: [{ type: 'text', list: true }] }]);
+		// No edit, no write: a stored legacy declaration is not rewritten by a save.
+		expect(plan(st)).toEqual([]);
+	});
+
+	it('offers a for-each every list type, and an item of text, number or yes/no', () => {
+		const fields = [fieldOf({ type: 'number', list: true }), fieldOf({ type: 'yes_no', list: true }), fieldOf({ type: 'text', list: false })];
+		const { flow, ids } = fromServer([step('a', 0, { name: 'Find', output_fields: fields }), step('b', 1, { name: 'Report' })], [link('l1', 'a', 'b')]);
+		const values = stepValues(flow, 'b', [], (id) => ids.fields.get(id));
+		expect(values.filter((v) => v.group === 'Find').map((v) => [v.path, v.type])).toEqual([
+			['steps.find.answer', 'text'],
+			['steps.find.output.number_list', 'number_list'],
+			['steps.find.output.yes_no_list', 'yes_no_list'],
+			['steps.find.output.text', 'text']
 		]);
 	});
 });

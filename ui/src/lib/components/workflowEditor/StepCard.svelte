@@ -405,7 +405,7 @@
 		const field = fieldsOf(step).find((f) => f.id === id);
 		// IMM-3234: a variable takes the name of its new label (settleVariables); a pinned name is the one it saves under.
 		const renamed = field?.variable && field.label.trim() !== label.trim();
-		const name = renamed ? renamedName(step, id, label, savedName) : (field?.name ?? help?.savedName?.(id) ?? previewNames([{ key: 0, name: '', saved: false, label, type: 'text', description: '' }])[0]);
+		const name = renamed ? renamedName(step, id, label, savedName) : (field?.name ?? help?.savedName?.(id) ?? previewNames([{ key: 0, name: '', saved: false, label, type: 'text', list: false, description: '' }])[0]);
 		if (gate && name === GATE_COMMENT) return 'An approval already keeps the person’s comment: name this field something else.';
 		// IMM-3234: renaming a variable is checked as promoting it under the new name, in the server's words.
 		return renamed ? (help?.variableProblem?.(step.id, name) ?? '') : '';
