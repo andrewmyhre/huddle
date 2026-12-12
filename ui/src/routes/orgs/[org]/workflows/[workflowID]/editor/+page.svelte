@@ -15,6 +15,7 @@
 	import FlowGraph from '$lib/components/workflowEditor/FlowGraph.svelte';
 	import { addSection, fromServerSections, moveSection, removeSection, sameSections, settleSections, toServerSections, updateSection, type SectionDraft, type SectionOps } from '$lib/components/workflowEditor/sections';
 	import InputsPanel from '$lib/components/workflowEditor/InputsPanel.svelte';
+	import Navigator from '$lib/components/workflowEditor/Navigator.svelte';
 	import EditorToolbar, { type RunButton, type SaveStatus } from '$lib/components/workflowEditor/EditorToolbar.svelte';
 	import EditorSearch from '$lib/components/workflowEditor/EditorSearch.svelte';
 	import { searchFlow } from '$lib/components/workflowEditor/search';
@@ -216,6 +217,8 @@
 	let orgSlug = $state('');
 	/** IMM-3214: the floating toolbar and inputs, which the stream panel stays below. */
 	let floatEl = $state<HTMLElement>();
+	/** IMM-3257: the graph's scrolling box, which the navigator follows and scrolls. */
+	let graphAreaEl = $state<HTMLElement>();
 	/**
 	 * IMM-3256: the search: open, the text typed, the text searched (`searchTerm`, a short debounce behind), the current
 	 * match, and each called workflow's name (read once the search needs them).
@@ -1282,7 +1285,7 @@
 		<RunBar run={runMode ? run.current : null} live={run.live} {now} error={run.error} changed={shownRun?.changed ?? false} onback={backToEditing} />
 	{/if}
 	<div class="body">
-		<div class="graph-area" data-testid="workflow-graph" role="region" aria-label="Workflow graph">
+		<div class="graph-area" data-testid="workflow-graph" role="region" aria-label="Workflow graph" bind:this={graphAreaEl}>
 			{#if view.kind === 'loading'}
 				<p class="status" role="status">Loading workflow…</p>
 			{:else if view.kind === 'error'}
@@ -1337,6 +1340,10 @@
 				<!-- IMM-3256: the search field slides out under the toolbar, pushing the inputs down. -->
 				<EditorSearch open={searchOpen} bind:query={searchQuery} term={searchTerm} count={searchHits.length} index={Math.max(0, Math.min(searchAt, searchHits.length - 1))} oninput={searchTyped} onnext={() => searchStep(1)} onprev={() => searchStep(-1)} onclose={closeSearch} />
 				<InputsPanel {inputs} {used} placeholders={prompted} note={renameHint} readonly={!view.editable || runMode} phone={narrow.current} onchange={editInputs} variables={variableRows} onlocate={locate} outputs={outputsHelp} />
+				<!-- IMM-3257: the navigator, below the inputs; desktop only. -->
+				{#if !narrow.current}
+					<Navigator {flow} {sections} scroller={graphAreaEl} />
+				{/if}
 			</div>
 			{#if stream}
 				<!-- IMM-3214: the step's agent stream, over the graph's bottom-right corner (a full-screen sheet on a phone). -->
