@@ -55,6 +55,7 @@ const flow: Workflow = {
 	description: 'code, review, ship',
 	inputs: [],
 	outputs: [],
+	sections: [],
 	created_by: 'u1',
 	updated_by: 'u1',
 	created_at: '2026-12-01T00:00:00Z',

@@ -439,6 +439,8 @@ type Querier interface {
 	// Keyed by the owner as well as the id: another person's id deletes nothing.
 	DeleteUserIntegrationConnection(ctx context.Context, arg DeleteUserIntegrationConnectionParams) (int64, error)
 	DeleteWorkflow(ctx context.Context, arg DeleteWorkflowParams) (int64, error)
+	DeleteWorkflowSection(ctx context.Context, arg DeleteWorkflowSectionParams) error
+	DeleteWorkflowSectionsExcept(ctx context.Context, arg DeleteWorkflowSectionsExceptParams) error
 	DeleteWorkflowStep(ctx context.Context, arg DeleteWorkflowStepParams) (int64, error)
 	// Removes the step's answers whose id is not listed.
 	DeleteWorkflowStepAnswersExcept(ctx context.Context, arg DeleteWorkflowStepAnswersExceptParams) error
@@ -876,6 +878,7 @@ type Querier interface {
 	// scope is a body for-each's frozen outer scope (IMM-3221), written with the
 	// row so a restart reads it back; null on every other execution.
 	InsertWorkflowRunStep(ctx context.Context, arg InsertWorkflowRunStepParams) (WorkflowRunStep, error)
+	InsertWorkflowSection(ctx context.Context, arg InsertWorkflowSectionParams) error
 	// Appends the step after the last one. No rows: no such workflow in the
 	// organization. A name the workflow already has (ignoring case) is a unique
 	// violation, as is a concurrent append that took the same position. group_id
@@ -1190,6 +1193,8 @@ type Querier interface {
 	// first, revoked and expired ones included. Never the secret's hash. The
 	// tokens of its projects are project tokens and are not listed.
 	ListOrganizationTokens(ctx context.Context, organizationID pgtype.UUID) ([]ListOrganizationTokensRow, error)
+	// Every section of the organization's workflows, by workflow, then in order.
+	ListOrganizationWorkflowSections(ctx context.Context, organizationID pgtype.UUID) ([]WorkflowSection, error)
 	ListOrganizations(ctx context.Context) ([]Organization, error)
 	// Every other project's saved config of one organization integration: what an
 	// organization-wide limit (the volumes cap) sums over. Called under the
@@ -1483,6 +1488,11 @@ type Querier interface {
 	// Top runs only (IMM-3166): the child runs of sub-workflow steps are found
 	// through their parent's children.
 	ListWorkflowRuns(ctx context.Context, arg ListWorkflowRunsParams) ([]ListWorkflowRunsRow, error)
+	// IMM-3258: the sections of a workflow. A list names the workflow and the
+	// organization, as the step queries do; a write runs under the workflow's row
+	// lock, which already checked the organization.
+	// In the order of their first steps, which is the sections' order.
+	ListWorkflowSections(ctx context.Context, arg ListWorkflowSectionsParams) ([]WorkflowSection, error)
 	// Every answer of every step of the workflow, by step then place.
 	ListWorkflowStepAnswers(ctx context.Context, arg ListWorkflowStepAnswersParams) ([]WorkflowStepAnswer, error)
 	// IMM-3170: the visual groups of a workflow's steps (ADR 0005 section 4.4).
@@ -1651,6 +1661,8 @@ type Querier interface {
 	// running to waiting: at least one approval gate of the run waits (IMM-3179).
 	// 0 rows: the run is final (a cancel won) or already waiting.
 	MarkWorkflowRunWaiting(ctx context.Context, id pgtype.UUID) (int64, error)
+	// A section whose first step is going away starts at another step instead.
+	MoveWorkflowSection(ctx context.Context, arg MoveWorkflowSectionParams) error
 	// Gives the step's answers their id as a label, so the next statement may
 	// rename them in any order (the label index is checked per row).
 	ParkWorkflowStepAnswers(ctx context.Context, arg ParkWorkflowStepAnswersParams) error
@@ -1903,6 +1915,11 @@ type Querier interface {
 	// ended on its own as the cancel came, so the join lists what the row says.
 	// Only the run's own finished join row, as insertSettled stored it.
 	SetWorkflowJoinOutput(ctx context.Context, arg SetWorkflowJoinOutputParams) (int64, error)
+	// Gives each listed section its name, colour and first step in one statement,
+	// so two may swap first steps (the unique key is checked at its end). A row
+	// that does not change keeps its updated_at.
+	// ids, names, colors and first_step_ids are the same length.
+	SetWorkflowSections(ctx context.Context, arg SetWorkflowSectionsParams) error
 	// Gives the listed answers of the step their label and place, in one
 	// statement. ids, labels, positions, conditions and set_conditions are the
 	// same length. An answer's condition is replaced only where set_conditions is

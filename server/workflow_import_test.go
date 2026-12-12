@@ -63,6 +63,10 @@ func (m *memWorkflowStore) Import(_ context.Context, p importPlan) (sqlc.Workflo
 	for _, l := range p.Links {
 		g.Links = append(g.Links, sqlc.WorkflowStepLink{ID: l.ID, WorkflowID: w.ID, FromStepID: l.From, AnswerID: l.Answer, ToStepID: l.To})
 	}
+	for _, sec := range p.Sections {
+		g.Sections = append(g.Sections, sqlc.WorkflowSection{ID: sec.ID, WorkflowID: w.ID, Name: sec.Name, Color: sec.Color, FirstStepID: sec.FirstStep})
+	}
+	sortSections(g.Sections, g.Steps)
 	if m.graphs == nil {
 		m.graphs = map[pgtype.UUID]workflowGraph{}
 	}
