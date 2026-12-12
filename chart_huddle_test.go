@@ -323,3 +323,20 @@ func TestHuddleChartPlatformGateTemplate(t *testing.T) {
 	// With no cluster, lookup is empty and the render must pass.
 	appTemplate(t, appEnvs[0])
 }
+
+// IMM-3280: the classes a project may pick for an extra volume reach the API
+// from api.volumes.extraStorageClasses (default longhorn,nfs); an empty value
+// renders an empty list, which offers none.
+func TestHuddleChartExtraStorageClasses(t *testing.T) {
+	appRequireHelm(t)
+	for _, e := range appEnvs {
+		out := string(appTemplate(t, e))
+		if !strings.Contains(out, `name: HUDDLE_VOLUMES_EXTRA_STORAGE_CLASSES, value: "longhorn,nfs"`) {
+			t.Errorf("%s: the api must get HUDDLE_VOLUMES_EXTRA_STORAGE_CLASSES=longhorn,nfs by default", e.namespace)
+		}
+	}
+	out := string(appTemplate(t, appEnvs[0], "--set", "api.volumes.extraStorageClasses="))
+	if !strings.Contains(out, `name: HUDDLE_VOLUMES_EXTRA_STORAGE_CLASSES, value: ""`) {
+		t.Error("an empty api.volumes.extraStorageClasses must render an empty list")
+	}
+}

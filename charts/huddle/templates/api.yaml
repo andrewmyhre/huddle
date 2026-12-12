@@ -98,6 +98,8 @@ spec:
             - { name: HUDDLE_VOLUMES_SESSIONS_SIZE, value: {{ $a.volumes.sessionsSize }} }
             - { name: HUDDLE_REPO_WORKSPACE_CLASS, value: {{ $a.volumes.repoWorkspaceClass | quote }} }
             - { name: HUDDLE_REPO_WORKSPACE_SIZE, value: {{ $a.volumes.repoWorkspaceSize | quote }} }
+            # Classes a project may pick for an extra volume (stopgap until IMM-3281).
+            - { name: HUDDLE_VOLUMES_EXTRA_STORAGE_CLASSES, value: {{ $a.volumes.extraStorageClasses | default "" | quote }} }
             - { name: HUDDLE_RUNTIME_DRIVER, value: kubernetes }
             - { name: HUDDLE_AGENTS_NAMESPACE, value: {{ $agents }} }
             - { name: HUDDLE_RUNTIME_KUBERNETES_IMAGE_REPO, value: {{ printf "%s/%s" $reg .Values.harnessClaude.image.repository | quote }} }

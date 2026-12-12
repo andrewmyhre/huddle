@@ -428,7 +428,7 @@ differences and are not needed for an install.
 To let projects use a StorageClass outside the default `[longhorn, nfs]` for sessions, repository workspaces and extra volumes (the Volumes integration):
 
 1. Add the class to `admittedStorageClasses` in the platform values, for example `[longhorn, nfs, fast]`, and sync the platform (`helm upgrade huddle-platform`, or the `huddle-platform` Argo Application). A prod deploy carries it.
-2. Add the class to the API's `HUDDLE_VOLUMES_EXTRA_STORAGE_CLASSES` so the API offers it (the app chart has no value for this variable today, so it is set on the api Deployment's environment).
+2. Add the class to the app chart value `api.volumes.extraStorageClasses` (default `longhorn,nfs`, the API's `HUDDLE_VOLUMES_EXTRA_STORAGE_CLASSES`) so the API offers it.
 3. List it in the Volumes integration's global config (`classes`).
 
 The admin's class list (`GET /api/v1/admin/integrations/volumes/storage-classes`) shows every class the cluster has and whether the platform admits it. A volumes config that names a class the platform does not admit is refused with a 422 that names the class. Against a platform older than this value, the API cannot read the list and takes only `longhorn` as admitted, and says so in the reason. The API's ServiceAccount also needs `list` on `storageclasses` for the full list (granted by the platform chart); without it the list shows only the classes named in `HUDDLE_VOLUMES_EXTRA_STORAGE_CLASSES`.
