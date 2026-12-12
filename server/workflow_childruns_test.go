@@ -26,6 +26,11 @@ func (m *memEngineStore) InsertChildWorkflowRun(_ context.Context, a sqlc.Insert
 	if m.beforeChild != nil {
 		m.beforeChild(a)
 	}
+	if m.failChild != nil {
+		if err := m.failChild(a); err != nil {
+			return sqlc.WorkflowRun{}, err
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	p := m.runs[a.ParentRunID]

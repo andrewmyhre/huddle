@@ -37,6 +37,10 @@ type memEngineStore struct {
 	// beforeChild, when set, runs at the start of InsertChildWorkflowRun
 	// without the lock: a test seam for a child inserted late (IMM-3193).
 	beforeChild func(sqlc.InsertChildWorkflowRunParams)
+	// failChild, when set, runs after beforeChild; an error it returns is
+	// InsertChildWorkflowRun's, with no row made: a test seam for a crash
+	// right after a for-each's execution began (IMM-3241).
+	failChild func(sqlc.InsertChildWorkflowRunParams) error
 }
 
 func newMemEngineStore() *memEngineStore {

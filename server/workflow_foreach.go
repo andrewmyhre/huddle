@@ -50,6 +50,14 @@ import (
 // maxForEachItems is how many items one for-each may run over (D14).
 const maxForEachItems = 50
 
+// maxForEachItemBytes is the most one item of a body for-each may take, as
+// pg_column_size measures it: the workflow_runs_item_check cap. An item over it
+// fails the step before any child starts (IMM-3241), rather than failing the
+// child's insert and leaving the run open. An item is part of a stored output,
+// which has the same cap, so this is a guard: nothing promises that a part's
+// jsonb size is under its whole's.
+const maxForEachItemBytes = 64 * 1024
+
 // forEachPlan is what a for-each step runs: one child run per item, worked out
 // before any child starts, so a mapping that fails to fit fails the step with no
 // child created. In the call form each spec is the callee as it was when the top
@@ -271,6 +279,13 @@ func (w *runWalk) forEachPlanOf(ctx context.Context, b *runBranch) (forEachPlan,
 			if err != nil {
 				return forEachPlan{}, fmt.Sprintf("item %d could not be stored: %s", i, err), nil
 			}
+			size, err := w.e.q.WorkflowOutputSize(ctx, raw)
+			if err != nil {
+				return forEachPlan{}, "", fmt.Errorf("measure item %d: %w", i, err)
+			}
+			if size > maxForEachItemBytes {
+				return forEachPlan{}, fmt.Sprintf("item %d takes %d KiB, over the %d KiB one item of a for-each body may take; run over smaller items, such as ids or names", i, (size+1023)/1024, maxForEachItemBytes/1024), nil
+			}
 			plan.specs = append(plan.specs, subSpec{calleeID: w.snap.WorkflowID, callee: snap, inputs: w.inputs, name: name, item: raw})
 		}
 		return plan, "", nil
@@ -333,9 +348,12 @@ func (w *runWalk) beginForEach(ctx context.Context, b *runBranch) error {
 		}
 	}
 	if len(plan.specs) == 0 {
-		out := forEachOutput(e, ctx, nil)
+		var out json.RawMessage
 		if plan.body {
-			out = forEachBodyOutput(e, ctx, nil, nil)
+			// No yields, so it is never over the cap.
+			out, _ = forEachBodyOutput(e, ctx, nil, nil)
+		} else {
+			out = forEachOutput(e, ctx, nil)
 		}
 		x, err := e.insertSettledKind(ctx, w, b.path, step, kindForEach, RunFinished, anyAnswer, out, "")
 		if err != nil {
@@ -519,7 +537,13 @@ func (e *WorkflowEngine) itemYields(ctx context.Context, index int, run pgtype.U
 // the call form's are. Over the output cap the entries' outputs are dropped and
 // truncated is set, as the call form drops its items' outputs, rather than
 // failing a run whose work all succeeded.
-func forEachBodyOutput(e *WorkflowEngine, ctx context.Context, items []forEachItem, yields []forEachYield) json.RawMessage {
+//
+// The entries alone can still be over the cap (IMM-3241): up to 50 items, each
+// yielding steps, each up to 3 rounds of a Repeat. Then a reason is returned
+// and no output, and the step fails with it, rather than the write failing on
+// the output CHECK. The entries are not capped: a later step that reads the
+// yields would get some of them with nothing to say which are gone.
+func forEachBodyOutput(e *WorkflowEngine, ctx context.Context, items []forEachItem, yields []forEachYield) (json.RawMessage, string) {
 	counts := map[string]int{}
 	for i := range items {
 		counts[items[i].Status]++
@@ -544,9 +568,13 @@ func forEachBodyOutput(e *WorkflowEngine, ctx context.Context, items []forEachIt
 	}
 	full := build(true)
 	if size, err := e.q.WorkflowOutputSize(ctx, full); err == nil && size <= maxStepOutputBytes {
-		return full
+		return full, ""
 	}
-	return build(false)
+	short := build(false)
+	if size, err := e.q.WorkflowOutputSize(ctx, short); err == nil && size > maxStepOutputBytes {
+		return nil, fmt.Sprintf("its %d yields take %d KiB even without their outputs, over the %d KiB a step's output may hold; mark fewer body steps yield, or run over fewer items", len(yields), (size+1023)/1024, maxStepOutputBytes/1024)
+	}
+	return short, ""
 }
 
 // runForEach runs one execution of a for-each step to its end.
@@ -690,7 +718,10 @@ func (e *WorkflowEngine) runForEach(ctx context.Context, run sqlc.WorkflowRun, s
 			}
 			yields = append(yields, ys...)
 		}
-		output = forEachBodyOutput(e, ctx, items, yields)
+		var tooBig string
+		if output, tooBig = forEachBodyOutput(e, ctx, items, yields); tooBig != "" {
+			problems = append(problems, tooBig)
+		}
 	} else {
 		output = forEachOutput(e, ctx, items)
 	}
