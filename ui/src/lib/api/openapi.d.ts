@@ -5495,7 +5495,7 @@ export interface paths {
         put?: never;
         /**
          * Start a run of a workflow in the project
-         * @description Stores a pending run of one of the project's organization's workflows, with a snapshot of the workflow as it is now: later edits do not change the run. This does not execute anything yet: the run stays pending until the engine picks it up. 422 for a workflow with a no_exit warning (a loop with no way out) or no steps, with each warning as a detail of the error (location kind:step_id, and the message); an unreachable step does not stop a run. 422 for an input the workflow does not declare and for a required input that is missing or blank. 404 for a workflow another organization has. Needs Workflows: Run in the project (every member: a Contributor and above); every project, organization and install token is refused (a personal token with run_workflows is not, and is decided as its user).
+         * @description Stores a pending run of one of the project's organization's workflows, with a snapshot of the workflow as it is now: later edits do not change the run. This does not execute anything yet: the run stays pending until the engine picks it up. 422 for a workflow with a no_exit warning (a loop with no way out) or no steps, with each warning as a detail of the error (location kind:step_id, and the message); an unreachable step does not stop a run. 422 for an input the workflow does not declare and for a required input that is missing or blank. 404 for a workflow another organization has. permission_mode (IMM-3235) starts every step session of the run and of its child runs in ask, accept_edits or auto; omitted, each takes the project's effective default. accept_edits and auto also need PermissionRules: Create in the project (403 otherwise; a personal token may name only ask), checked again as each step session starts, which caps a starter who lost it to ask. Needs Workflows: Run in the project (every member: a Contributor and above); every project, organization and install token is refused (a personal token with run_workflows is not, and is decided as its user).
          */
         post: operations["start-workflow-run"];
         delete?: never;
@@ -9867,6 +9867,11 @@ export interface components {
                 [key: string]: string;
             };
             /**
+             * @description The permission mode every step session of the run, and of its child runs, starts in (IMM-3235). Omit it for the effective default, read per step session as a new session reads it. A mode named here wins over every default, including ask over an inherited auto. accept_edits and auto need PermissionRules: Create in the project, as turning them on for a session does (403 otherwise), and a personal token can name only ask (403 otherwise), as a token creating a session can. The right is checked again as each step session starts: a starter who has lost it gets ask for that step, and the run goes on.
+             * @enum {string}
+             */
+            permission_mode?: "ask" | "accept_edits" | "auto";
+            /**
              * Format: uuid
              * @description The workflow to run: one of the project's organization. 404 for another organization's.
              */
@@ -10288,6 +10293,11 @@ export interface components {
              * @description The execution (a row of the parent's steps) of the step that started this run; absent on a top run.
              */
             parent_step_execution_id?: string;
+            /**
+             * @description The permission mode every step session of the run, and of the runs under it, starts in, as chosen when the top run started (a child run copies its parent's). Null means inherit: each step session takes the project's effective default, as a new session does.
+             * @enum {string|null}
+             */
+            permission_mode: "ask" | "accept_edits" | "auto" | null;
             /** Format: uuid */
             project_id: string;
             /**
@@ -10392,6 +10402,11 @@ export interface components {
              * @description The execution (a row of the parent's steps) of the step that started this run; absent on a top run.
              */
             parent_step_execution_id?: string;
+            /**
+             * @description The permission mode every step session of the run, and of the runs under it, starts in, as chosen when the top run started (a child run copies its parent's). Null means inherit: each step session takes the project's effective default, as a new session does.
+             * @enum {string|null}
+             */
+            permission_mode: "ask" | "accept_edits" | "auto" | null;
             /** Format: uuid */
             project_id: string;
             /**

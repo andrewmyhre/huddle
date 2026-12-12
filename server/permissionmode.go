@@ -413,6 +413,17 @@ func (a *SessionAPI) startPermissionMode(ctx context.Context, session, project p
 // reads dispatch. The session's own created_by is still the run's starter.
 const permissionModeWorkflowRun = "workflow run"
 
+// stepPermissionMode starts a workflow step session in its run's mode
+// (IMM-3235): "" (the run chose none) is the effective default, exactly as
+// before, and anything else is runPermissionMode.
+func (a *SessionAPI) stepPermissionMode(ctx context.Context, session, project pgtype.UUID, by, mode string) {
+	if mode == "" {
+		a.inheritDefaultPermissionMode(ctx, session, project, by)
+		return
+	}
+	a.runPermissionMode(ctx, session, project, by, mode)
+}
+
 // runPermissionMode starts a workflow step session in the mode its run chose
 // (IMM-3235), through startPermissionMode, so it is audited as a create naming
 // a mode is, set by permissionModeWorkflowRun. The start route checked the
