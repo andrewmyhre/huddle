@@ -33,7 +33,8 @@ describe('read-only shapes and their reasons (IMM-3247)', () => {
 		['a kind of step it does not draw', [step('a', 0, { kind: 'script' as WorkflowStep['kind'] })], [], `“A” is a kind of step the new editor can't show yet.`],
 		['a join inside a group', [step('a', 0), inG(join('b', 1))], [link('l1', 'a', 'b')], `“B” is a join inside a group, ${cant}`],
 		['a for-each with outputs of its own', [source(), forEach('f', 1, { output_fields: [items] })], [link('l1', 's', 'f')], `“F” is a for-each in a group or with outputs of its own, ${cant}`],
-		['an output type it does not show', [step('a', 0, { output_fields: [{ name: 'ok', label: 'OK', type: 'yes_no', description: '' }] })], [], `“A” has an output of a type the new editor can't show yet.`],
+		// IMM-3245: every server type shows now, so only a type it does not know is read-only.
+		['an output type it does not show', [step('a', 0, { output_fields: [{ name: 'ok', label: 'OK', type: 'mystery' as never, description: '' }] })], [], `“A” has an output of a type the new editor can't show yet.`],
 		[
 			'answers with shared outputs',
 			[step('a', 0, { ...answers('yes'), output_fields: [{ name: 'why', label: 'Why', type: 'text', description: '' }] })],

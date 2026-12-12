@@ -4657,3 +4657,97 @@ describe('workflow editor page: outputs, Export YAML and the back link (IMM-3246
 		expect(back.closest('header')?.querySelector('h1')?.textContent).toBe('Issue flow');
 	});
 });
+
+describe('workflow editor page: yes/no and list-of-objects fields (IMM-3245)', () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		orgsMock.mockResolvedValue([acme]);
+		registry(vi.fn().mockResolvedValue(flow));
+		localStorage.clear();
+	});
+
+	const done = { name: 'done', label: 'Done', type: 'yes_no' as const, description: '' };
+	const issues = { name: 'issues', label: 'Issues', type: 'object_list' as const, description: 'Every open issue', fields: [{ name: 'id', label: 'Id', type: 'number' as const, description: '' }] };
+	function setup() {
+		const server = workflowStepsServer([step('a', 'Find', 0, { output_fields: [done, issues] })]);
+		stepsMock.mockReturnValue(server.steps);
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		return server;
+	}
+	const tools = () => within(screen.getByRole('group', { name: 'Editor' }));
+	const held = (server: ReturnType<typeof setup>) => server.state().steps[0].output_fields!;
+	const saved = () => waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+
+	it('loads a workflow with them editable (once read-only), and a save with no edit writes nothing', async () => {
+		const server = setup();
+		render(Page);
+		await screen.findByRole('button', { name: 'Edit field: Done, Yes/no' });
+		expect(screen.queryByRole('note')).toBeNull();
+		expect(screen.getByRole('button', { name: 'Edit field: Issues, List of objects' })).toBeTruthy();
+		expect(screen.getByRole('button', { name: 'Edit description of Issues' }).textContent).toBe('Every open issue');
+		await fireEvent.blur(window);
+		await new Promise((r) => setTimeout(r, 50));
+		expect(server.calls).toEqual([]);
+	});
+
+	it('adds a field of the objects and a description, saved with undo and redo, and reloads them', async () => {
+		const server = setup();
+		const { unmount } = render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Fields of each Issues item: 1 field' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a field to each Issues item' }));
+		const name = await screen.findByRole('textbox', { name: 'Name of a field of each Issues item' });
+		await fireEvent.input(name, { target: { value: 'Urgent' } });
+		await fireEvent.keyDown(name, { key: 'Enter' });
+		await fireEvent.change(screen.getByRole('combobox', { name: 'Type of Urgent' }), { target: { value: 'yes_no' } });
+		await fireEvent.blur(window);
+		await waitFor(() => expect(held(server)[1].fields).toEqual([issues.fields[0], { name: 'urgent', label: 'Urgent', type: 'yes_no', description: '' }]));
+		await saved();
+		await fireEvent.click(screen.getByRole('button', { name: 'Describe Done' }));
+		const box = screen.getByRole('textbox', { name: 'Description of Done' });
+		await fireEvent.input(box, { target: { value: 'Whether every issue is closed' } });
+		await fireEvent.blur(box);
+		await waitFor(() => expect(held(server)[0].description).toBe('Whether every issue is closed'));
+		await saved();
+
+		// Undo the description, then the type, then the add (its name with it: one entry); redo them all.
+		await fireEvent.click(tools().getByRole('button', { name: 'Undo' }));
+		await waitFor(() => expect(held(server)[0].description).toBe(''));
+		await fireEvent.click(tools().getByRole('button', { name: 'Undo' }));
+		await waitFor(() => expect(held(server)[1].fields!.map((f) => f.type)).toEqual(['number', 'text']));
+		await fireEvent.click(tools().getByRole('button', { name: 'Undo' }));
+		await waitFor(() => expect(held(server)[1].fields).toEqual(issues.fields));
+		for (let i = 0; i < 3; i++) await fireEvent.click(tools().getByRole('button', { name: 'Redo' }));
+		await waitFor(() => expect(held(server)[0].description).toBe('Whether every issue is closed'));
+		await waitFor(() => expect(held(server)[1].fields!.map((f) => [f.name, f.type])).toEqual([['id', 'number'], ['urgent', 'yes_no']]));
+		await saved();
+		unmount();
+
+		const writes = server.calls.length;
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Fields of each Issues item: 2 fields' }));
+		expect((screen.getByRole('combobox', { name: 'Type of Id' }) as HTMLSelectElement).value).toBe('number');
+		expect((screen.getByRole('combobox', { name: 'Type of Urgent' }) as HTMLSelectElement).value).toBe('yes_no');
+		expect(screen.getByRole('button', { name: 'Edit description of Done' }).textContent).toBe('Whether every issue is closed');
+		await fireEvent.blur(window);
+		await new Promise((r) => setTimeout(r, 50));
+		expect(server.calls.length).toBe(writes);
+	});
+
+	it('pauses saving on a list of objects with no field, in the server’s words, and saves once it has one', async () => {
+		const server = setup();
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Edit field: Done, Yes/no' }));
+		await fireEvent.keyDown(screen.getByRole('textbox', { name: 'Field name' }), { key: 'Escape' });
+		await fireEvent.click(within(screen.getByRole('toolbar', { name: 'Field Done' })).getByRole('button', { name: 'List of objects field' }));
+		await fireEvent.blur(window);
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Output field “Done”: a list of objects needs at least one field for the objects.'));
+		expect(server.calls).toEqual([]);
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a field to each Done item' }));
+		const name = await screen.findByRole('textbox', { name: 'Name of a field of each Done item' });
+		await fireEvent.input(name, { target: { value: 'Step' } });
+		await fireEvent.keyDown(name, { key: 'Enter' });
+		await fireEvent.blur(window);
+		await waitFor(() => expect(held(server)[0]).toEqual({ name: 'done', label: 'Done', type: 'object_list', description: '', fields: [{ name: 'step', label: 'Step', type: 'text', description: '' }] }));
+	});
+});
