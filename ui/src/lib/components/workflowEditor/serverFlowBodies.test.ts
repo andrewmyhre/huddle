@@ -268,7 +268,7 @@ describe('sub_workflow steps as Workflow steps (IMM-3225)', () => {
 		const links = [link('l1', 'a', 'w')];
 		const { flow, ids, editable } = fromServer(steps, links);
 		expect(editable).toBe(true); // IMM-3226: editable.
-		expect(flow.rows[1].steps[0]).toEqual({ id: 'w', title: 'Call w', prompt: '', kind: 'workflow', callWorkflowId: W, inputMap: { x: '{{steps.a.output.y}}' }, outcomes: [{ id: 'saved-answer-w-yes', label: 'Yes', fields: [], saved: true }] });
+		expect(flow.rows[1].steps[0]).toEqual({ id: 'w', title: 'Call w', prompt: '', kind: 'workflow', callWorkflowId: W, inputMap: { x: '{{steps.a.output.y}}' }, outcomes: [{ id: 'saved-answer-w-yes', label: 'Yes', fields: [], saved: true, condition: 'When it worked' }] }); // IMM-3244: kept, unshown.
 		expect(ids.steps.get('w')).toBe('w');
 		expect(ids.answers.get('saved-answer-w-yes')).toBe('w-yes');
 		expect(fromServer(steps, links).reasons).toEqual([]);
@@ -307,7 +307,7 @@ describe('sub_workflow steps as Workflow steps (IMM-3225)', () => {
 describe('bodies the editor can’t show (IMM-3225)', () => {
 	const fe = 'For each fe';
 	it.each([
-		['a body step with an output the editor can’t show', (s: WorkflowStep[]) => s.map((x) => (x.id === 'b' ? { ...x, output_fields: [{ name: 'ok', label: 'OK', type: 'yes_no' as const, description: '' }] } : x)), [], [`In the body of “${fe}”: “B” has an output of a type the new editor can't show yet.`]],
+		['a body step with an output the editor can’t show', (s: WorkflowStep[]) => s.map((x) => (x.id === 'b' ? { ...x, output_fields: [{ name: 'ok', label: 'OK', type: 'mystery' as never, description: '' }] } : x)), [], [`In the body of “${fe}”: “B” has an output of a type the new editor can't show yet.`]],
 		['a link out of the body', (s: WorkflowStep[]) => s, [link('x', 'c', 'z')], [`In the body of “${fe}”: “C” links to a step in another part of the workflow (into or out of a for-each body), which the new editor can't show yet.`]],
 		['a split in the body', (s: WorkflowStep[]) => [...s, step('d', 5, inBody('fe'))], [link('x', 'b', 'd')], [`In the body of “${fe}”: “C”, “D” start at once without being exactly one parallel group, which the new editor can't show yet.`]],
 		['a body and a call together', (s: WorkflowStep[]) => s.map((x) => (x.id === 'fe' ? { ...x, call_workflow_id: W } : x)), [], [`“${fe}” has both a body and a workflow it calls: a for-each has one or the other.`]],

@@ -234,7 +234,7 @@ describe('workflow editor page: load and save (IMM-3189)', () => {
 				}),
 			{ timeout: 2000 }
 		);
-		await fireEvent.click(screen.getByRole('button', { name: '+ Add step' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a step' }));
 		await waitFor(() => expect(api.links.set).toHaveBeenCalledWith('new-1', null, 'new-2'), { timeout: 2000 });
 		expect(api.steps.create).toHaveBeenCalledTimes(2);
 	});
@@ -1682,7 +1682,7 @@ describe('workflow editor page: undo, redo and the toolbar (IMM-3201)', () => {
 		await fireEvent.click(await screen.findByRole('button', { name: 'Delete Build' }));
 		await waitFor(() => expect(server.state().steps.map((s) => s.name)).toEqual(['Plan']));
 		await saved();
-		await fireEvent.click(screen.getByRole('button', { name: '+ Add step' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a step' }));
 		await waitFor(() => expect(server.state().steps).toHaveLength(2));
 		await saved();
 		expect(server.state().steps[1].skill ?? '').toBe('');
@@ -1835,7 +1835,7 @@ describe('workflow editor page: undo, redo and the toolbar (IMM-3201)', () => {
 		await retitle('First step', 'Plan');
 		await waitFor(() => expect(server.state().steps.map((s) => s.name)).toEqual(['Plan']));
 		await saved();
-		await fireEvent.click(screen.getByRole('button', { name: '+ Add step' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a step' }));
 		await waitFor(() => expect(server.state().steps).toHaveLength(2));
 		await saved();
 
@@ -2150,8 +2150,8 @@ describe('workflow editor page: undo, redo and the toolbar (IMM-3201)', () => {
 			await toolbar();
 			await fireEvent.click(await screen.findByRole('button', { name: 'Add a step to For each Items' }));
 			await retitle('New step', 'Read it');
-			await fireEvent.click(screen.getByRole('button', { name: 'Add an approval to For each Items' }));
-			expect(titles()).toEqual(['Find', 'Read it', 'Approval']);
+			await fireEvent.click(screen.getByRole('button', { name: 'Add a step to For each Items' }));
+			expect(titles()).toEqual(['Find', 'Read it', 'New step']);
 			await fireEvent.click(button('Undo'));
 			expect(titles()).toEqual(['Find', 'Read it']);
 			await fireEvent.click(button('Undo'));
@@ -2879,7 +2879,7 @@ describe('workflow editor page: the run on the graph (IMM-3213)', () => {
 
 		await startRun();
 		expect(screen.queryByRole('button', { name: 'Edit title: Plan it' })).toBeNull();
-		expect(screen.queryByRole('button', { name: '+ Add step' })).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Add a step' })).toBeNull();
 		expect(screen.queryByTestId('step-actions')).toBeNull();
 		expect(screen.queryByRole('button', { name: 'Add an input' })).toBeNull();
 		expect((tools().getByRole('button', { name: 'Undo' }) as HTMLButtonElement).disabled).toBe(true);
@@ -3537,25 +3537,107 @@ describe('workflow editor page: approval steps (IMM-3230)', () => {
 		await screen.findByRole('button', { name: 'Edit title: Sign off' });
 		expect(screen.queryByRole('note')).toBeNull();
 		expect(cardOf('Sign off').dataset.kind).toBe('approval');
-		expect(within(cardOf('Sign off')).getByTestId('step-kind').textContent?.trim()).toBe('Approval');
+		// IMM-3252: editable, its kind is the type selector's.
+		expect(within(cardOf('Sign off')).getByTestId('kind-trigger').textContent?.trim()).toBe('Approval');
 		expect(await screen.findByRole('button', { name: 'Run workflow' })).toBeTruthy();
 	});
 
-	it('adds a gate from + Approval, saved with its kind and answers; undo removes it and redo makes it again', async () => {
+	/** IMM-3252: picks a kind from a step's type selector. */
+	async function pickKind(title: string, kind: 'Regular step' | 'Approval gate' | 'Workflow step') {
+		await fireEvent.click(screen.getByRole('button', { name: new RegExp(`^Type of ${title}: `) }));
+		await fireEvent.click(screen.getByRole('menuitemradio', { name: kind }));
+	}
+	const kinds = (server: ReturnType<typeof workflowStepsServer>) => server.state().steps.map((s) => [s.name, s.kind]);
+	const linkNames = (server: ReturnType<typeof workflowStepsServer>) => {
+		const { steps, links } = server.state();
+		const name = (id: string | null) => (id === null ? 'End' : steps.find((s) => s.id === id)!.name);
+		return links.map((l) => `${name(l.from_step_id)} > ${name(l.to_step_id)}`).sort();
+	};
+
+	it("IMM-3252: '+' adds a regular step; its type selector makes it a gate, saved as a new step; undo makes it a step again and redo a gate", async () => {
 		const { server } = setup(false);
 		render(Page);
-		await fireEvent.click(await screen.findByRole('button', { name: '+ Approval' }));
-		await waitFor(() => expect(gates(server).map((s) => [s.name, s.answers!.map((a) => a.label)])).toEqual([['Approval', ['Approve', 'Request changes']]]));
-		const create = server.calls.find((c) => c[0] === 'create')!;
-		expect(create[1]).toMatchObject({ kind: 'approval', answers: [{ label: 'Approve' }, { label: 'Request changes' }] });
+		await fireEvent.click(await screen.findByRole('button', { name: 'Add a step' }));
+		await waitFor(() => expect(kinds(server)).toEqual([['Plan', 'prompt'], ['New step', 'prompt']]));
+		const made = server.state().steps[1].id;
+		await pickKind('New step', 'Approval gate');
+		await waitFor(() => expect(gates(server).map((s) => [s.name, s.answers!.map((a) => a.label)])).toEqual([['New step', ['Approve', 'Request changes']]]));
+		expect(server.state().steps.map((s) => s.id)).not.toContain(made);
+		expect(server.calls.find((c) => c[0] === 'create' && (c[1] as { kind: string }).kind === 'approval')![1]).toMatchObject({ kind: 'approval', answers: [{ label: 'Approve' }, { label: 'Request changes' }] });
 		// IMM-3230: linked after Plan.
 		expect(server.state().links.map((l) => [l.from_step_id, l.to_step_id])).toEqual([['a', gates(server)[0].id]]);
+		// The card is a gate now, with focus back on its selector.
+		expect(within(cardOf('New step')).getByTestId('kind-trigger').textContent?.trim()).toBe('Approval');
+		expect(document.activeElement).toBe(within(cardOf('New step')).getByTestId('kind-trigger'));
 
 		await fireEvent.click(button('Undo'));
-		await waitFor(() => expect(gates(server)).toEqual([]));
+		await waitFor(() => expect(kinds(server)).toEqual([['Plan', 'prompt'], ['New step', 'prompt']]));
+		await fireEvent.click(button('Undo'));
+		await waitFor(() => expect(kinds(server)).toEqual([['Plan', 'prompt']]));
 		await fireEvent.click(button('Redo'));
-		await waitFor(() => expect(gates(server).map((s) => s.kind)).toEqual(['approval']));
-		expect(screen.getByRole('button', { name: 'Edit title: Approval' })).toBeTruthy();
+		await fireEvent.click(button('Redo'));
+		await waitFor(() => expect(kinds(server)).toEqual([['Plan', 'prompt'], ['New step', 'approval']]));
+		expect(screen.getByRole('button', { name: 'Edit title: New step' })).toBeTruthy();
+	});
+
+	it('IMM-3252: a gate switched to a Workflow step keeps its links; one undo brings the gate back whole, message and shown outputs too', async () => {
+		const { server } = setup();
+		render(Page);
+		await screen.findByRole('button', { name: 'Edit title: Sign off' });
+		const links = ['Plan > Sign off', 'Sign off > Review'];
+		expect(linkNames(server)).toEqual(links);
+		await pickKind('Sign off', 'Workflow step');
+		await waitFor(() => expect(kinds(server)).toEqual([['Plan', 'prompt'], ['Sign off', 'sub_workflow'], ['Review', 'prompt']]));
+		expect(linkNames(server)).toEqual(links);
+		expect(server.state().steps[1]).toMatchObject({ prompt: '', output_fields: [], call_workflow_id: null });
+		expect(server.state().steps[1].answers!.map((a) => a.label)).toEqual(['Approve', 'Request changes']);
+		// A Workflow step is another card: focus is on its selector.
+		const wfCard = screen.getByTestId('workflow-step-card');
+		expect(document.activeElement).toBe(within(wfCard).getByTestId('kind-trigger'));
+
+		await fireEvent.click(button('Undo'));
+		await waitFor(() => expect(kinds(server)).toEqual([['Plan', 'prompt'], ['Sign off', 'approval'], ['Review', 'prompt']]));
+		expect(server.state().steps[1]).toMatchObject({ prompt: 'Ship {{issue}}?', show_outputs: ['steps.plan.output'] });
+		expect(linkNames(server)).toEqual(links);
+		await fireEvent.click(button('Redo'));
+		await waitFor(() => expect(kinds(server)[1]).toEqual(['Sign off', 'sub_workflow']));
+		expect(linkNames(server)).toEqual(links);
+		// Saved: nothing more is written without an edit.
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toMatch(/Saved/));
+		const writes = server.calls.length;
+		await new Promise((r) => setTimeout(r, 50));
+		expect(server.calls.length).toBe(writes);
+	});
+
+	it('IMM-3252: a switch whose link write fails leaves the old step and its links; Retry finishes it with nothing lost', async () => {
+		const { server } = setup();
+		render(Page);
+		await screen.findByRole('button', { name: 'Edit title: Sign off' });
+		server.failNext(new ApiError(500, 'POST'), 'link');
+		await pickKind('Sign off', 'Regular step');
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy());
+		// The new step is made; the old one, renamed out of its way, still holds every link.
+		expect(kinds(server)).toEqual([['Plan', 'prompt'], ['Replaced: Sign off', 'approval'], ['Review', 'prompt'], ['Sign off', 'prompt']]);
+		expect(linkNames(server)).toEqual(['Plan > Replaced: Sign off', 'Replaced: Sign off > Review']);
+		await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+		await waitFor(() => expect(kinds(server)).toEqual([['Plan', 'prompt'], ['Sign off', 'prompt'], ['Review', 'prompt']]));
+		expect(linkNames(server)).toEqual(['Plan > Sign off', 'Sign off > Review']);
+		expect(server.state().steps[1]).toMatchObject({ prompt: 'Ship {{issue}}?' });
+		expect(server.state().steps[1].answers!.map((a) => a.label)).toEqual(['Approve', 'Request changes']);
+	});
+
+	it('IMM-3252: the type selector is not offered in run mode', async () => {
+		setup();
+		render(Page);
+		await screen.findByRole('button', { name: 'Edit title: Sign off' });
+		expect(screen.getAllByTestId('kind-trigger')).toHaveLength(3);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Run workflow' }));
+		await fireEvent.input(await within(await screen.findByRole('alertdialog')).findByLabelText(/Issue/), { target: { value: 'IMM-1' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Start run' }));
+		await waitFor(() => expect(tools().getByRole('button', { name: 'Stop run' })).toBeTruthy());
+		await waitFor(() => expect(screen.queryByRole('button', { name: 'Edit title: Sign off' })).toBeNull());
+		expect(screen.queryByTestId('kind-trigger')).toBeNull();
+		expect(within(cardOf('Sign off')).getByTestId('step-kind').textContent?.trim()).toBe('Approval');
 	});
 
 	it('edits a gate’s answers with undo and redo, each saved', async () => {
@@ -4655,5 +4737,202 @@ describe('workflow editor page: outputs, Export YAML and the back link (IMM-3246
 		const back = screen.getByRole('link', { name: 'Back to workflows' });
 		expect(back.getAttribute('href')).toBe('/orgs/acme/workflows');
 		expect(back.closest('header')?.querySelector('h1')?.textContent).toBe('Issue flow');
+	});
+});
+
+describe('workflow editor page: yes/no and list-of-objects fields (IMM-3245)', () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		orgsMock.mockResolvedValue([acme]);
+		registry(vi.fn().mockResolvedValue(flow));
+		localStorage.clear();
+	});
+
+	const done = { name: 'done', label: 'Done', type: 'yes_no' as const, description: '' };
+	const issues = { name: 'issues', label: 'Issues', type: 'object_list' as const, description: 'Every open issue', fields: [{ name: 'id', label: 'Id', type: 'number' as const, description: '' }] };
+	function setup() {
+		const server = workflowStepsServer([step('a', 'Find', 0, { output_fields: [done, issues] })]);
+		stepsMock.mockReturnValue(server.steps);
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		return server;
+	}
+	const tools = () => within(screen.getByRole('group', { name: 'Editor' }));
+	const held = (server: ReturnType<typeof setup>) => server.state().steps[0].output_fields!;
+	const saved = () => waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+
+	it('loads a workflow with them editable (once read-only), and a save with no edit writes nothing', async () => {
+		const server = setup();
+		render(Page);
+		await screen.findByRole('button', { name: 'Edit field: Done, Yes/no' });
+		expect(screen.queryByRole('note')).toBeNull();
+		expect(screen.getByRole('button', { name: 'Edit field: Issues, List of objects' })).toBeTruthy();
+		expect(screen.getByRole('button', { name: 'Edit description of Issues' }).textContent).toBe('Every open issue');
+		await fireEvent.blur(window);
+		await new Promise((r) => setTimeout(r, 50));
+		expect(server.calls).toEqual([]);
+	});
+
+	it('adds a field of the objects and a description, saved with undo and redo, and reloads them', async () => {
+		const server = setup();
+		const { unmount } = render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Fields of each Issues item: 1 field' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a field to each Issues item' }));
+		const name = await screen.findByRole('textbox', { name: 'Name of a field of each Issues item' });
+		await fireEvent.input(name, { target: { value: 'Urgent' } });
+		await fireEvent.keyDown(name, { key: 'Enter' });
+		await fireEvent.change(screen.getByRole('combobox', { name: 'Type of Urgent' }), { target: { value: 'yes_no' } });
+		await fireEvent.blur(window);
+		await waitFor(() => expect(held(server)[1].fields).toEqual([issues.fields[0], { name: 'urgent', label: 'Urgent', type: 'yes_no', description: '' }]));
+		await saved();
+		await fireEvent.click(screen.getByRole('button', { name: 'Describe Done' }));
+		const box = screen.getByRole('textbox', { name: 'Description of Done' });
+		await fireEvent.input(box, { target: { value: 'Whether every issue is closed' } });
+		await fireEvent.blur(box);
+		await waitFor(() => expect(held(server)[0].description).toBe('Whether every issue is closed'));
+		await saved();
+
+		// Undo the description, then the type, then the add (its name with it: one entry); redo them all.
+		await fireEvent.click(tools().getByRole('button', { name: 'Undo' }));
+		await waitFor(() => expect(held(server)[0].description).toBe(''));
+		await fireEvent.click(tools().getByRole('button', { name: 'Undo' }));
+		await waitFor(() => expect(held(server)[1].fields!.map((f) => f.type)).toEqual(['number', 'text']));
+		await fireEvent.click(tools().getByRole('button', { name: 'Undo' }));
+		await waitFor(() => expect(held(server)[1].fields).toEqual(issues.fields));
+		for (let i = 0; i < 3; i++) await fireEvent.click(tools().getByRole('button', { name: 'Redo' }));
+		await waitFor(() => expect(held(server)[0].description).toBe('Whether every issue is closed'));
+		await waitFor(() => expect(held(server)[1].fields!.map((f) => [f.name, f.type])).toEqual([['id', 'number'], ['urgent', 'yes_no']]));
+		await saved();
+		unmount();
+
+		const writes = server.calls.length;
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Fields of each Issues item: 2 fields' }));
+		expect((screen.getByRole('combobox', { name: 'Type of Id' }) as HTMLSelectElement).value).toBe('number');
+		expect((screen.getByRole('combobox', { name: 'Type of Urgent' }) as HTMLSelectElement).value).toBe('yes_no');
+		expect(screen.getByRole('button', { name: 'Edit description of Done' }).textContent).toBe('Whether every issue is closed');
+		await fireEvent.blur(window);
+		await new Promise((r) => setTimeout(r, 50));
+		expect(server.calls.length).toBe(writes);
+	});
+
+	it('pauses saving on a list of objects with no field, in the server’s words, and saves once it has one', async () => {
+		const server = setup();
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Edit field: Done, Yes/no' }));
+		await fireEvent.keyDown(screen.getByRole('textbox', { name: 'Field name' }), { key: 'Escape' });
+		await fireEvent.click(within(screen.getByRole('toolbar', { name: 'Field Done' })).getByRole('button', { name: 'List of objects field' }));
+		await fireEvent.blur(window);
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Output field “Done”: a list of objects needs at least one field for the objects.'));
+		expect(server.calls).toEqual([]);
+		await fireEvent.click(screen.getByRole('button', { name: 'Add a field to each Done item' }));
+		const name = await screen.findByRole('textbox', { name: 'Name of a field of each Done item' });
+		await fireEvent.input(name, { target: { value: 'Step' } });
+		await fireEvent.keyDown(name, { key: 'Enter' });
+		await fireEvent.blur(window);
+		await waitFor(() => expect(held(server)[0]).toEqual({ name: 'done', label: 'Done', type: 'object_list', description: '', fields: [{ name: 'step', label: 'Step', type: 'text', description: '' }] }));
+	});
+});
+
+describe('workflow editor page: conditions on outputs (IMM-3244)', () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		orgsMock.mockResolvedValue([acme]);
+		registry(vi.fn().mockResolvedValue(flow));
+		localStorage.clear();
+	});
+
+	const YES = '00000000-0000-4000-8000-0000000032a1';
+	const NO = '00000000-0000-4000-8000-0000000032a2';
+	function setup() {
+		const server = workflowStepsServer([
+			step('a', 'Review', 0, { answers: [{ id: YES, label: 'Approved', condition: 'When it is fine' }, { id: NO, label: 'Rejected', condition: '' }] } as Partial<WorkflowStep>)
+		]);
+		stepsMock.mockReturnValue(server.steps);
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		return server;
+	}
+	const tools = () => within(screen.getByRole('group', { name: 'Editor' }));
+	const held = (server: ReturnType<typeof setup>) => server.state().steps[0].answers!.map((a) => a.condition);
+	const saved = () => waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+
+	it('shows a condition under its output, and a save with no edit writes nothing', async () => {
+		const server = setup();
+		render(Page);
+		const line = await screen.findByRole('button', { name: 'Edit when to pick Approved: When it is fine' });
+		expect(line.textContent).toBe('if When it is fine');
+		expect(screen.getByRole('button', { name: 'Add when to pick Rejected' })).toBeTruthy();
+		await fireEvent.blur(window);
+		await new Promise((r) => setTimeout(r, 50));
+		expect(server.calls).toEqual([]);
+	});
+
+	it('edits, adds and clears conditions, saved with undo and redo, and reloads them', async () => {
+		const server = setup();
+		const { unmount } = render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Edit when to pick Approved: When it is fine' }));
+		let box = screen.getByRole('textbox', { name: 'When to pick Approved' });
+		await fireEvent.input(box, { target: { value: 'When it looks good' } });
+		await fireEvent.blur(box);
+		await waitFor(() => expect(held(server)).toEqual(['When it looks good', '']));
+		await saved();
+		// The patch sends the answers by id, the changed condition only.
+		expect(server.calls.at(-1)).toEqual(['patch', 'a', { answers: [{ id: YES, label: 'Approved', condition: 'When it looks good' }, { id: NO, label: 'Rejected' }] }]);
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Add when to pick Rejected' }));
+		box = screen.getByRole('textbox', { name: 'When to pick Rejected' });
+		await fireEvent.input(box, { target: { value: 'When it is broken' } });
+		await fireEvent.keyDown(box, { key: 'Enter', ctrlKey: true });
+		await waitFor(() => expect(held(server)).toEqual(['When it looks good', 'When it is broken']));
+		await saved();
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit when to pick Approved: When it looks good' }));
+		box = screen.getByRole('textbox', { name: 'When to pick Approved' });
+		await fireEvent.input(box, { target: { value: '' } });
+		await fireEvent.blur(box);
+		await waitFor(() => expect(held(server)).toEqual(['', 'When it is broken']));
+		await saved();
+		expect(screen.queryByRole('button', { name: /^Edit when to pick Approved/ })).toBeNull();
+
+		// Undo the clear, the add and the edit; redo them all.
+		await fireEvent.click(tools().getByRole('button', { name: 'Undo' }));
+		await waitFor(() => expect(held(server)).toEqual(['When it looks good', 'When it is broken']));
+		await fireEvent.click(tools().getByRole('button', { name: 'Undo' }));
+		await waitFor(() => expect(held(server)).toEqual(['When it looks good', '']));
+		await fireEvent.click(tools().getByRole('button', { name: 'Undo' }));
+		await waitFor(() => expect(held(server)).toEqual(['When it is fine', '']));
+		expect(screen.getByRole('button', { name: 'Edit when to pick Approved: When it is fine' })).toBeTruthy();
+		for (let i = 0; i < 3; i++) await fireEvent.click(tools().getByRole('button', { name: 'Redo' }));
+		await waitFor(() => expect(held(server)).toEqual(['', 'When it is broken']));
+		await saved();
+		unmount();
+
+		const writes = server.calls.length;
+		render(Page);
+		expect((await screen.findByRole('button', { name: 'Edit when to pick Rejected: When it is broken' })).textContent).toBe('if When it is broken');
+		expect(screen.getByRole('button', { name: 'Add when to pick Approved' })).toBeTruthy();
+		await fireEvent.blur(window);
+		await new Promise((r) => setTimeout(r, 50));
+		expect(server.calls.length).toBe(writes);
+	});
+
+	it('pauses saving on a condition the server refuses, in its words, and saves once it is fixed', async () => {
+		const server = setup();
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Edit when to pick Approved: When it is fine' }));
+		let box = screen.getByRole('textbox', { name: 'When to pick Approved' });
+		await fireEvent.input(box, { target: { value: 'x'.repeat(1001) } });
+		expect(screen.getByRole('alert').textContent).toBe("An answer's condition must be at most 1000 characters.");
+		await fireEvent.blur(box);
+		await fireEvent.blur(window);
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain("Output “Approved”: an answer's condition must be at most 1000 characters."));
+		expect(server.calls).toEqual([]);
+		await fireEvent.click(screen.getByRole('button', { name: /^Edit when to pick Approved/ }));
+		box = screen.getByRole('textbox', { name: 'When to pick Approved' });
+		await fireEvent.input(box, { target: { value: 'x'.repeat(1000) } });
+		await fireEvent.blur(box);
+		await fireEvent.blur(window);
+		await waitFor(() => expect(held(server)).toEqual(['x'.repeat(1000), '']));
 	});
 });

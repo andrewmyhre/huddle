@@ -1,5 +1,6 @@
 import { ApiError } from '$lib/api';
 import { MAX_BODY_DEPTH } from '$lib/components/workflowEditor/flow';
+import { conditionProblem, DECLARATION_TOO_LARGE, goJSONBytes, MAX_DECLARATION_BYTES } from '$lib/components/workflowEditor/fieldRules';
 import type { OutputField } from '$lib/api/outputFields';
 import { overrideBounds, parseQuantity, type ResourceLimits } from '$lib/api/resourceLimits';
 import type { AnswerInput, StepFields, WorkflowStep, WorkflowStepsRegistry } from '$lib/api/workflowSteps';
@@ -20,7 +21,8 @@ type Body = Partial<StepFields> & { position?: number; group_id?: string | null;
  * its fields); a sent field naming an id that was never one of the step's answers is a 422; field names are unique in
  * the list as sent and answer labels unique ignoring case. As strict as the server on the rest too: at most 20 answers
  * and 20 fields, a label of 1 to 50 characters with no NUL, answer ids that are uuids and not listed twice; answer ids
- * it makes are uuids. Every write is in `calls`, and `failNext` makes the next one fail (IMM-3199: or the next of one kind, such as `patch`).
+ * it makes are uuids. IMM-3244: a condition at most 1000 characters once trimmed with no NUL, and a declaration of at
+ * most 60000 bytes as JSON. Every write is in `calls`, and `failNext` makes the next one fail (IMM-3199: or the next of one kind, such as `patch`).
  *
  * IMM-3190: links, join steps and groups as the server holds them (server/workflow_links.go, workflow_groups.go,
  * workflow_steps.go): step names unique ignoring case (409); a kind fixed at create, a join with no prompt, answers or
@@ -225,6 +227,12 @@ export function workflowStepsServer(
 	function settle(cur: WorkflowStep, body: Body, creating = false): WorkflowStep {
 		const before = (cur.answers ?? []).map((a) => a.id);
 		let answers = cur.answers ?? [];
+		// IMM-3244: as cleanStepAnswers, a condition sent is trimmed (null clears it), at most 1000 characters and no NUL.
+		const sentCondition = (c: string | null) => {
+			const why = conditionProblem(c ?? '');
+			if (why) throw refuse(why);
+			return (c ?? '').trim();
+		};
 		if (body.answers) {
 			if (body.answers.length > 20) throw refuse('a step may declare at most 20 answers');
 			const labels = new Set<string>();
@@ -240,23 +248,25 @@ export function workflowStepsServer(
 					listed.add(a.id);
 					const had = (cur.answers ?? []).find((x) => x.id === a.id);
 					if (!had) throw refuse('answer id is not one of the step’s');
-					return { id: a.id, label, condition: a.condition === undefined ? had.condition : (a.condition ?? '') };
+					return { id: a.id, label, condition: a.condition === undefined ? had.condition : sentCondition(a.condition) };
 				}
-				return { id: uuid(), label, condition: a.condition ?? '' };
+				return { id: uuid(), label, condition: a.condition === undefined ? '' : sentCondition(a.condition) };
 			});
 		}
 		const after = answers.map((a) => a.id);
 		let fields: OutputField[] = cur.output_fields ?? [];
 		if (body.output_fields) {
 			// As the server does: the list as sent is checked, before an answer removed takes its fields.
-			if (body.output_fields.length > 20) throw refuse('a step declares at most 20 output fields');
-			if (new Set(body.output_fields.map((f) => f.name)).size !== body.output_fields.length) throw refuse('output field names must be unique');
+			// IMM-3245: the server's cleanOutputFields, in its words: types, sub-fields, names, labels and limits.
+			const clean = cleanOutputFields(body.output_fields, refuse);
+			// IMM-3244: and its cap on the declaration as JSON.
+			if (goJSONBytes(clean) > MAX_DECLARATION_BYTES) throw refuse(DECLARATION_TOO_LARGE);
 			const known = new Set([...before, ...after]);
 			for (const f of body.output_fields) {
 				if (f.answer_id && !UUID.test(f.answer_id)) throw refuse(`output field ${f.name}: answer_id is not a uuid`);
 				if (f.answer_id && !known.has(f.answer_id)) throw refuse(`output field ${f.name}: answer_id is not one of the step's answers`);
 			}
-			fields = body.output_fields;
+			fields = clean;
 		}
 		fields = fields.filter((f) => !f.answer_id || after.includes(f.answer_id));
 		const next = { ...cur, answers, output_fields: fields } as WorkflowStep;
@@ -904,6 +914,56 @@ function cleanListPath(raw: string, refuse: (d: string) => ApiError): string {
 	if (isVariableName(p)) return p;
 	if (!p.startsWith('steps.') || !expressionOk(p)) throw refuse('list_path: the list path must look like steps.<step>.output.<field>, without braces');
 	return p;
+}
+
+/**
+ * IMM-3245: the server's cleanOutputFields (server/workflow_output_fields.go), each refusal in its words: at most 20
+ * fields; each a name `[a-z][a-z0-9_]*` of at most 40, a label of 1 to 100 characters and a description of at most 500
+ * once trimmed, no NUL, a name not declared twice; a type of text, number, yes_no, text_list or object_list; only an
+ * object_list has fields, at least 1 and at most 20, each with the same head rules, unique in the object, of type text,
+ * number, yes_no or text_list (no list of objects inside one). Returns the fields trimmed, as the server stores them.
+ */
+function cleanOutputFields(fields: OutputField[], refuse: (detail: string) => ApiError): OutputField[] {
+	const NAME = /^[a-z][a-z0-9_]*$/;
+	const len = (s: string) => Array.from(s).length;
+	const head = (where: string, f: { name: string; label: string; description?: string }) => {
+		const name = f.name.trim();
+		const label = f.label.trim();
+		const description = (f.description ?? '').trim();
+		if (name.length > 40 || !NAME.test(name)) throw refuse(`${where}: name "${name}" must be a lowercase letter, then lowercase letters, digits or underscores, at most 40 characters`);
+		if (label === '' || len(label) > 100) throw refuse(`${where}: the label must be 1 to 100 characters`);
+		if (len(description) > 500) throw refuse(`${where}: the description must be at most 500 characters`);
+		if (label.includes('\u0000') || description.includes('\u0000')) throw refuse(`${where}: must not contain a NUL character`);
+		return { name, label, description };
+	};
+	if (fields.length > 20) throw refuse('a step declares at most 20 output fields');
+	const seen = new Set<string>();
+	return fields.map((f, i) => {
+		const h = head(`output_fields[${i}]`, f);
+		const where = `output field "${h.name}"`;
+		if (seen.has(h.name)) throw refuse(`${where} is declared twice`);
+		seen.add(h.name);
+		if (!['text', 'number', 'yes_no', 'text_list', 'object_list'].includes(f.type)) throw refuse(`${where}: type must be one of text, number, yes_no, text_list, object_list`);
+		const { fields: subs, ...rest } = f;
+		const out: OutputField = { ...rest, ...h };
+		if (f.type !== 'object_list') {
+			if ((subs ?? []).length > 0) throw refuse(`${where}: only an object_list field has fields`);
+			return out;
+		}
+		if ((subs ?? []).length === 0) throw refuse(`${where}: a list of objects needs at least one field for the objects`);
+		if (subs!.length > 20) throw refuse(`${where}: an object has at most 20 fields`);
+		const subSeen = new Set<string>();
+		out.fields = subs!.map((x, j) => {
+			const sh = head(`${where} field ${j}`, x);
+			const sw = `${where} field "${sh.name}"`;
+			if (subSeen.has(sh.name)) throw refuse(`${sw} is declared twice`);
+			subSeen.add(sh.name);
+			if ((x.type as string) === 'object_list') throw refuse(`${sw}: a list of objects cannot hold another list of objects; declare it with fields of text, number, yes_no or text_list`);
+			if (!['text', 'number', 'yes_no', 'text_list'].includes(x.type)) throw refuse(`${sw}: type must be one of text, number, yes_no, text_list`);
+			return { name: sh.name, label: sh.label, type: x.type, description: sh.description };
+		});
+		return out;
+	});
 }
 
 /** The server's checkKindFields: a field the step's kind does not have is a 422. */

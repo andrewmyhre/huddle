@@ -7,11 +7,25 @@
 /**
  * One output node of a step: a name and a type. A step's output nodes together
  * are the structured output handed to its agent (the server's OutputField,
- * IMM-3176: text, number, and list as a list of text).
+ * IMM-3176: text, number, yes/no, list as a list of text, and IMM-3245 a list of objects).
  */
 import type { CalleeInput } from './inputMap';
 
-export type OutputType = 'text' | 'number' | 'list';
+export type OutputType = 'text' | 'number' | 'yes_no' | 'list' | 'object_list';
+
+/** IMM-3245: what a field of a list of objects may be: one level, so no list of objects (server validFieldType). */
+export type SubFieldType = Exclude<OutputType, 'object_list'>;
+
+/** IMM-3245: one field of each object of a list of objects (the server's OutputSubField). */
+export interface SubFieldDraft {
+	id: string;
+	label: string;
+	type: SubFieldType;
+	/** What the agent reads about it ('' or unset for none). */
+	description?: string;
+	/** The name it was saved under, kept when its label changes so references do not break. Unset until saved. */
+	name?: string;
+}
 
 export interface OutputFieldDraft {
 	id: string;
@@ -27,13 +41,32 @@ export interface OutputFieldDraft {
 	 * variable's name follows its label and undo brings an old name back. Unset: the saved name, else one from the label.
 	 */
 	name?: string;
+	/**
+	 * IMM-3245: what the agent reads about the field (the server's `description`, at most 500 characters). Unset keeps
+	 * the saved field's; '' clears it.
+	 */
+	description?: string;
+	/** IMM-3245: a list of objects' fields for each object. Kept through a change of type, so changing back restores them. */
+	fields?: SubFieldDraft[];
 }
 
-export const OUTPUT_TYPES: { value: OutputType; label: string; mark: string }[] = [
+/**
+ * The field types, with the glyph a field shows (IMM-3245: Yes/no `y/n` and List of objects `[{ }]`). `short` is the
+ * toolbar's word when the label is too long for it.
+ */
+export const OUTPUT_TYPES: { value: OutputType; label: string; mark: string; short?: string }[] = [
 	{ value: 'text', label: 'Text', mark: 'Aa' },
 	{ value: 'number', label: 'Number', mark: '#' },
-	{ value: 'list', label: 'List', mark: '[ ]' }
+	{ value: 'yes_no', label: 'Yes/no', mark: 'y/n' },
+	{ value: 'list', label: 'List', mark: '[ ]' },
+	{ value: 'object_list', label: 'List of objects', mark: '[{ }]', short: 'Objects' }
 ];
+
+/** IMM-3245: the types a field of a list of objects may take. */
+export const SUB_FIELD_TYPES = OUTPUT_TYPES.filter((t): t is (typeof OUTPUT_TYPES)[number] & { value: SubFieldType } => t.value !== 'object_list');
+
+/** IMM-3245: a list of each type a for-each may run over (the server's text_list and object_list). */
+export const isListField = (t: OutputType): boolean => t === 'list' || t === 'object_list';
 
 /**
  * One way a step can end, with the fields it hands on then (IMM-3196). The agent picks exactly one outcome per run.
@@ -49,6 +82,11 @@ export interface Outcome {
 	 * tidyOutcomes never makes it implicit, so a saved answer called Done keeps its id and its condition.
 	 */
 	saved?: boolean;
+	/**
+	 * IMM-3244: a named outcome's answer condition, the text telling the agent when to pick it ('' is none), as loaded
+	 * or edited. Unset is never set: a new outcome sends none, so a saved answer keeps what the server holds.
+	 */
+	condition?: string;
 	/** IMM-3237: where the flow goes when this named outcome is picked (see Then). Unset is `next`. */
 	then?: Then;
 }
@@ -483,6 +521,57 @@ export function addApproval(flow: Flow, scope: Scope = null): Flow {
 	}));
 }
 
+/** IMM-3252: what a step card can be switched to: a regular (prompt) step, an approval gate, or a Workflow step. */
+export type CardKind = 'prompt' | StepKind;
+
+/** IMM-3252: a step's card kind; unset is a regular (prompt) step. */
+export const cardKindOf = (step: StepNode): CardKind => step.kind ?? 'prompt';
+
+/** IMM-3252: the type selector's choices, in its order: the short label on the card and the menu's words. */
+export const CARD_KINDS: { value: CardKind; label: string; menu: string }[] = [
+	{ value: 'prompt', label: 'Step', menu: 'Regular step' },
+	{ value: 'approval', label: 'Approval', menu: 'Approval gate' },
+	{ value: 'workflow', label: 'Workflow', menu: 'Workflow step' }
+];
+
+/**
+ * IMM-3252: the flow with one step switched to another kind, under the same editor id (so selection, undo and the run
+ * view follow it; the save replaces the server step, whose kind is fixed at create: see planSave). Kept where the new
+ * kind has it: the title, yield and place; the prompt between a prompt step and a gate (its message); the named
+ * outcomes, answers and Workflow answers as one another (ids, labels and targets), and fields where the kind takes
+ * them: a gate's shared fields gather every outcome's fields, and a gate's fields go back onto a prompt step's first
+ * answer (a prompt step with answers has no shared fields). Dropped: settings (prompt only), the call and mapping
+ * (Workflow only), shown outputs (gate only), and every field on a Workflow step (the server refuses them there). A
+ * gate needs an answer, so one made from a step with none starts with Approve and Request changes; a gate has no Any
+ * route of its own, so a step's own target goes onto each answer that has none. A Repeat whose until is gone takes the
+ * step's first answer, as addRepeat does. Unchanged for an unknown step or the kind it is already.
+ */
+export function switchKind(flow: Flow, stepId: string, to: CardKind): Flow {
+	const step = steps(flow).find((s) => s.id === stepId);
+	if (!step || cardKindOf(step) === to) return flow;
+	const from = cardKindOf(step);
+	const named = step.outcomes.filter((o) => o.label !== null).map((o) => ({ ...o, fields: [] as OutputFieldDraft[] }));
+	const base = { id: step.id, title: step.title, ...(step.yield ? { yield: true } : {}) };
+	const own = step.then !== undefined && step.then !== 'next' ? { then: step.then } : {};
+	let next: StepNode;
+	if (to === 'approval') {
+		const answers = named.length > 0 ? named : GATE_ANSWERS.map((label) => newOutcome(label));
+		const routed = own.then ? answers.map((o) => (o.then ? o : { ...o, then: own.then })) : answers;
+		next = { ...base, prompt: from === 'prompt' ? step.prompt : '', kind: 'approval', outcomes: routed, showOutputs: [], gateFields: fieldsOf(step) };
+	} else if (to === 'workflow') {
+		next = { ...base, prompt: '', outcomes: named, kind: 'workflow', callWorkflowId: null, inputMap: {}, ...own };
+	} else {
+		const shared = step.gateFields ?? [];
+		const outcomes = shared.length === 0 ? named : named.length > 0 ? named.map((o, i) => (i === 0 ? { ...o, fields: shared } : o)) : [{ ...newOutcome(null), fields: shared }];
+		next = { ...base, prompt: from === 'approval' ? step.prompt : '', outcomes, ...own };
+	}
+	let rows = mapRows(flow.rows, (r) => (r.steps.some((s) => s.id === stepId) ? { ...r, steps: r.steps.map((s) => (s.id === stepId ? next : s)) } : r));
+	const row = allRows(rows).find((r) => r.steps.some((s) => s.id === stepId))!;
+	const first = next.outcomes.find((o) => o.label !== null);
+	if (row.repeat && repeatLast(row)?.id === stepId && !untilOf(row)) rows = mapRows(rows, (r) => (r.id === row.id ? { ...r, repeat: { untilOutcomeId: first?.id ?? null } } : r));
+	return fixTargets({ rows });
+}
+
 /**
  * IMM-3224: why a step or a row may not move to a target, in the person's words, or null. A for-each never goes into
  * its own body, and bodies nest at most MAX_BODY_DEPTH deep. A step can always move: only a for-each adds a level.
@@ -655,6 +744,11 @@ export function newField(): OutputFieldDraft {
 	return { id: `field-${++fieldSeq}`, label: '', type: 'text' };
 }
 
+/** IMM-3245: a new field of a list of objects, text, named '' until it is named. */
+export function newSubField(): SubFieldDraft {
+	return { id: `sub-${++fieldSeq}`, label: '', type: 'text' };
+}
+
 let outcomeSeq = 0;
 /** A new outcome: no fields yet, and named '' until it is named (IMM-3196). */
 export function newOutcome(label: string | null = ''): Outcome {
@@ -708,7 +802,7 @@ export function forEachSource(flow: Flow, row: Row): { step: StepNode; field: Ou
 	// A list field in any of the step's outcomes (IMM-3196).
 	const outcome = step?.outcomes.find((o) => o.fields.some((f) => f.id === row.forEach!.fieldId));
 	const field = outcome?.fields.find((f) => f.id === row.forEach!.fieldId);
-	return step && outcome && field && field.type === 'list' ? { step, field, outcome } : null;
+	return step && outcome && field && isListField(field.type) ? { step, field, outcome } : null;
 }
 
 /**
@@ -723,7 +817,7 @@ export function forEachWarning(flow: Flow, row: Row): string | null {
 
 /** Whether a for-each may run over a step's field (IMM-3191): a list of the implicit outcome, there whatever happens. */
 export const canForEach = (step: StepNode, fieldId: string): boolean =>
-	step.outcomes.some((o) => o.label === null && o.fields.some((f) => f.id === fieldId && f.type === 'list'));
+	step.outcomes.some((o) => o.label === null && o.fields.some((f) => f.id === fieldId && isListField(f.type)));
 
 /** Every name a step or a for-each of the flow holds, lower-cased: the server's step names are unique ignoring case. */
 const takenNames = (flow: Flow) => new Set([...steps(flow).map((s) => s.title.trim()), ...allRows(flow.rows).flatMap((r) => (r.forEach ? [r.forEach.name] : []))].map((n) => n.toLowerCase()));
