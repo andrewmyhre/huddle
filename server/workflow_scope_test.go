@@ -1,0 +1,157 @@
+package server
+
+import (
+	"strings"
+	"testing"
+)
+
+// Per-scope graph validation and the for-each body warnings (IMM-3218, ADR
+// 0006 section 3.8).
+
+// bstep builds a checker step in the body of parent ("" for top level).
+func bstep(id, name, kind, parent string) graphStep {
+	return graphStep{ID: id, Name: name, Kind: kind, Parent: parent}
+}
+
+func TestValidateGraphScopes(t *testing.T) {
+	t.Parallel()
+	listed := func(s graphStep) graphStep {
+		s.OutputFields = []OutputField{
+			{Name: "issues", Type: fieldObjectList, Fields: []OutputSubField{{Name: "id", Type: fieldText}, {Name: "tags", Type: fieldTextList}}},
+			{Name: "names", Type: fieldTextList},
+		}
+		return s
+	}
+	each := func(id, name, parent, list string) graphStep {
+		s := bstep(id, name, kindForEach, parent)
+		s.ListPath = list
+		return s
+	}
+	called := func(s graphStep) graphStep {
+		s.CallWorkflow, s.Callee = "w2", &graphCallee{Name: "Leaf", Inputs: []WorkflowDeclaredInput{{Name: "x"}}}
+		return s
+	}
+	sub := func(id, name, parent string, m map[string]string) graphStep {
+		s := called(bstep(id, name, kindSubWorkflow, parent))
+		s.InputMap = m
+		return s
+	}
+	split := listed(bstep("s", "Split", "", ""))
+	topLinks := []graphLink{{"s", "", "f"}}
+	for _, c := range []struct {
+		name  string
+		steps []graphStep
+		links []graphLink
+		want  string
+	}{
+		{"a body is its own scope: no unreachable body steps",
+			[]graphStep{split, each("f", "Each", "", "steps.split.output.issues"), bstep("p", "Plan", "", "f"), bstep("b", "Build", "", "f")},
+			append(topLinks, graphLink{"p", "", "b"}), ""},
+		{"an unlinked body step is unreachable from the body's start",
+			[]graphStep{split, each("f", "Each", "", "steps.split.output.issues"), bstep("p", "Plan", "", "f"), bstep("b", "Build", "", "f")},
+			topLinks, "unreachable/b"},
+		{"a body loop with no way out",
+			[]graphStep{split, each("f", "Each", "", "steps.split.output.issues"), bstep("p", "Plan", "", "f"), bstep("b", "Build", "", "f")},
+			append(topLinks, graphLink{"p", "", "b"}, graphLink{"b", "", "p"}), "no_exit/p no_exit/b"},
+		{"a join in a body without a split",
+			[]graphStep{split, each("f", "Each", "", "steps.split.output.issues"), bstep("p", "Plan", "", "f"), bstep("j", "J", kindJoin, "f")},
+			append(topLinks, graphLink{"p", "", "j"}), "join_without_split/j"},
+		{"a for-each with neither body nor callee", []graphStep{split, each("f", "Each", "", "steps.split.output.issues")}, topLinks, "empty_body/f"},
+		{"a for-each with both", []graphStep{split, called(each("f", "Each", "", "steps.split.output.issues")), bstep("p", "Plan", "", "f")}, topLinks, "body_and_call/f"},
+		{"a crossing link", []graphStep{split, each("f", "Each", "", "steps.split.output.issues"), bstep("p", "Plan", "", "f")},
+			append(topLinks, graphLink{"s", "", "p"}), "cross_scope_link/s"},
+		{"a top-level template names a body step",
+			[]graphStep{split, each("f", "Each", "", "steps.split.output.issues"), bstep("p", "Plan", "", "f"), sub("u", "Use", "", map[string]string{"x": "{{steps.plan.answer}}"})},
+			append(topLinks, graphLink{"f", "", "u"}), "body_step_ref/u"},
+		{"a body template names an outer step and a body step",
+			[]graphStep{split, each("f", "Each", "", "steps.split.output.issues"), bstep("p", "Plan", "", "f"), sub("u", "Use", "f", map[string]string{"x": "{{steps.split.output.names}} {{steps.plan.answer}} {{item.id}} {{item_index}}"})},
+			append(topLinks, graphLink{"p", "", "u"}), ""},
+		{"the same name in two scopes is not ambiguous",
+			[]graphStep{split, each("f", "Each", "", "steps.split.output.issues"), bstep("p", "Split", "", "f"), sub("u", "Use", "f", map[string]string{"x": "{{steps.split.answer}}"})},
+			append(topLinks, graphLink{"p", "", "u"}), ""},
+		{"item.<path> and item_index at the top level",
+			[]graphStep{split, sub("u", "Use", "", map[string]string{"x": "{{item.id}}"}), sub("v", "Index", "", map[string]string{"x": "{{item_index}}"})},
+			[]graphLink{{"s", "", "u"}, {"u", "", "v"}}, "item_outside_body/u item_outside_body/v"},
+		{"a top-level for-each over item.<path>",
+			[]graphStep{split, called(each("f", "Each", "", "item.tags"))}, topLinks, "item_outside_body/f"},
+		{"bare item and a call-form mapping are not item_outside_body",
+			[]graphStep{split, sub("u", "Use", "", map[string]string{"x": "{{item}}"}), func() graphStep {
+				s := called(each("f", "Each", "", "steps.split.output.names"))
+				s.InputMap = map[string]string{"x": "{{item.id}}"}
+				return s
+			}()},
+			[]graphLink{{"s", "", "u"}, {"u", "", "f"}}, ""},
+		{"a nested for-each over a list field of the item",
+			[]graphStep{split, each("f", "Each", "", "steps.split.output.issues"), called(each("g", "Tags", "f", "item.tags"))}, topLinks, ""},
+		{"a nested for-each over an unknown field of the item",
+			[]graphStep{split, each("f", "Each", "", "steps.split.output.issues"), called(each("g", "Tags", "f", "item.nope"))}, topLinks, "unknown_field/g"},
+		{"a nested for-each over a text field of the item",
+			[]graphStep{split, each("f", "Each", "", "steps.split.output.issues"), called(each("g", "Tags", "f", "item.id"))}, topLinks, "not_a_list/g"},
+		{"an item of a text list is not checked",
+			[]graphStep{split, each("f", "Each", "", "steps.split.output.names"), called(each("g", "Tags", "f", "item.nope"))}, topLinks, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := kindsOf(validateGraph(c.steps, c.links)); got != c.want {
+				t.Errorf("warnings = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+func TestValidateGraphDeepBody(t *testing.T) {
+	t.Parallel()
+	// Five nested for-eaches, each holding the next; the fifth holds a step.
+	var steps []graphStep
+	parent := ""
+	for _, id := range []string{"f1", "f2", "f3", "f4", "f5"} {
+		steps = append(steps, graphStep{ID: id, Name: id, Kind: kindForEach, ListPath: "steps.x.output.l", Parent: parent})
+		parent = id
+	}
+	steps = append(steps, graphStep{ID: "leaf", Name: "Leaf", Parent: "f5"})
+	var deep []string
+	for _, w := range validateGraph(steps, nil) {
+		switch w.Kind {
+		case warnDeepBody:
+			deep = append(deep, w.StepID)
+		case warnUnreachable, warnEmptyBody, warnMissingWorkflow:
+			t.Errorf("unexpected %s on %s", w.Kind, w.StepID)
+		}
+	}
+	// f5's body is the fifth level.
+	if strings.Join(deep, ",") != "f5" {
+		t.Errorf("deep_body on %v, want f5", deep)
+	}
+	// Four levels are fine.
+	if ws := validateGraph(steps[:4], nil); strings.Contains(kindsOf(ws), warnDeepBody) {
+		t.Errorf("four levels warn: %s", kindsOf(ws))
+	}
+}
+
+func TestBlockingWarningsOfBodies(t *testing.T) {
+	t.Parallel()
+	var all []GraphWarning
+	for _, k := range []string{warnCrossScopeLink, warnEmptyBody, warnBodyAndCall, warnBodyStepRef, warnItemOutsideBody, warnDeepBody} {
+		all = append(all, GraphWarning{Kind: k})
+	}
+	if got := kindsOf(blockingWarnings(all)); got != "cross_scope_link/ empty_body/ body_and_call/" {
+		t.Errorf("blocking = %q", got)
+	}
+}
+
+func TestForEachListPathTakesItem(t *testing.T) {
+	t.Parallel()
+	for _, ok := range []string{"steps.split.output.issues", "item.tags", "item.a.0"} {
+		if _, err := cleanListPath(ok); err != nil {
+			t.Errorf("%q: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"item", "item_index", "items.x", "{{item.x}}", "item.-x"} {
+		if _, err := cleanListPath(bad); err == nil {
+			t.Errorf("%q is accepted", bad)
+		}
+	}
+	// Elsewhere a path still names a step.
+	if _, err := parseListPath("item.tags"); err == nil {
+		t.Error("parseListPath takes item.<path>")
+	}
+}

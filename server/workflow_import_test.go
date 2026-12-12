@@ -363,7 +363,7 @@ func TestWorkflowExportOfADeletedCalleeImportsWithoutAnEmptyName(t *testing.T) {
 		t.Fatalf("export names a callee:\n%s", data)
 	}
 	// The API allows a called-workflow-less step (a deleted callee leaves
-	// null, and the graph warns missing_workflow), so the file is accepted.
+	// null, and the graph warns missing_workflow or empty_body), so the file is accepted.
 	if _, probs := ImportWorkflowYAML(data); len(probs) != 0 {
 		t.Fatalf("problems %v", probs)
 	}

@@ -256,10 +256,10 @@ The issue's "a workflow whose branch does not reach End cannot be saved" was rel
 
 | warning | meaning |
 |---|---|
-| `unreachable` | no path from the first step (position 0) reaches the step |
+| `unreachable` | no path from the first step of the step's scope reaches the step (the lowest top-level step, or a body's lowest body step) |
 | `no_exit` | no path from the step reaches an output that ends the run: **a loop with no way out**, where every output of every step in a cycle points back into it (or leads into one) |
 | `no_steps` | the workflow has no step, so nowhere to start |
-| `missing_workflow` | a sub-workflow or for-each step has no called workflow (never set, or deleted). **Blocks a run.** |
+| `missing_workflow` | a sub-workflow step has no called workflow (never set, or deleted). **Blocks a run.** A for-each in that state has `empty_body` instead |
 | `no_list_path` | a for-each step has no list path. **Blocks a run.** |
 | `missing_input` | a required input of the called workflow has no mapping (or a blank one). **Blocks a run.** |
 | `undeclared_input` | the mapping names an input the called workflow does not declare. **Blocks a run.** |
@@ -270,6 +270,14 @@ The issue's "a workflow whose branch does not reach End cannot be saved" was rel
 | `ambiguous_step_ref` | it names a step name that two steps share as a slug |
 | `unknown_field` | an input mapping or list path reads a field a prompt step that declares outputs does not declare (IMM-3176) |
 | `not_a_list` | a for-each list path names a declared field that is not a list (IMM-3176) |
+| `cross_scope_link` | a link joins steps in different scopes (an older row: the link routes refuse one). **Blocks a run.** |
+| `empty_body` | a for-each has neither body steps nor a called workflow (never set, or deleted). **Blocks a run.** |
+| `body_and_call` | a for-each has both body steps and a called workflow. **Blocks a run.** |
+| `body_step_ref` | a template names a step inside a for-each body it is not in; the value is empty (read the for-each's output instead) |
+| `item_outside_body` | a top-level template uses `{{item.<path>}}` or `{{item_index}}`, or a top-level for-each runs over `item.<path>`: the value is empty. A for-each's own mapping (the call form) runs per item, and a bare `{{item}}` there reads the input named `item`, so neither warns |
+| `deep_body` | for-each bodies nest more than 4 deep: each body item is a child run, and a run tree has 5 depth levels |
+
+**Scopes (IMM-3218, ADR 0006 section 3.8).** The graph checks run once per scope: the top level, and each for-each body as its own graph. A body starts at its lowest-positioned step, so `unreachable`, `no_exit` (in a body: the item can never end), the join warnings and splits keep their meaning inside it, and body steps are never unreachable from the top level. A step name in a template resolves in the scope of the step that uses it, then in each enclosing scope out to the top level: two steps of one name in different scopes are not ambiguous, and a name found only in a body the step is not in is `body_step_ref`. In a body a for-each's list path may be `item.<path>`; when the enclosing for-each runs over a declared `object_list`, `unknown_field` and `not_a_list` check the path against its fields.
 
 A split is an output with two or more links. The warnings of the kinds are computed against the live called workflows on the links list, and against the snapshot's called workflows at start (below). The typed warnings `unknown_field` and `not_a_list` came with declared step outputs (IMM-3176); `missing_output_source` and `gate_without_answers` come with the issues that add what they check.
 
@@ -402,7 +410,7 @@ A run is one execution of an organization's workflow **in a project**. The route
 
 **Start** takes `workflow_id` and `inputs` (name to string). It is 404 for a workflow of another organization than the project's (the query joins the two). It is **422**, storing nothing, for:
 
-- a workflow with a `no_exit` warning (a loop with no way out), or with no steps (`no_steps`), or with a `missing_workflow`, `no_list_path`, `missing_input` or `undeclared_input` warning, in the workflow or in any workflow it can call (the message then says `in workflow "X"`): the warnings come back as details of the error, with location `kind:step_id`. An `unreachable` step does not stop a run (see *Links*);
+- a workflow with a `no_exit` warning (a loop with no way out), or with no steps (`no_steps`), or with a `missing_workflow`, `no_list_path`, `missing_input`, `undeclared_input`, `gate_without_answers`, `cross_scope_link`, `empty_body` or `body_and_call` warning, in any scope of the workflow or of any workflow it can call (the message then says `in workflow "X"`): the warnings come back as details of the error, with location `kind:step_id`. An `unreachable` step does not stop a run (see *Links*);
 - an input the workflow does not declare;
 - a required input that is missing or blank;
 - a value over 10000 characters, or a NUL character.
