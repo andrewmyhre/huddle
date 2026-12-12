@@ -52,7 +52,7 @@
 </script>
 
 <div class="fe-body" data-testid="foreach-body">
-	{#if warning}<p class="fe-warning" role="alert">{warning} A for-each runs whatever outcome is chosen, so it needs a list every outcome has.</p>{/if}
+	{#if warning}<p class="fe-warning" role="alert">{warning} A for-each runs whatever output is chosen, so it needs a list every output has.</p>{/if}
 	<!-- IMM-3224 (ADR 0006 3.6): once picked, the call form reads as the body's one Workflow step, which yields. IMM-3227: one
 	     CallPanel throughout, so New workflow…'s message outlives the pick it makes. -->
 	<div class:call-card={fe.workflowId !== null} data-testid={fe.workflowId ? 'call-card' : undefined}>

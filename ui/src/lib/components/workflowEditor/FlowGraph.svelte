@@ -114,13 +114,15 @@
 	 *
 	 * IMM-3238: each outcome, answer or step's own route that leads somewhere other than next is drawn over the graph
 	 * (branches.ts): a forward jump runs down a lane on the right of its scope into the target row's right edge, a loop
-	 * back up a lane on the left into its left edge, and End is a short stub with a bar at the outcome row. Lanes sit
-	 * outside the widest row of the scope, one per connector where spans touch, so they never cross a card; a source in
-	 * the middle of a sequential group leaves through the gap under its row. A for-each body's lanes run inside its
-	 * frame, which widens for them, and its outer scope's lanes outside it. Each is labelled with its outcome's name.
-	 * On a phone, or when the lanes do not fit beside the cards, nothing is drawn: the chip on the row ("→ Plan") says
-	 * it. Hovering a connector or a chip highlights the target card; in run mode the route taken is highlighted.
-	 * Nothing is drawn without `onthen` (a flow the editor can't build is read-only and its routes unknown).
+	 * back up a lane on the left into its left edge, and End is a short stub with a bar beside the card. IMM-3250: each
+	 * starts at its output node (OutputNode, centred under the output's label and fields) and runs out sideways past the
+	 * card's edge. Lanes sit outside the widest row of the scope, one per connector where spans touch, so they never
+	 * cross a card; a source in the middle of a sequential group leaves through the gap under its row. A for-each body's
+	 * lanes run inside its frame, which widens for them, and its outer scope's lanes outside it. Each is labelled with
+	 * its outcome's name. On a phone, or when the lanes do not fit beside the cards, nothing is drawn: each node says its
+	 * target as text ("→ Plan", BranchView `textTargets`). Hovering a connector or a node highlights the target card; in
+	 * run mode the route taken is highlighted. Nothing is drawn without `onthen` (a flow the editor can't build is
+	 * read-only and its routes unknown).
 	 */
 	let {
 		flow,
@@ -143,8 +145,7 @@
 		calls,
 		readonly = false,
 		run,
-		phone = false,
-		quietNext = false
+		phone = false
 	}: {
 		flow: Flow;
 		/** IMM-3201: `unnamed` as StepCard's. */
@@ -168,8 +169,9 @@
 		/** Give a Repeat's last step the outcomes Done and Try again and pick Done, as one edit (IMM-3194, giveRepeatOutcomes). */
 		ongiveoutcomes: (rowId: string) => void;
 		/**
-		 * IMM-3237: a target picked for a step's named outcome, or (null) its own output. With it each card shows its then
-		 * selects (disabled while `readonly`); unset (a flow the editor can't build), none: they would say Next untruly.
+		 * IMM-3237: a target picked for a step's named outcome, or (null) its own output. IMM-3250: with it each output
+		 * node says where it goes and (unless `readonly`) has a target menu; unset (a flow the editor can't build), its
+		 * nodes say nothing of targets: they would say Next untruly.
 		 */
 		onthen?: (stepId: string, outcomeId: string | null, then: Then) => void;
 		/**
@@ -187,16 +189,11 @@
 		readonly?: boolean;
 		/** IMM-3213: the run shown on the graph (run mode); the page sets `readonly` with it. */
 		run?: GraphRun;
-		/** IMM-3238: phone width: branches show as chips on their rows, with no lanes drawn. */
+		/** IMM-3238: phone width: no lanes drawn; IMM-3250: each output node says its target as text. */
 		phone?: boolean;
-		/**
-		 * IMM-3238: show a card's dim "Then: Next" links only while the card is hovered or has focus. Off (always shown)
-		 * until the owner decides; turning it on is this default or the page passing it.
-		 */
-		quietNext?: boolean;
 	} = $props();
 
-	/** IMM-3238: the hovered target and the routes a run took, shared with each card's then controls. */
+	/** IMM-3238: the hovered target and the routes a run took, shared with each card's output nodes (IMM-3250). */
 	const branchView = new BranchView();
 	setContext(BRANCHES, branchView);
 	let wrap: HTMLDivElement | undefined = $state();
@@ -211,8 +208,12 @@
 	/** IMM-3238: a branch as drawn: its line, its head (an arrow, or End's bar), and its label's place. */
 	type Drawn = { b: Branch; line: string; head: string; lx: number; ly: number; anchor: 'start' | 'end'; end: boolean };
 	let drawn = $state<Drawn[]>([]);
-	/** IMM-3238: the lanes would not fit beside the cards; the chips say where each goes. */
+	/** IMM-3238: the lanes would not fit beside the cards; IMM-3250: the output nodes say where each goes. */
 	let cramped = $state(false);
+
+	$effect(() => {
+		branchView.textTargets = phone || cramped;
+	});
 
 	const LANE = 10;
 	const ROOM = 12;
@@ -271,9 +272,10 @@
 			const sy = (s.top + s.bottom) / 2;
 			if (b.kind === 'end') {
 				const x = c.right;
-				// Labelled with the outcome's name, "End" kept as the marker; shown only for the last card of its row, where
-				// it has room. A step in the middle of a group carries it on its chip instead (ThenControl's title).
-				out.push({ b, line: `M${x} ${sy}h${ROOM}`, head: `M${x + ROOM} ${sy - 5}v10`, lx: x + ROOM + 4, ly: sy + 4, anchor: 'start', end: c.right >= lastRight - 2 });
+				// IMM-3250: from the node out past the card's right edge. Labelled with the outcome's name, "End" kept as the
+				// marker; shown only for the last card of its row, where it has room. A step in the middle of a group carries
+				// it on its node instead (its accessible name and tooltip).
+				out.push({ b, line: `M${s.right} ${sy}H${x + ROOM}`, head: `M${x + ROOM} ${sy - 5}v10`, lx: x + ROOM + 4, ly: sy + 4, anchor: 'start', end: c.right >= lastRight - 2 });
 				continue;
 			}
 			const target = rowEls.find((el) => el.dataset.rowId === b.targetRow);
@@ -289,13 +291,14 @@
 				if (base.width > 0 && lane > base.width - 2) fits = false;
 				if (frame && lane > frame.right - 2) fits = false;
 				const exit = c.right < lastRight - 2 ? `h6V${r.bottom + EXIT + b.lane * EXIT}` : '';
-				out.push({ b, line: `M${c.right} ${sy}${exit}H${lane}V${ty}H${t.right}`, head: `M${t.right} ${ty}l7 -4v8z`, lx: c.right + 4, ly: sy - 4, anchor: 'start', end: false });
+				// IMM-3250: from the node's right side, out past the card's edge.
+				out.push({ b, line: `M${s.right} ${sy}H${c.right}${exit}H${lane}V${ty}H${t.right}`, head: `M${t.right} ${ty}l7 -4v8z`, lx: c.right + 4, ly: sy - 4, anchor: 'start', end: false });
 			} else {
 				const lane = Math.min(...boxes.map((x) => x.left)) - ROOM - b.lane * LANE;
 				if (base.width > 0 && lane < 2) fits = false;
 				if (frame && lane < frame.left + 2) fits = false;
 				const exit = c.left > firstLeft + 2 ? `h-6V${r.bottom + EXIT + b.lane * EXIT + EXIT / 2}` : '';
-				out.push({ b, line: `M${c.left} ${sy}${exit}H${lane}V${ty}H${t.left}`, head: `M${t.left} ${ty}l-7 -4v8z`, lx: c.left - 4, ly: sy - 4, anchor: 'end', end: false });
+				out.push({ b, line: `M${s.left} ${sy}H${c.left}${exit}H${lane}V${ty}H${t.left}`, head: `M${t.left} ${ty}l-7 -4v8z`, lx: c.left - 4, ly: sy - 4, anchor: 'end', end: false });
 			}
 		}
 		cramped = !fits;
@@ -569,7 +572,7 @@
 			aria-label={fe
 				? `For each item of ${listName}`
 				: rp
-					? `Repeat of ${row.steps.length} ${row.steps.length === 1 ? 'step' : 'steps'} until ${until?.label || 'an outcome is picked'}, then back to ${row.steps[0]?.title || UNTITLED}`
+					? `Repeat of ${row.steps.length} ${row.steps.length === 1 ? 'step' : 'steps'} until ${until?.label || 'an output is picked'}, then back to ${row.steps[0]?.title || UNTITLED}`
 					: group
 						? `${mode === 'parallel' ? 'Parallel' : 'Sequential'} group of ${row.steps.length} steps`
 						: undefined}
@@ -654,7 +657,7 @@
 							<div class="start">Start</div>
 						</li>
 						{#if body.length > 0}
-							{#if warning}<li class="fe-note"><p class="fe-warning" role="alert">{warning} A for-each runs whatever outcome is chosen, so it needs a list every outcome has.</p></li>{/if}
+							{#if warning}<li class="fe-note"><p class="fe-warning" role="alert">{warning} A for-each runs whatever output is chosen, so it needs a list every output has.</p></li>{/if}
 							{@render rowItems(body, row.id, depth + 1)}
 						{:else}
 							{#if !callForm && !readonly}
@@ -677,13 +680,13 @@
 					<span>Repeat until</span>
 					{#if choices.length > 0}
 						<select aria-label="Repeat until" value={until?.id ?? ''} disabled={readonly} onchange={(e) => onrowchange(row.id, { repeat: { untilOutcomeId: e.currentTarget.value || null } })}>
-							{#if !until}<option value="" disabled>pick an outcome</option>{/if}
-							{#each choices as o (o.id)}<option value={o.id}>{o.label?.trim() || 'Unnamed outcome'}</option>{/each}
+							{#if !until}<option value="" disabled>pick an output</option>{/if}
+							{#each choices as o (o.id)}<option value={o.id}>{o.label?.trim() || 'Unnamed output'}</option>{/each}
 						</select>
 					{:else}
-						<span class="rp-need">give {lastTitle} outcomes</span>
+						<span class="rp-need">give {lastTitle} outputs</span>
 						{#if !readonly}
-							<button type="button" class="rp-give" aria-label="Give {lastTitle} the outcomes Done and Try again" onclick={() => giveOutcomes(row)}>Add outcomes</button>
+							<button type="button" class="rp-give" aria-label="Give {lastTitle} the outputs Done and Try again" onclick={() => giveOutcomes(row)}>Add outputs</button>
 						{/if}
 					{/if}
 					<span class="rp-cap" title="A step runs at most {MAX_REPEATS} times in one run: a fourth time fails the run">· at most {MAX_REPEATS} times</span>
@@ -736,9 +739,9 @@
 						<div class="card-wrap" class:lifted>
 							{#if isWorkflowStep(step)}
 								<!-- IMM-3227: a Workflow step: picker, preview, input mapping and answers. -->
-								<WorkflowStepCard {step} {readonly} {calls} inBody={scope !== null} callForm={scope !== null && step.id === callKey(scope)} onyield={onyield && scope !== null ? (on) => onyield(step.id, on) : undefined} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} thens={onthen ? thenChoices(flow, step.id) : undefined} ownThens={onthen && canRouteAny(flow, step.id) ? thenChoices(flow, step.id) : undefined} onthen={onthen ? (o, t) => onthen(step.id, o, t) : undefined} />
+								<WorkflowStepCard {step} {readonly} {calls} inBody={scope !== null} callForm={scope !== null && step.id === callKey(scope)} onyield={onyield && scope !== null ? (on) => onyield(step.id, on) : undefined} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} thens={onthen ? thenChoices(flow, step.id) : undefined} ownThens={onthen ? (canRouteAny(flow, step.id) ? thenChoices(flow, step.id) : []) : undefined} onthen={onthen ? (o, t) => onthen(step.id, o, t) : undefined} />
 							{:else}
-							<StepCard {step} {readonly} run={run?.graph.cards[step.id]} now={run?.now} runMenu={run?.menu} streaming={run?.streaming !== undefined && run.streaming === step.id && run.graph.cards[step.id]?.runID === run.streamingRun} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} onforeach={canAddForEach(flow, step.id) ? (fieldId) => onforeach(step.id, fieldId) : undefined} onrepeat={onrepeat && canRepeat(flow, step.id) ? () => onrepeat(step.id) : undefined} onyield={onyield && scope !== null ? (on) => onyield(step.id, on) : undefined} repeats={rp !== undefined && repeatLast(row)?.id === step.id} thens={onthen ? thenChoices(flow, step.id) : undefined} ownThens={onthen && canRouteAny(flow, step.id) ? thenChoices(flow, step.id) : undefined} onthen={onthen ? (o, t) => onthen(step.id, o, t) : undefined} />
+							<StepCard {step} {readonly} run={run?.graph.cards[step.id]} now={run?.now} runMenu={run?.menu} streaming={run?.streaming !== undefined && run.streaming === step.id && run.graph.cards[step.id]?.runID === run.streamingRun} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} onforeach={canAddForEach(flow, step.id) ? (fieldId) => onforeach(step.id, fieldId) : undefined} onrepeat={onrepeat && canRepeat(flow, step.id) ? () => onrepeat(step.id) : undefined} onyield={onyield && scope !== null ? (on) => onyield(step.id, on) : undefined} repeats={rp !== undefined && repeatLast(row)?.id === step.id} thens={onthen ? thenChoices(flow, step.id) : undefined} ownThens={onthen ? (canRouteAny(flow, step.id) ? thenChoices(flow, step.id) : []) : undefined} onthen={onthen ? (o, t) => onthen(step.id, o, t) : undefined} />
 							{/if}
 						</div>
 					{/if}
@@ -749,7 +752,7 @@
 	{/each}
 {/snippet}
 
-<div class="graph" class:quiet-next={quietNext} bind:this={wrap} data-branches-cramped={cramped ? '' : undefined}>
+<div class="graph" bind:this={wrap} data-branches-cramped={cramped ? '' : undefined}>
 	<ol class="flow" class:dragging={drag !== null} aria-label="Workflow steps" bind:this={list}>
 		<li class="start-item" data-testid="flow-node" data-kind="start" data-start>
 			<div class="start">Start</div>
@@ -758,7 +761,7 @@
 		{#if !readonly}{@render adds(null)}{/if}
 	</ol>
 	{#if drawn.length > 0}
-		<!-- IMM-3238: the branches; decorative, since each row's chip says the same to a keyboard and a screen reader. -->
+		<!-- IMM-3238: the branches; decorative, since each output node says the same to a keyboard and a screen reader (IMM-3250). -->
 		<svg class="branches" aria-hidden="true" data-testid="branches">
 			{#each drawn as d (d.b.key)}
 				<!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -873,12 +876,7 @@
 		stroke-width: 3;
 	}
 
-	/* IMM-3238 (quietNext): a card's dim "Then: Next" links show only while the card is hovered or has focus. */
-	.graph.quiet-next .cell:not(:hover, :focus-within) :global(.next-link) {
-		opacity: 0;
-	}
-
-	/* IMM-3238: the card a hovered connector or chip leads to. */
+	/* IMM-3238: the card a hovered connector or output node leads to. */
 	.cell.branch-target > .card-wrap,
 	.row.branch-target {
 		outline: 2px solid var(--tone-blue);

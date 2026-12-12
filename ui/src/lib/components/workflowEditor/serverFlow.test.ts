@@ -732,19 +732,19 @@ describe('outcomes as answers with their fields (IMM-3197)', () => {
 			const { flow, ids, saved } = loaded([decided()], []);
 			const [yes, no] = outcomesOf(flow);
 			const plan = (outcomes: Outcome[]) => planSave(withOutcomes(flow, outcomes), saved, ids);
-			expect(plan([yes, no, { id: 'o-new', label: '', fields: [] }])).toEqual({ problem: 'Name every outcome to save.' });
-			expect(plan([yes, { ...no, label: 'any' }])).toEqual({ problem: "An outcome can't be called Any. Rename it to save." });
-			expect(plan([yes, { ...no, label: 'No\u0000pe' }])).toEqual({ problem: "An outcome name can't contain a NUL character. Rename it to save." });
+			expect(plan([yes, no, { id: 'o-new', label: '', fields: [] }])).toEqual({ problem: 'Name every output to save.' });
+			expect(plan([yes, { ...no, label: 'any' }])).toEqual({ problem: "An output can't be called Any. Rename it to save." });
+			expect(plan([yes, { ...no, label: 'No\u0000pe' }])).toEqual({ problem: "An output name can't contain a NUL character. Rename it to save." });
 			// At most 50 characters once trimmed, counted as the server does (an emoji is one).
 			const long = 'x'.repeat(51);
-			expect(plan([yes, { ...no, label: long }])).toEqual({ problem: `Outcome names are at most 50 characters. Shorten “${long}” to save.` });
+			expect(plan([yes, { ...no, label: long }])).toEqual({ problem: `Output names are at most 50 characters. Shorten “${long}” to save.` });
 			expect(plan([yes, { ...no, label: ` ${'😀'.repeat(50)} ` }])).not.toHaveProperty('problem');
 			// At most 20 answers.
-			const many = Array.from({ length: 21 }, (_, i) => ({ id: `o-${i}`, label: `Outcome ${i}`, fields: [] }));
-			expect(plan(many)).toEqual({ problem: 'A step has at most 20 outcomes. Remove one to save.' });
+			const many = Array.from({ length: 21 }, (_, i) => ({ id: `o-${i}`, label: `Output ${i}`, fields: [] }));
+			expect(plan(many)).toEqual({ problem: 'A step has at most 20 outputs. Remove one to save.' });
 			expect(plan(many.slice(0, 20))).not.toHaveProperty('problem');
 			// The count is checked before a blank name, as the server does (IMM-3197).
-			expect(plan([...many, { id: 'o-blank', label: '', fields: [] }])).toEqual({ problem: 'A step has at most 20 outcomes. Remove one to save.' });
+			expect(plan([...many, { id: 'o-blank', label: '', fields: [] }])).toEqual({ problem: 'A step has at most 20 outputs. Remove one to save.' });
 		});
 
 		it('saves nothing for Add outcome cancelled before the new one is named', () => {
@@ -755,7 +755,7 @@ describe('outcomes as answers with their fields (IMM-3197)', () => {
 				['Done', ['Summary']],
 				['', []]
 			]);
-			expect(planSave(added, saved, ids)).toEqual({ problem: 'Name every outcome to save.' });
+			expect(planSave(added, saved, ids)).toEqual({ problem: 'Name every output to save.' });
 			const cancelled = withOutcomes(added, outcomesOf(added).filter((o) => o.label !== ''));
 			expect(shape(cancelled)).toEqual([[null, ['Summary']]]);
 			expect(opsOf(cancelled, saved, ids)).toEqual([]);
@@ -1890,7 +1890,7 @@ describe('Repeat containers (IMM-3194)', () => {
 		const server = serverN(3);
 		const { flow, ids, saved } = reload(server);
 		const wrapped = addRepeat(flow, 'b');
-		expect(planSave(wrapped, saved, ids)).toEqual({ problem: 'Give “B” outcomes, so its Repeat knows when to stop, to save.' });
+		expect(planSave(wrapped, saved, ids)).toEqual({ problem: 'Give “B” outputs, so its Repeat knows when to stop, to save.' });
 		const next = giveRepeatOutcomes(wrapped, 'row-2');
 		await roundTrip(next, saved, ids, server);
 		expect(held(server)).toEqual({ steps: ['A', 'B', 'C'], links: ['A > B', 'B > B', 'B [Done] > C'] });
@@ -1963,9 +1963,9 @@ describe('Repeat containers (IMM-3194)', () => {
 		const two = moveStep(giveRepeatOutcomes(addRepeat(flow, 'b'), 'row-2'), 'c', { kind: 'beside', stepId: 'b', side: 'after' });
 		// B's Done is no longer the last step's, and C has none.
 		expect(untilOf(two.rows[1])).toBeNull();
-		expect(planSave(two, saved, ids)).toEqual({ problem: 'Give “C” outcomes, so its Repeat knows when to stop, to save.' });
+		expect(planSave(two, saved, ids)).toEqual({ problem: 'Give “C” outputs, so its Repeat knows when to stop, to save.' });
 		const picked = updateStep(two, 'c', { outcomes: [{ ...newOutcome('Ok'), fields: [] }] });
-		expect(planSave(picked, saved, ids)).toEqual({ problem: 'Pick the outcome of “C” its Repeat stops on to save.' });
+		expect(planSave(picked, saved, ids)).toEqual({ problem: 'Pick the output of “C” its Repeat stops on to save.' });
 	});
 
 	it('loads other backward links, and answer links outside a Repeat, as targets (IMM-3237)', () => {

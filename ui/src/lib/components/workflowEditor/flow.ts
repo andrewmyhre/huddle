@@ -696,7 +696,7 @@ export function forEachSource(flow: Flow, row: Row): { step: StepNode; field: Ou
 export function forEachWarning(flow: Flow, row: Row): string | null {
 	const source = forEachSource(flow, row);
 	if (!source || source.outcome.label === null) return null;
-	return `“${source.field.label.trim() || 'This list'}” only exists when “${source.outcome.label.trim() || 'an unnamed outcome'}” is chosen.`;
+	return `“${source.field.label.trim() || 'This list'}” only exists when “${source.outcome.label.trim() || 'an unnamed output'}” is chosen.`;
 }
 
 /** Whether a for-each may run over a step's field (IMM-3191): a list of the implicit outcome, there whatever happens. */

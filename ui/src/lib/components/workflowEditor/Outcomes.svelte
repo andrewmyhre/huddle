@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { getContext, onMount, tick } from 'svelte';
-	import { addField as withField, addOutcome as withOutcome, newField, newOutcome, OUTPUT_TYPES, tidyOutcomes, type Outcome, type OutputFieldDraft, type OutputType, type Then, type ThenChoice } from './flow';
-	import { routeKey } from './branches';
-	import ThenControl from './ThenControl.svelte';
+	import { addField as withField, addOutcome as withOutcome, newField, newOutcome, OUTPUT_TYPES, tidyOutcomes, UNTITLED, type Outcome, type OutputFieldDraft, type OutputType, type Then, type ThenChoice } from './flow';
+	import { routeKey, thenKind } from './branches';
+	import OutputNode from './OutputNode.svelte';
 	import { NAMING, type Naming, type Unnamed } from './history';
 
 	/**
@@ -14,7 +14,7 @@
 	 * Outcome and field names are edited in place like the step's title: click or tap to edit, Enter or leaving the
 	 * field saves, Escape cancels, and a new one left unnamed is dropped. Hovering, focusing or tapping a field shows
 	 * its toolbar (Text, Number, List, For each on a list, remove). Ghosts, shown with the step's other hover
-	 * controls, add a field under an outcome's fields (+ field) and an outcome at the bottom (+ Outcome). Adding a
+	 * controls, add a field under an outcome's fields (+ field) and an outcome at the bottom (+ Output, IMM-3250). Adding a
 	 * second outcome names the implicit one Done; removing back to a lone Done makes it implicit again.
 	 *
 	 * IMM-3230: an approval gate uses it twice. `mode` answers draws its answers: named outcomes with no fields (a gate's
@@ -22,9 +22,13 @@
 	 * since a gate always has one. `mode` fields draws its shared fields as an implicit outcome, with no + Outcome, and
 	 * `reserved` refuses a name with a reason shown under it (a gate's comment).
 	 *
-	 * IMM-3237: with `thens`, each named outcome (or answer) has a minimal "then" select: Next, End, or a row entry of
-	 * the step's scope to go to or loop back to. IMM-3238: a ThenControl, a dim "Then: Next" link until a target is
-	 * picked, then a chip of it; `stepId` keys its route, so FlowGraph can draw its branch from the row.
+	 * IMM-3237: with `thens`, each named outcome (or answer) may lead somewhere of its own: Next, End, or a row entry of
+	 * the step's scope to go to or loop back to. IMM-3250: each output is drawn as its label, its fields, then a circular
+	 * node (OutputNode) centred under them, where its connector starts and whose menu picks its target; `stepId` keys its
+	 * route, so FlowGraph draws its branch from the node. The word is Output in the editor (Answer for a gate's), though
+	 * the model still calls them outcomes. With `own`, the step's own (Any) route is a node too: the implicit output's,
+	 * unlabelled, or beside named outputs a subtle "other" node, shown only while it has a target of its own (or once
+	 * "+ Other" asks for it).
 	 *
 	 * IMM-3234: with `variables`, each field's toolbar has Make variable, a toggle that promotes the field to a workflow
 	 * variable later steps read as `{{name}}`. A promoted field shows its `{{name}}` beside its type. The toggle is
@@ -43,6 +47,9 @@
 		thens,
 		onthen,
 		stepId,
+		own = false,
+		ownThen,
+		ownThens,
 		variables
 	}: {
 		stepTitle: string;
@@ -61,10 +68,16 @@
 		keepOne?: boolean;
 		/** IMM-3237: where a named outcome may lead (flow.ts thenChoices); no select when unset or empty. */
 		thens?: ThenChoice[];
-		/** IMM-3237: a named outcome's target picked. */
-		onthen?: (outcomeId: string, then: Then) => void;
+		/** IMM-3237: a named outcome's target picked; IMM-3250: null the step's own (Any) route. */
+		onthen?: (outcomeId: string | null, then: Then) => void;
 		/** IMM-3238: the step's id, which keys each outcome's route (branches.ts routeKey). */
 		stepId?: string;
+		/** IMM-3250: whether the step's own (Any) route is drawn as a node here (not a gate's). */
+		own?: boolean;
+		/** IMM-3250: the step's own target; unset is Next. */
+		ownThen?: Then;
+		/** IMM-3250: where the own route may lead (flow.ts thenChoices, empty where it may not), unset when unknown. */
+		ownThens?: ThenChoice[];
 		/**
 		 * IMM-3234: the promote toggle: each field's name, why it may not be a variable ('' when it may), why none of
 		 * the step's may ('' unless it yields), and whether a field has been saved. No toggle when unset.
@@ -76,8 +89,27 @@
 	let varRefused: { id: string; text: string } | null = $state(null);
 
 	/** IMM-3230: what an outcome is called here. */
-	const noun = $derived(mode === 'answers' ? 'answer' : 'outcome');
-	const Noun = $derived(mode === 'answers' ? 'Answer' : 'Outcome');
+	const noun = $derived(mode === 'answers' ? 'answer' : 'output');
+	const Noun = $derived(mode === 'answers' ? 'Answer' : 'Output');
+	/** IMM-3250: output nodes, none for a gate's shared fields. */
+	const nodes = $derived(mode !== 'fields');
+	const named = $derived(outcomes.some((o) => o.label !== null));
+	/** IMM-3250: "+ Other" asked for the step's own route beside named outputs, so its node shows while it goes to Next. */
+	let otherAsked = $state(false);
+	const showOther = $derived(own && named && (thenKind(ownThen) !== 'next' || otherAsked));
+	const canAskOther = $derived(own && named && !showOther && !readonly && !!onthen && (ownThens?.length ?? 0) > 1);
+	const title = $derived(stepTitle || UNTITLED);
+	/** IMM-3250: a named output's choices: its own when the step may route them, else (unknown) none said. */
+	const choicesOf = (o: Outcome) => (o.label === null ? (own ? ownThens : undefined) : thens);
+	const thenOf = (o: Outcome) => (o.label === null ? ownThen : o.then);
+	const nodeName = (o: Outcome) => (o.label === null ? `Output of ${title}` : `Output ${outcomeName(o)}`);
+	const routeOf = (o: Outcome) => (stepId === undefined ? undefined : routeKey(stepId, o.label === null ? null : o.id));
+
+	async function askOther() {
+		otherAsked = true;
+		await tick();
+		root?.querySelector<HTMLElement>('[data-testid="other-output"] button')?.focus();
+	}
 	/** IMM-3230: a gate keeps at least one answer, so its last has no remove. */
 	const removable = $derived(mode !== 'answers' || !keepOne || outcomes.filter((o) => o.label !== null).length > 1);
 	/** IMM-3230: the reason the field name being edited is refused, shown under it. */
@@ -308,12 +340,11 @@
 
 <section class="outcomes" class:answers={mode === 'answers'} aria-label="{mode === 'answers' ? 'Answers' : mode === 'fields' ? 'Values to fill in' : 'Outputs'} of {stepTitle}" data-testid={mode === 'outcomes' ? 'outcomes' : `gate-${mode}`} bind:this={root}>
 	{#if mode === 'fields'}<p class="caption">The person fills in</p>{/if}
-	{#each outcomes as o (o.id)}
+	{#each outcomes as o, i (o.id)}
 		<div class="outcome" class:named={o.label !== null} role="group" aria-label={o.label === null ? `Fields of ${stepTitle}` : `${Noun} ${outcomeName(o)}`} data-testid="outcome">
 			{#if o.label !== null}
 				<!-- svelte-ignore a11y_no_static_element_interactions -->
 				<div class="head" class:selected={selected === o.id} onpointerdown={() => (selected = o.id)}>
-					<span class="exit" aria-hidden="true">→</span>
 					{#if readonly}
 						<span class="label text" class:unset={!o.label}>{outcomeName(o)}</span>
 					{:else if isEditing('outcome', o.id)}
@@ -321,10 +352,6 @@
 						<span id="{uid}-clash" class="visually-hidden" aria-live="polite">{clash}</span>
 					{:else}
 						<button type="button" class="label editable" class:unset={!o.label} aria-label="Edit {noun}: {outcomeName(o)}" onclick={() => edit('outcome', o.id, o.label ?? '')}>{outcomeName(o)}</button>
-					{/if}
-					{#if thens && thens.length > 0 && (onthen || readonly)}
-						<!-- IMM-3237, IMM-3238: where this outcome leads, a dim link while Next, else a chip of its target. -->
-						<ThenControl name={outcomeName(o)} value={o.then} choices={thens} {readonly} route={stepId === undefined ? undefined : routeKey(stepId, o.id)} onthen={onthen ? (t) => onthen(o.id, t) : undefined} />
 					{/if}
 					{#if !readonly && removable}
 						<span class="head-tools">
@@ -388,13 +415,31 @@
 				</ul>
 			{/if}
 			{#if !readonly && mode !== 'answers'}
-				<button type="button" class="ghost ghost-field" onpointerdown={keepFocus} aria-label={o.label === null ? `Add a field to ${stepTitle}` : `Add a field to outcome ${outcomeName(o)}`} onclick={() => addField(o.id)}>+ field</button>
+				<button type="button" class="ghost ghost-field" onpointerdown={keepFocus} aria-label={o.label === null ? `Add a field to ${stepTitle}` : `Add a field to output ${outcomeName(o)}`} onclick={() => addField(o.id)}>+ field</button>
+			{/if}
+			{#if nodes && (o.label !== null || own)}
+				<!-- IMM-3250: the output's node, under its label and fields: where its connector starts, and its target menu. -->
+				<div class="node-row" class:edge={i === outcomes.length - 1 && !showOther} data-testid="output-port">
+					<OutputNode name={nodeName(o)} value={thenOf(o)} choices={choicesOf(o)} {readonly} route={routeOf(o)} onthen={onthen ? (t) => onthen(o.label === null ? null : o.id, t) : undefined} />
+				</div>
 			{/if}
 		</div>
 	{/each}
+	{#if nodes && showOther}
+		<!-- IMM-3250: the step's own (Any) route beside named outputs: any other answer, a missing one, or none. -->
+		<div class="outcome other" role="group" aria-label="Other output of {title}" data-testid="other-output">
+			<p class="other-label">other</p>
+			<div class="node-row edge" data-testid="output-port">
+				<OutputNode name="Other output of {title}" value={ownThen} choices={ownThens} {readonly} subtle route={stepId === undefined ? undefined : routeKey(stepId, null)} onthen={onthen ? (t) => onthen(null, t) : undefined} />
+			</div>
+		</div>
+	{/if}
 	{#if !readonly && mode !== 'fields'}
 		<div class="ghost-outcome-wrap">
 			<button type="button" class="ghost ghost-outcome" onpointerdown={keepFocus} aria-label="Add an {noun} to {stepTitle}" onclick={addOutcome}>+ {Noun}</button>
+			{#if canAskOther}
+				<button type="button" class="ghost ghost-outcome" onpointerdown={keepFocus} aria-label="Route other answers of {title}" title="Where any other answer goes: a missing one, or one not listed" onclick={askOther}>+ Other</button>
+			{/if}
 		</div>
 	{/if}
 </section>
@@ -447,21 +492,20 @@
 		border-top: 1px solid var(--divider);
 	}
 
-	/* A named outcome reads as an exit: an arrow and its name, in the output colour. */
+	/* IMM-3250: a named output's label, centred over its fields and its node, in the output colour. */
 	.head {
+		position: relative;
 		display: flex;
 		align-items: center;
+		justify-content: center;
 		gap: 0.25rem;
 		color: var(--wf-output, var(--tone-amber));
 		font-weight: var(--font-semibold);
 	}
 
-	.exit {
-		font-weight: var(--font-semibold);
-	}
-
 	.head-tools {
-		margin-left: auto;
+		position: absolute;
+		right: 0;
 		opacity: 0;
 		pointer-events: none;
 		transition: opacity 120ms ease;
@@ -474,17 +518,14 @@
 		pointer-events: auto;
 	}
 
+	/* IMM-3250: an output's fields, centred under its label and over its node. */
 	.fields {
 		display: grid;
+		justify-items: center;
 		gap: 0.125rem;
 		margin: 0;
-		padding: 0 0 0 0.25rem;
+		padding: 0;
 		list-style: none;
-	}
-
-	/* A named outcome's fields sit under its name, past the arrow. */
-	.named .fields {
-		padding-left: 1.25rem;
 	}
 
 	.field {
@@ -671,23 +712,44 @@
 
 	.ghost-field {
 		display: block;
-		margin: 0 0 0.125rem 0.25rem;
+		margin: 0 auto 0.125rem;
 		padding: 0.05rem 0.25rem;
 		border: 1px dashed transparent;
 		border-radius: var(--radius-xs);
 		background: transparent;
 	}
 
-	.named .ghost-field {
-		margin-left: 1.25rem;
-	}
-
+	/* IMM-3250: + Output (and + Other) hang from the section's bottom edge on the right, clear of the centred node. */
 	.ghost-outcome-wrap {
 		position: absolute;
 		top: 100%;
-		left: 50%;
+		right: 0.5rem;
 		z-index: 1;
-		transform: translateX(-50%);
+		display: flex;
+		gap: 0.25rem;
+	}
+
+	/* IMM-3250: the node row, centred under the output. The last one sits on the section's bottom edge when it goes on
+	   to the next step, so the connector below starts from it. */
+	.node-row {
+		display: flex;
+		justify-content: center;
+		padding: 0.125rem 0;
+	}
+
+	.node-row.edge:has(:global([data-then-kind='next'])) {
+		margin-bottom: -0.75rem;
+		position: relative;
+		z-index: 2;
+	}
+
+	/* IMM-3250: the step's own route beside named outputs, labelled quietly. */
+	.other-label {
+		margin: 0;
+		color: var(--ink-dim);
+		font-size: 0.85em;
+		font-style: italic;
+		text-align: center;
 	}
 
 	/* Like a tab hanging from the section's bottom edge. */

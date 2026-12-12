@@ -1,0 +1,321 @@
+<script lang="ts">
+	import { getContext, tick } from 'svelte';
+	import { thenTarget, thenValue, type Then, type ThenChoice } from './flow';
+	import { thenKind } from './branches';
+	import { BRANCHES, type BranchView } from './branchView.svelte';
+
+	/**
+	 * IMM-3250: one output of a step as a circular node, where its connector starts: a prompt step's output, a gate's or
+	 * a Workflow step's answer, or a step's own (Any) route, unlabelled when it is the step's only output. It replaces
+	 * IMM-3238's "Then" select and chips. Its accessible name says where it goes ("Output Approve, goes to Ship").
+	 * Pressing it (click, Enter or Space) opens a small menu of targets, IMM-3237's choices: Next, End, then "Go to"
+	 * later entries and "Back to" earlier ones; arrows move, Escape closes. IMM-3251 adds dragging to a target.
+	 *
+	 * The node's shape says its kind as well as its colour: a filled dot for the next step, a ring with an arrow for a
+	 * jump or a loop, a bar for End. Where no lanes are drawn (a phone, or lanes that do not fit) the target is shown as
+	 * text beside it. Hovering or focusing it highlights the target card, and in run mode the route the latest execution
+	 * took is marked (BranchView).
+	 */
+	let {
+		name,
+		value,
+		choices,
+		readonly = false,
+		route,
+		subtle = false,
+		onthen
+	}: {
+		/** What it is, for its accessible name: "Output Approve", "Output of Plan", "Other output of Review". */
+		name: string;
+		/** Its target; unset is Next. */
+		value?: Then;
+		/** IMM-3237's choices; empty when it always goes on (no menu), unset when its target is unknown (none said). */
+		choices?: ThenChoice[];
+		readonly?: boolean;
+		/** Its route key (branches.ts routeKey): where FlowGraph starts its connector, and how run mode finds it. */
+		route?: string;
+		/** The step's own route beside named outputs, drawn quieter. */
+		subtle?: boolean;
+		onthen?: (then: Then) => void;
+	} = $props();
+
+	const view = getContext<BranchView | undefined>(BRANCHES);
+	const current = $derived(thenValue(value));
+	const kind = $derived(thenKind(value));
+	const taken = $derived(route !== undefined && !!view?.taken.has(route));
+	const editable = $derived(!readonly && !!onthen && !!choices && choices.length > 1);
+	const choice = $derived(choices?.find((c) => c.value === current));
+	/** Where it goes, in words: the target's name, "the next step", or End. */
+	const target = $derived(kind === 'next' ? 'the next step' : kind === 'end' ? 'End' : (choice?.name ?? choice?.label ?? ''));
+	const goes = $derived(choices === undefined ? '' : kind === 'next' ? 'goes to the next step' : kind === 'end' ? 'ends the run' : kind === 'back' ? `goes back to ${target}` : `goes to ${target}`);
+	const aria = $derived(goes ? `${name}, ${goes}` : name);
+	/** The target as text beside the node where no lanes say it: a jump, a loop or End (Next is the connector below). */
+	const textTarget = $derived(!!view?.textTargets && choices !== undefined && kind !== 'next');
+	const uid = $props.id();
+
+	let open = $state(false);
+	let root: HTMLElement | undefined = $state();
+	let button: HTMLButtonElement | undefined = $state();
+	let menu: HTMLElement | undefined = $state();
+
+	async function toggle() {
+		if (!editable) return;
+		open = !open;
+		if (!open) return;
+		await tick();
+		const items = menuItems();
+		(items.find((el) => el.getAttribute('aria-checked') === 'true') ?? items[0])?.focus();
+	}
+
+	const menuItems = () => [...(menu?.querySelectorAll<HTMLElement>('[role="menuitemradio"]') ?? [])];
+
+	function close(refocus: boolean) {
+		open = false;
+		if (refocus) button?.focus();
+	}
+
+	function pick(c: ThenChoice) {
+		close(true);
+		if (c.value !== current) onthen?.(c.then);
+	}
+
+	function menuKey(e: KeyboardEvent) {
+		const items = menuItems();
+		const at = items.indexOf(document.activeElement as HTMLElement);
+		const move = (to: number) => {
+			e.preventDefault();
+			items[(to + items.length) % items.length]?.focus();
+		};
+		if (e.key === 'ArrowDown') move(at + 1);
+		else if (e.key === 'ArrowUp') move(at - 1);
+		else if (e.key === 'Home') move(0);
+		else if (e.key === 'End') move(items.length - 1);
+		else if (e.key === 'Escape') {
+			e.preventDefault();
+			e.stopPropagation();
+			close(true);
+		} else if (e.key === 'Tab') close(false);
+	}
+
+	function outside(e: PointerEvent) {
+		if (open && root && e.target instanceof Node && !root.contains(e.target)) close(false);
+	}
+
+	/** The target this node highlighted, so it clears that one even after a new pick while focused. */
+	let lit: string | null = null;
+
+	/** Highlight the target card while the node is pointed at or focused. */
+	function hover(on: boolean) {
+		if (!view) return;
+		const t = thenTarget(value);
+		if (on && t !== null) {
+			view.hover = t;
+			lit = t;
+		} else if (!on) {
+			if (lit !== null && view.hover === lit) view.hover = null;
+			lit = null;
+		}
+	}
+
+	const forward = $derived((choices ?? []).filter((c) => typeof c.then === 'object' && 'step' in c.then));
+	const back = $derived((choices ?? []).filter((c) => typeof c.then === 'object' && 'loop' in c.then));
+	const plain = $derived((choices ?? []).filter((c) => typeof c.then === 'string'));
+</script>
+
+<svelte:window onpointerdown={outside} />
+
+<span class="port" class:subtle bind:this={root}>
+	<button
+		bind:this={button}
+		type="button"
+		class="node"
+		data-testid="output-node"
+		data-route={route}
+		data-then-kind={kind}
+		data-taken={taken ? '' : undefined}
+		aria-label={aria}
+		aria-haspopup={editable ? 'menu' : undefined}
+		aria-expanded={editable ? open : undefined}
+		aria-controls={editable && open ? `${uid}-menu` : undefined}
+		aria-disabled={editable ? undefined : 'true'}
+		title={aria}
+		onclick={toggle}
+		onpointerenter={() => hover(true)}
+		onpointerleave={() => hover(false)}
+		onfocus={() => hover(true)}
+		onblur={() => hover(false)}
+	>
+		<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+			{#if kind === 'next'}
+				<circle cx="8" cy="8" r="5" class="dot" />
+			{:else if kind === 'end'}
+				<circle cx="8" cy="8" r="6" class="ring" /><path d="M5.5 8h5" class="mark" />
+			{:else if kind === 'back'}
+				<circle cx="8" cy="8" r="6" class="ring" /><path d="M10 5.5L7 8l3 2.5" class="mark" />
+			{:else}
+				<circle cx="8" cy="8" r="6" class="ring" /><path d="M6 5.5L9 8l-3 2.5" class="mark" />
+			{/if}
+		</svg>
+	</button>
+	{#if textTarget}
+		<!-- IMM-3250: no lanes drawn here, so the target is said beside the node. -->
+		<span class="target" data-testid="output-target" aria-hidden="true">{kind === 'back' ? '↺ ' : kind === 'forward' ? '→ ' : ''}{target}</span>
+	{/if}
+	{#if open}
+		<!-- svelte-ignore a11y_interactive_supports_focus -->
+		<div bind:this={menu} id="{uid}-menu" class="menu" role="menu" aria-label="Where {name} goes" tabindex="-1" onkeydown={menuKey}>
+			{#each plain as c (c.value)}
+				<button type="button" class="item" role="menuitemradio" aria-checked={c.value === current} tabindex="-1" onclick={() => pick(c)}>{c.label}</button>
+			{/each}
+			{#each forward as c (c.value)}
+				<button type="button" class="item" role="menuitemradio" aria-checked={c.value === current} tabindex="-1" onclick={() => pick(c)}>{c.label}</button>
+			{/each}
+			{#each back as c (c.value)}
+				<button type="button" class="item" role="menuitemradio" aria-checked={c.value === current} tabindex="-1" onclick={() => pick(c)}>{c.label}</button>
+			{/each}
+		</div>
+	{/if}
+</span>
+
+<style>
+	.port {
+		position: relative;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 0.25rem;
+	}
+
+	/* The node: a circle in the output colour; a jump in the step colour, a loop in the repeat colour, End dim. */
+	.node {
+		--node-tone: var(--wf-output, var(--tone-amber));
+		display: grid;
+		place-items: center;
+		width: 1.25rem;
+		height: 1.25rem;
+		padding: 0;
+		border: 0;
+		border-radius: 999px;
+		background: transparent;
+		color: var(--node-tone);
+		cursor: pointer;
+	}
+
+	.node[data-then-kind='forward'] {
+		--node-tone: var(--tone-blue);
+	}
+
+	.node[data-then-kind='back'] {
+		--node-tone: var(--tone-pink);
+	}
+
+	.node[data-then-kind='end'] {
+		--node-tone: var(--ink-dim);
+	}
+
+	.node[aria-disabled='true'] {
+		cursor: default;
+	}
+
+	.node svg {
+		overflow: visible;
+	}
+
+	.dot {
+		fill: var(--node-tone);
+		stroke: var(--surface-raised);
+		stroke-width: 1.5;
+	}
+
+	.ring {
+		fill: var(--surface-raised);
+		stroke: var(--node-tone);
+		stroke-width: 2;
+	}
+
+	.mark {
+		fill: none;
+		stroke: var(--node-tone);
+		stroke-width: 1.8;
+		stroke-linecap: round;
+		stroke-linejoin: round;
+	}
+
+	.node:hover .dot,
+	.node:focus-visible .dot {
+		stroke: var(--node-tone);
+		stroke-width: 3;
+	}
+
+	.node:focus-visible {
+		outline: 2px solid var(--node-tone);
+		outline-offset: 1px;
+	}
+
+	.subtle .node {
+		opacity: 0.75;
+	}
+
+	/* IMM-3250 (run mode): the route the latest execution took: green, and a thicker ring so colour is not the only cue. */
+	.node[data-taken] {
+		--node-tone: var(--tone-green);
+		outline: 2px solid var(--tone-green);
+		outline-offset: 2px;
+	}
+
+	.target {
+		color: var(--ink-dim);
+		font-size: var(--text-s);
+		white-space: nowrap;
+	}
+
+	.menu {
+		position: absolute;
+		top: calc(100% + 0.25rem);
+		left: 50%;
+		z-index: 5;
+		display: grid;
+		min-width: 9rem;
+		padding: 0.25rem;
+		border: 1px solid var(--divider);
+		border-radius: var(--radius-xs);
+		background: var(--surface-raised);
+		box-shadow: 0 2px 8px var(--shadow);
+		transform: translateX(-50%);
+	}
+
+	.item {
+		padding: 0.25rem 0.5rem;
+		border: 0;
+		border-radius: var(--radius-xs);
+		background: transparent;
+		color: var(--ink);
+		font: inherit;
+		font-size: var(--text-s);
+		text-align: left;
+		white-space: nowrap;
+		cursor: pointer;
+	}
+
+	.item:hover,
+	.item:focus-visible {
+		background: var(--hover);
+		outline: none;
+	}
+
+	.item[aria-checked='true'] {
+		font-weight: var(--font-semibold);
+	}
+
+	.item[aria-checked='true']::before {
+		content: '✓ ';
+	}
+
+	@media (pointer: coarse) {
+		.node,
+		.item {
+			min-width: var(--touch, 44px);
+			min-height: var(--touch, 44px);
+		}
+	}
+</style>

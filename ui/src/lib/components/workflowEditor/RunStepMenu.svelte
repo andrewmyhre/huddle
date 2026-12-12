@@ -62,7 +62,7 @@
 			{#if last.finished_at}<dt>Finished</dt><dd>{time(last.finished_at)}</dd>{/if}
 			{#if last.started_at}<dt>{last.finished_at ? 'Took' : 'Running for'}</dt><dd>{elapsed(last.started_at, last.finished_at, now)}</dd>{/if}
 			{#if card.rounds > 1}<dt>Round</dt><dd>{card.rounds}</dd>{/if}
-			{#if last.answer}<dt>Outcome</dt><dd>{last.answer}</dd>{/if}
+			{#if last.answer}<dt>Output</dt><dd>{last.answer}</dd>{/if}
 		</dl>
 		{#if last.error}
 			<p class="error" data-testid="run-step-error">{last.error}</p>

@@ -4,12 +4,12 @@
 	import { elapsed, type CardRun } from './runGraph';
 	import { autosize } from './autosize';
 	import Outcomes from './Outcomes.svelte';
-	import OwnThen from './OwnThen.svelte';
+	import OutputNode from './OutputNode.svelte';
 	import YieldMark from './YieldMark.svelte';
 	import YieldToggle from './YieldToggle.svelte';
 	import { routeKey } from './branches';
 	import type { Unnamed } from './history';
-	import { addField as withField, addOutcome as withOutcome, fieldsOf, GATE_COMMENT, hasNamedOutcome, isGate, MAX_SHOW_OUTPUTS, promotes, showOutputProblem, UNTITLED, type Outcome, type StepChange, type StepNode, type Then, type ThenChoice } from './flow';
+	import { addField as withField, addOutcome as withOutcome, fieldsOf, GATE_COMMENT, isGate, MAX_SHOW_OUTPUTS, promotes, showOutputProblem, UNTITLED, type Outcome, type StepChange, type StepNode, type Then, type ThenChoice } from './flow';
 	import { fieldNames, PROMOTE_YIELD_HINT, renamedName, YIELD_PROMOTE_HINT } from './variables';
 	import { previewNames } from '$lib/api/outputFields';
 	import { MAX_INPUTS } from './inputs';
@@ -29,8 +29,10 @@
 	 * By default a step just does its task and succeeds or fails. A ghost + Field
 	 * under it (on hover or tap, or Add a field in its menu) adds a field; its
 	 * outputs then sit in a section joined to the card's bottom edge: its
-	 * fields, or its outcomes (Add an outcome), each with fields of its own
-	 * (IMM-3196).
+	 * fields, or its outcomes (Add an output), each with fields of its own
+	 * (IMM-3196). IMM-3250: each output ends in a circular node where its
+	 * connector starts; a step with no outputs has one, unlabelled, on its
+	 * bottom edge: its own (Any) route, to the next step by default.
 	 *
 	 * IMM-3200: while not being edited, each `{{placeholder}}` in the prompt is a chip: an input, a step's value, or red
 	 * when it is not one (with a one-tap fix to a valid input name). Typing `{{` while editing opens a list of what
@@ -92,11 +94,11 @@
 		runMenu?: Snippet<[StepNode, CardRun, () => void]>;
 		/** IMM-3214: this step's agent stream is open in the popout: the card is highlighted. */
 		streaming?: boolean;
-		/** IMM-3237: where each named outcome (or answer) may lead; no then selects when unset. */
+		/** IMM-3237: where each named outcome (or answer) may lead; IMM-3250: its node says no target when unset. */
 		thens?: ThenChoice[];
 		/**
-		 * IMM-3237: where the step's own (Any) output may lead, for a step that can route Any (canRouteAny), whatever its
-		 * outcomes. Shown as OwnThen: a select, or a small "Then: Next" link while it goes to Next.
+		 * IMM-3237: where the step's own (Any) output may lead: empty for a step that may not route Any (canRouteAny),
+		 * unset when unknown. IMM-3250: shown as an output node, unlabelled, or "other" beside named outputs.
 		 */
 		ownThens?: ThenChoice[];
 		/** IMM-3237: a target picked: an outcome's, or (null) the step's own. */
@@ -564,7 +566,7 @@
 						{/if}
 					{:else}
 						<button type="button" class="menu-item" role="menuitem" onpointerdown={keepFocus} onclick={addField}>Add a field</button>
-						<button type="button" class="menu-item" role="menuitem" onpointerdown={keepFocus} onclick={addOutcome}>Add an outcome</button>
+						<button type="button" class="menu-item" role="menuitem" onpointerdown={keepFocus} onclick={addOutcome}>Add an output</button>
 					{/if}
 					{#if onrepeat}
 						<button type="button" class="menu-item" role="menuitem" onpointerdown={keepFocus} onclick={repeat}>Repeat</button>
@@ -697,6 +699,12 @@
 			<button type="button" class="ghost-output" onpointerdown={keepFocus} aria-label="Add a field to {step.title}" onclick={addField}>+ Field</button>
 		</div>
 	{/if}
+	{#if !hasOutputs}
+		<!-- IMM-3250: the implicit output: the step's own (Any) route, unlabelled, on the card's bottom edge. -->
+		<div class="own-port" data-testid="output-port">
+			<OutputNode name="Output of {step.title || UNTITLED}" value={step.then} choices={ownThens} {readonly} route={routeKey(step.id, null)} onthen={onthen ? (t) => onthen(null, t) : undefined} />
+		</div>
+	{/if}
 </div>
 
 {#if gate}
@@ -704,17 +712,14 @@
 	{#if gateFieldOutcomes.length > 0}
 		<Outcomes bind:this={gateOutputs} {readonly} mode="fields" {reserved} {variables} stepTitle={step.title} outcomes={gateFieldOutcomes} onchange={gateFieldsChange} />
 	{/if}
-	<Outcomes bind:this={outputs} {readonly} mode="answers" stepTitle={step.title} outcomes={step.outcomes} onchange={(outcomes, unnamed) => onchange({ outcomes }, unnamed)} {thens} stepId={step.id} onthen={onthen ? (id, t) => onthen(id, t) : undefined} />
+	<Outcomes bind:this={outputs} {readonly} mode="answers" stepTitle={step.title} outcomes={step.outcomes} onchange={(outcomes, unnamed) => onchange({ outcomes }, unnamed)} {thens} stepId={step.id} {onthen} />
 	{#if !repeats && !thens?.length}
 		<!-- IMM-3230: outside a Repeat's until the answer is recorded and the run goes on to the next step whatever it is. IMM-3237: unless each answer says where it goes. -->
 		<p class="gate-note" data-testid="gate-continues">Every answer continues to the next step</p>
 	{/if}
 {:else if hasOutputs}
-	<Outcomes bind:this={outputs} {readonly} {reserved} {variables} stepTitle={step.title} outcomes={step.outcomes} onchange={(outcomes, unnamed) => onchange({ outcomes }, unnamed)} {onforeach} {thens} stepId={step.id} onthen={onthen ? (id, t) => onthen(id, t) : undefined} />
-{/if}
-{#if !gate && ownThens && ownThens.length > 0}
-	<!-- IMM-3237: where the step's Any output goes, whatever its named outcomes: Any, a missing or unknown answer, or a step with none. -->
-	<OwnThen route={routeKey(step.id, null)} stepTitle={step.title} value={step.then} choices={ownThens} named={hasNamedOutcome(step)} {readonly} onthen={onthen ? (t) => onthen(null, t) : undefined} />
+	<!-- IMM-3237, IMM-3250: the step's own (Any) route is a node here too: the implicit output's, or "other". -->
+	<Outcomes bind:this={outputs} {readonly} {reserved} {variables} stepTitle={step.title} outcomes={step.outcomes} onchange={(outcomes, unnamed) => onchange({ outcomes }, unnamed)} {onforeach} {thens} stepId={step.id} {onthen} own ownThen={step.then} {ownThens} />
 {/if}
 {#if showMenu && runMenu && run}
 	<!-- IMM-3213: the run menu hangs beside the card; a bridge of padding keeps the hover while the pointer crosses. -->
@@ -998,13 +1003,13 @@
 	}
 
 	/* The ghost output tab hangs from the card's bottom edge (in the gap before the next row), shown with the
-	   actions. It is part of the card, so moving the pointer down onto it keeps the card hovered. */
+	   actions. It is part of the card, so moving the pointer down onto it keeps the card hovered. IMM-3250: on the
+	   right, clear of the output node in the middle. */
 	.ghost-wrap {
 		position: absolute;
 		top: 100%;
-		left: 50%;
+		right: 0.75rem;
 		z-index: 1;
-		transform: translateX(-50%);
 		opacity: 0;
 		pointer-events: none;
 		transition: opacity 120ms ease;
@@ -1015,6 +1020,16 @@
 	.card.active .ghost-wrap {
 		opacity: 1;
 		pointer-events: auto;
+	}
+
+	/* IMM-3250: the implicit output's node, centred on the card's bottom edge, where the connector below starts. */
+	.own-port {
+		position: absolute;
+		left: 50%;
+		bottom: 0;
+		z-index: 2;
+		display: flex;
+		transform: translate(-50%, 50%);
 	}
 
 	/* Like an output tab: hanging from the card's bottom edge. */

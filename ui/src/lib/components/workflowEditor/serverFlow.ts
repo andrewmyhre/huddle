@@ -1041,7 +1041,7 @@ interface Output {
  * Done by Add outcome would be saved as an answer, then reverted if the naming is cancelled. Conditions are never
  * sent, so the server keeps those set in the classic editor.
  */
-function outputOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids, noun = 'outcome'): Output | { problem: string } {
+function outputOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids, noun = 'output'): Output | { problem: string } {
 	const Noun = noun[0].toUpperCase() + noun.slice(1);
 	const stored = new Set(answersOf(saved).map((a) => a.id));
 	const answerId = (o: Outcome) => {
@@ -1284,7 +1284,7 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 		const last = repeatLast(r);
 		const title = last?.title.trim() || UNTITLED;
 		// IMM-3230: a gate's outcomes are its answers.
-		const noun = last && isGate(last) ? 'answer' : 'outcome';
+		const noun = last && isGate(last) ? 'answer' : 'output';
 		if (untilChoices(r).length === 0) return { problem: `Give “${title}” ${noun}s, so its Repeat knows when to stop, to save.` };
 		return { problem: `Pick the ${noun} of “${title}” its Repeat stops on to save.` };
 	}
