@@ -31,6 +31,7 @@
 		readonly = false,
 		route,
 		subtle = false,
+		description,
 		repeat,
 		onthen
 	}: {
@@ -45,6 +46,8 @@
 		route?: string;
 		/** The step's own route beside named outputs, drawn quieter. */
 		subtle?: boolean;
+		/** IMM-3273: what it is for, as an accessible description. */
+		description?: string;
 		/** IMM-3250: on a Repeat's last step, the route the Repeat gives it: back to its first step (id and words), or out. */
 		repeat?: { back: string; name: string } | 'leave';
 		onthen?: (then: Then) => void;
@@ -154,6 +157,7 @@
 <svelte:window onpointerdown={outside} />
 
 <span class="port" class:subtle bind:this={root}>
+	{#if description}<span id="{uid}-desc" hidden>{description}</span>{/if}
 	<button
 		bind:this={button}
 		type="button"
@@ -164,6 +168,7 @@
 		data-taken={taken ? '' : undefined}
 		data-connecting={route !== undefined && view?.connecting === route ? '' : undefined}
 		aria-label={aria}
+		aria-describedby={description ? `${uid}-desc` : undefined}
 		aria-haspopup={editable ? 'menu' : undefined}
 		aria-expanded={editable ? open : undefined}
 		aria-controls={editable && open ? `${uid}-menu` : undefined}
