@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import type { Flow } from './flow';
 import { sectionKey, searchFlow, stepKey } from './search';
 import { startKey } from './serverFlow';
-import { addProblem, addSection, bandAt, bandsOf, fromServerSections, MAX_SECTIONS, moveSection, removeSection, sameSections, settleSections, toServerSections, updateSection, type SectionDraft } from './sections';
+import { addProblem, addSection, bandAt, bandsOf, fromServerSections, INITIAL_KEY, MAX_SECTIONS, shownBands, moveSection, removeSection, sameSections, settleSections, toServerSections, updateSection, type SectionDraft } from './sections';
 
 const step = (id: string) => ({ id, title: id, prompt: '', outcomes: [] });
 const flow = (...ids: string[]): Flow => ({ rows: ids.map((id) => ({ id: `row-${id}`, steps: [step(id)] })) });
@@ -29,6 +29,28 @@ describe('sections model (IMM-3259)', () => {
 		expect(addSection(f, [], 'row-a')[0].name).toBe('Section 1');
 		const many = Array.from({ length: MAX_SECTIONS }, (_, i) => sec(`s${i}`, 'a'));
 		expect(addProblem(f, many, 'row-b')).toContain('at most 50');
+	});
+
+	it('shows an initial section above the first, only once there is a section', () => {
+		const f = flow('a', 'b', 'c');
+		expect(shownBands(f, [])).toEqual([]);
+		expect(shownBands(f, [sec('x', 'a')]).map((b) => b.section.key)).toEqual(['x']);
+		const shown = shownBands(f, [sec('x', 'b')]);
+		expect(shown.map((b) => [b.section.key, b.section.name, b.index])).toEqual([[INITIAL_KEY, 'Section 1', 0], ['x', 'x', 1]]);
+		// Its default name is the lowest one no section has.
+		expect(shownBands(f, [sec('x', 'b', { name: 'Section 1' })])[0].section.name).toBe('Section 2');
+	});
+
+	it('names a new section by the sections shown after it, then the lowest free name', () => {
+		const f = flow('a', 'b', 'c', 'd');
+		// Initial section named (a real section at the top), then another: "Section 2".
+		expect(addSection(f, [sec('i', 'a', { name: 'Intro' })], 'row-c').at(-1)?.name).toBe('Section 2');
+		// None, then one below the top: the initial one is shown too, so "Section 2".
+		expect(addSection(f, [], 'row-c')[0].name).toBe('Section 2');
+		// Taken names are skipped.
+		expect(addSection(f, [sec('i', 'a', { name: 'Section 2' })], 'row-c').at(-1)?.name).toBe('Section 3');
+		// Two shown with the initial one: the next is the third.
+		expect(addSection(f, [sec('x', 'b', { name: 'Section 2' })], 'row-d').at(-1)?.name).toBe('Section 3');
 	});
 
 	it('renames, recolours, moves and removes; a blank name or a colour outside the palette is not taken', () => {

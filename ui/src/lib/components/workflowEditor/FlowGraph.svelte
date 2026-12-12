@@ -39,7 +39,7 @@
 	import { callFormView, callKey } from './serverFlow';
 	import { NAMING, type Naming, type Unnamed } from './history';
 	import SectionLabel from './SectionLabel.svelte';
-	import { bandAt, bandsOf, MAX_SECTIONS, type SectionDraft, type SectionOps } from './sections';
+	import { bandAt, bandsOf, INITIAL_KEY, MAX_SECTIONS, shownBands, type SectionDraft, type SectionOps } from './sections';
 	import { branches as branchesOf, fallsThrough, parseRoute, takenRoutes, type Branch } from './branches';
 	import { BRANCHES, BranchView, type ConnectSource } from './branchView.svelte';
 	import { edgeSpeed, scrollParent, visibleSpan } from './autoscroll';
@@ -590,7 +590,9 @@
 
 	/** IMM-3259: the sections placed on the rows shown, and each band's top and height as measured (from its boundary line). */
 	const bands = $derived(bandsOf(shown, sections));
-	const bandStarts = $derived(new Set(bands.map((b) => b.rowId)));
+	/** IMM-3268: the bands as drawn: with any section, the rows above the first are an initial section with a label. */
+	const labelled = $derived(shownBands(shown, sections));
+	const bandStarts = $derived(new Set(labelled.map((b) => b.rowId)));
 	let bandBoxes = $state<Record<string, { top: number; height: number }>>({});
 
 	/**
@@ -602,7 +604,7 @@
 		if (!wrap) return;
 		const base = wrap.getBoundingClientRect().top;
 		const els = [...wrap.querySelectorAll<HTMLElement>('[data-row-id]')];
-		const starts = bands.map((b) => {
+		const starts = labelled.map((b) => {
 			const el = els.find((e) => e.dataset.rowId === b.rowId);
 			if (!el) return 0;
 			const prev = el.previousElementSibling?.getBoundingClientRect();
@@ -611,13 +613,13 @@
 		});
 		const end = wrap.getBoundingClientRect().height;
 		const next: Record<string, { top: number; height: number }> = {};
-		bands.forEach((b, i) => (next[b.section.key] = { top: starts[i], height: Math.max(0, (starts[i + 1] ?? end) - starts[i]) }));
+		labelled.forEach((b, i) => (next[b.section.key] = { top: starts[i], height: Math.max(0, (starts[i + 1] ?? end) - starts[i]) }));
 		if (JSON.stringify(next) !== JSON.stringify(bandBoxes)) bandBoxes = next;
 	}
 
 	$effect(() => {
 		void shown;
-		void bands;
+		void labelled;
 		void phone;
 		let live = true;
 		tick().then(() => {
@@ -1288,12 +1290,12 @@
 <div class="graph" bind:this={wrap} data-branches-cramped={cramped ? '' : undefined} data-run-shown={run ? '' : undefined}>
 	<!-- IMM-3259: the sections: a full-width band behind the rows from its boundary line to the next one, and its name over them. -->
 	<div class="bands" aria-hidden="true">
-		{#each bands as b (b.section.key)}
+		{#each labelled as b (b.section.key)}
 			<div class="band" data-testid="section-band" data-color={b.section.color} style:--tone="var(--tone-{b.section.color})" style:top="{bandBoxes[b.section.key]?.top ?? 0}px" style:height="{bandBoxes[b.section.key]?.height ?? 0}px"></div>
 		{/each}
 	</div>
 	<div class="band-labels">
-		{#each bands as b (b.section.key)}
+		{#each labelled as b (b.section.key)}
 			<div class="band-label" style:top="{(bandBoxes[b.section.key]?.top ?? 0) + 4}px" data-search={searchMark(sectionKey(b.section.key), false)} data-search-key={search ? sectionKey(b.section.key) : undefined}>
 				<SectionLabel
 					section={b.section}
@@ -1301,15 +1303,11 @@
 					autofocus={sectionFocus === b.section.key}
 					onrename={(name) => sectionOps?.rename(b.section.key, name)}
 					onrecolor={(color) => sectionOps?.recolor(b.section.key, color)}
+					removable={b.section.key !== INITIAL_KEY}
 					onremove={() => sectionOps?.remove(b.section.key)}
 				/>
 			</div>
 		{/each}
-		{#if sectionOps && !readonly && !run && sections.length === 0 && shown.rows.length > 0}
-			<div class="band-label name-this">
-				<button type="button" class="name-section" onclick={() => sectionOps.add(shown.rows[0].id)}>Name this section</button>
-			</div>
-		{/if}
 	</div>
 	<ol class="flow" class:dragging={drag !== null} class:connecting={connecting !== null} aria-label="Workflow steps" bind:this={list}>
 		<li class="start-item" data-testid="flow-node" data-kind="start" data-start>
@@ -1423,42 +1421,13 @@
 		pointer-events: none;
 	}
 
-	.band-label :global(.label),
-	.name-section {
+	.band-label :global(.label) {
 		pointer-events: auto;
-	}
-
-	.band-label.name-this {
-		top: 0.5rem;
-	}
-
-	.name-section {
-		padding: 0.1rem 0.3125rem;
-		border: 1px dashed var(--border);
-		border-radius: var(--radius-xs);
-		background: none;
-		color: var(--ink-dim);
-		font: inherit;
-		font-size: var(--text-s);
-		cursor: pointer;
-		opacity: 0.8;
-	}
-
-	.name-section:hover,
-	.name-section:focus-visible {
-		opacity: 1;
 	}
 
 	.add.add-section {
 		padding: 0 0.6875rem;
 		font-size: var(--text-s);
-	}
-
-	@media (pointer: coarse) {
-		.name-section {
-			min-height: var(--touch, 44px);
-			min-width: var(--touch, 44px);
-		}
 	}
 
 	.branches {

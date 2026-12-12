@@ -1,5 +1,5 @@
 import { bodyOf, modeOf, UNTITLED, type Flow, type Row } from './flow';
-import { bandsOf } from './sections';
+import { shownBands } from './sections';
 
 /**
  * IMM-3257: the navigator's Outline: an index of the workflow's sections and, under each, its groups and its for-each
@@ -71,16 +71,14 @@ function itemsOf(rows: Row[]): OutlineItem[] {
 
 /**
  * The outline: with no sections, the containers at the top; with sections, a heading per section (the rows above the first
- * are "Untitled"), each holding its containers.
+ * are the initial section, as in the graph), each holding its containers.
  */
 export function outlineOf(flow: Flow, sections: { key: string; name: string; color: string; first: string }[]): OutlineItem[] {
-	const bands = bandsOf(flow, sections);
+	const bands = shownBands(flow, sections);
 	if (bands.length === 0) return itemsOf(flow.rows);
 	const out: OutlineItem[] = [];
 	const section = (rows: Row[], head: Pick<OutlineItem, 'id' | 'label' | 'rowId'> & Partial<OutlineItem>) =>
 		out.push({ kind: 'section', count: rows.reduce((n, r) => n + stepCount(r), 0), children: itemsOf(rows), ...head });
-	const firstAt = bands[0].index;
-	if (firstAt > 0) section(flow.rows.slice(0, firstAt), { id: 'section:', label: 'Untitled', rowId: flow.rows[0].id });
 	bands.forEach((b, i) => {
 		const end = bands[i + 1]?.index ?? flow.rows.length;
 		section(flow.rows.slice(b.index, end), { id: `section:${b.section.key}`, label: b.section.name.trim() || 'Untitled section', color: b.section.color, sectionKey: b.section.key, rowId: b.rowId });

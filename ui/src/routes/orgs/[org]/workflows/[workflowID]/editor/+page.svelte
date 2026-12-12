@@ -13,7 +13,7 @@
 	import { workflowLinksRegistry, type GraphWarning, type WorkflowLinksRegistry } from '$lib/api/workflowLinks';
 	import { workflowGroupsRegistry, type WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
 	import FlowGraph from '$lib/components/workflowEditor/FlowGraph.svelte';
-	import { addSection, fromServerSections, moveSection, removeSection, sameSections, settleSections, toServerSections, updateSection, type SectionDraft, type SectionOps } from '$lib/components/workflowEditor/sections';
+	import { addSection, fromServerSections, INITIAL_KEY, moveSection, removeSection, sameSections, settleSections, shownBands, toServerSections, updateSection, type SectionDraft, type SectionOps } from '$lib/components/workflowEditor/sections';
 	import InputsPanel from '$lib/components/workflowEditor/InputsPanel.svelte';
 	import Navigator from '$lib/components/workflowEditor/Navigator.svelte';
 	import EditorToolbar, { type RunButton, type SaveStatus } from '$lib/components/workflowEditor/EditorToolbar.svelte';
@@ -540,8 +540,9 @@
 			sectionFocus = next === sections ? null : (next.at(-1)?.key ?? null);
 			editSections(next, grown);
 		},
-		rename: (key, name) => editSections(updateSection(sections, key, { name })),
-		recolor: (key, color) => editSections(updateSection(sections, key, { color })),
+		// The initial section shown above the first is not a draft: naming or recolouring it creates the real one over those rows.
+		rename: (key, name) => editSections(key === INITIAL_KEY ? addSection(flow, sections, flow.rows[0]?.id ?? '', name, shownBands(flow, sections)[0].section.color) : updateSection(sections, key, { name })),
+		recolor: (key, color) => editSections(key === INITIAL_KEY ? addSection(flow, sections, flow.rows[0]?.id ?? '', shownBands(flow, sections)[0].section.name, color) : updateSection(sections, key, { color })),
 		move: (key, rowId) => editSections(moveSection(flow, sections, key, rowId)),
 		remove: (key) => editSections(removeSection(sections, key))
 	};

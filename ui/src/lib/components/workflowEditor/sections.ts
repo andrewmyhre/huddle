@@ -5,7 +5,7 @@ import { joinKey, startKey } from './serverFlow';
 /**
  * IMM-3259: the editor's workflow sections (server IMM-3258, docs/workflows.md "Sections"). A section is a named,
  * coloured band over a run of top-level rows, from the row it starts at to the next section's. The steps above the first
- * section are the implicit, unnamed default section. A draft starts at an editor key (see `entryKey`), so it follows its
+ * section are, once there is any section, shown as an initial section (`shownBands`); naming or recolouring it makes it real. A draft starts at an editor key (see `entryKey`), so it follows its
  * step through edits and is mapped to the server's step id only when it is saved.
  */
 
@@ -69,6 +69,29 @@ export function bandsOf(flow: Flow, sections: SectionDraft[]): Band[] {
 	return out.filter((b, i) => i === 0 || out[i - 1].index !== b.index);
 }
 
+/** The key of the initial section shown above the first real one: it is not a draft until it is named or recoloured. */
+export const INITIAL_KEY = '__initial';
+
+/** "Section N" for the lowest N no section has a name of. */
+function lowestFree(names: Set<string>): string {
+	let n = 1;
+	while (names.has(`section ${n}`)) n++;
+	return `Section ${n}`;
+}
+
+const namesOf = (sections: SectionDraft[]) => new Set(sections.map((s) => s.name.toLowerCase()));
+
+/**
+ * The bands as drawn: with no section none; with any, the rows above the first (when it does not start at the top) are
+ * an initial section with a default name and colour (`INITIAL_KEY`), so the first section's label is always there.
+ */
+export function shownBands(flow: Flow, sections: SectionDraft[]): Band[] {
+	const bands = bandsOf(flow, sections);
+	if (bands.length === 0 || bands[0].index === 0) return bands;
+	const section: SectionDraft = { key: INITIAL_KEY, name: lowestFree(namesOf(sections)), color: SECTION_COLORS[0], first: entryKey(flow.rows[0], 0) };
+	return [{ section, rowId: flow.rows[0].id, index: 0 }, ...bands];
+}
+
 /** The band a row is in (the section it starts at or follows), or null in the unnamed default section above the first. */
 export function bandAt(bands: Band[], index: number): Band | null {
 	let found: Band | null = null;
@@ -92,10 +115,17 @@ function freeKey(sections: SectionDraft[]): string {
 	return key;
 }
 
-/** "Section 2" for the first below the default (which is the first), and so on, one no section has. */
-function freeName(sections: SectionDraft[], from: number): string {
-	const taken = new Set(sections.map((s) => s.name.toLowerCase()));
-	let n = sections.length + from;
+/**
+ * "Section N" for a section about to be added at a row: N counts the sections as shown after the add (the initial one
+ * included), then goes up to the lowest name no section has (the initial one's default name too).
+ */
+function freeName(flow: Flow, sections: SectionDraft[], index: number): string {
+	const bands = bandsOf(flow, sections);
+	const initial = index > 0 && (bands[0]?.index ?? Infinity) > 0;
+	const taken = namesOf(sections);
+	const shown = bands.length + 1 + (initial ? 1 : 0);
+	if (initial) taken.add(lowestFree(taken).toLowerCase());
+	let n = shown;
 	while (taken.has(`section ${n}`)) n++;
 	return `Section ${n}`;
 }
@@ -110,11 +140,11 @@ export function addProblem(flow: Flow, sections: SectionDraft[], rowId: string):
 }
 
 /** A new section starting at a top-level row, with the next default name and colour; unchanged when it can't. */
-export function addSection(flow: Flow, sections: SectionDraft[], rowId: string, name?: string): SectionDraft[] {
+export function addSection(flow: Flow, sections: SectionDraft[], rowId: string, name?: string, color?: string): SectionDraft[] {
 	if (addProblem(flow, sections, rowId) !== null) return sections;
 	const index = flow.rows.findIndex((r) => r.id === rowId);
 	const first = entryKey(flow.rows[index], index);
-	return [...sections, { key: freeKey(sections), name: name ?? freeName(sections, index === 0 ? 1 : 2), color: nextColor(sections, bandsOf(flow, sections)), first }];
+	return [...sections, { key: freeKey(sections), name: name ?? freeName(flow, sections, index), color: color ?? nextColor(sections, bandsOf(flow, sections)), first }];
 }
 
 /** A section's name or colour changed; a blank or over-long name is not taken. */
