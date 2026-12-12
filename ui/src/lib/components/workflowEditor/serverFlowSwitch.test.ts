@@ -220,6 +220,42 @@ describe('planSave: switching a step’s type (IMM-3252)', () => {
 		expect(review(server)).toMatchObject({ kind: 'sub_workflow', group_id: 'g1', position: 1 });
 	});
 
+	it('in a split of ten: switching one branch stays within ten links an output', async () => {
+		const groups: WorkflowGroup[] = [{ id: 'g1', label: 'Group 1' } as WorkflowGroup];
+		const branches = Array.from({ length: 10 }, (_, i) => step(`b${i}`, i === 0 ? 'Review' : `Branch ${i}`, i + 1, { group_id: 'g1' }));
+		const server = workflowStepsServer(
+			[step('a', 'Plan', 0), ...branches, step('j', 'Join: Group 1', 11, { kind: 'join', prompt: '' }), step('c', 'Ship', 12)],
+			[...branches.map((b, i) => link(`s${i}`, 'a', b.id)), ...branches.map((b, i) => link(`e${i}`, b.id, 'j')), link('l', 'j', 'c')],
+			groups
+		);
+		const st = open(server);
+		const before = linkNames(server);
+		edit(st, switchKind(st.flow, 'b0', 'workflow'));
+		// The fake server refuses an eleventh link on Plan's output, so the save landing is the check.
+		await saveAndReload(server, st);
+		expect(linkNames(server)).toEqual(before);
+		expect(server.state().links.filter((l) => l.from_step_id === 'a')).toHaveLength(10);
+		expect(review(server)).toMatchObject({ kind: 'sub_workflow', group_id: 'g1', position: 1 });
+	});
+
+	it('undo of a switch to Workflow brings the prompt step back with its fields’ descriptions', async () => {
+		const server = workflowStepsServer(graph().steps, graph().links);
+		const st = open(server);
+		const before = st.flow;
+		edit(st, switchKind(st.flow, 'b', 'workflow'));
+		await saveAndReload(server, st);
+		expect(review(server)).toMatchObject({ kind: 'sub_workflow', output_fields: [] });
+		// Undo: the state before the switch, shown and saved as the editor does.
+		edit(st, before);
+		await saveAndReload(server, st);
+		expect(review(server).kind).toBe('prompt');
+		expect(review(server).output_fields!.map((f) => [f.name, f.description])).toEqual([
+			['score', 'Out of ten'],
+			['reason', '']
+		]);
+		expect(linkNames(server)).toEqual(LINKS);
+	});
+
 	it('a failure after any write, then a retry, loses nothing: the old step goes only once the links have moved', async () => {
 		const count = (() => {
 			const server = workflowStepsServer(graph().steps, graph().links);
