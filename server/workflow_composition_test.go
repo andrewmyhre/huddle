@@ -184,7 +184,7 @@ func TestValidateGraphKinds(t *testing.T) {
 	}{
 		{"a sub-workflow with its input mapped", []graphStep{sub("a", "A", map[string]string{"issue": "{{x}}"})}, nil, ""},
 		{"no callee", []graphStep{gstep("a", "A", kindSubWorkflow)}, nil, "missing_workflow/a"},
-		{"a for-each with no callee and no list", []graphStep{gstep("a", "A", kindForEach)}, nil, "missing_workflow/a no_list_path/a"},
+		{"a for-each with no callee, no body and no list", []graphStep{gstep("a", "A", kindForEach)}, nil, "empty_body/a no_list_path/a"},
 		{"a required input unmapped", []graphStep{sub("a", "A", nil)}, nil, "missing_input/a"},
 		{"a required input mapped to blank", []graphStep{sub("a", "A", map[string]string{"issue": "  "})}, nil, "missing_input/a"},
 		{"an undeclared input", []graphStep{sub("a", "A", map[string]string{"issue": "x", "ghost": "y"})}, nil, "undeclared_input/a"},
@@ -492,13 +492,13 @@ func TestStepKindsOverTheAPI(t *testing.T) {
 	if got := decodeStep(t, rec.Body.String()); got.CallWorkflowID != nil || got.Concurrency != 2 || got.InputMap["issue"] != "{{item.id}}" {
 		t.Errorf("a null callee clears it and keeps the rest: %+v", got)
 	}
-	// The list now warns about the missing callee and an unknown step.
+	// The list now warns that the for-each has nothing to run (empty_body, IMM-3218).
 	lk := rig.listLinks(rig.flowA)
 	found := map[string]bool{}
 	for _, w := range lk.Validation.Warnings {
 		found[w.Kind+"/"+w.StepID] = true
 	}
-	if !found["missing_workflow/"+fe.ID] || found["no_list_path/"+fe.ID] {
+	if !found["empty_body/"+fe.ID] || found["no_list_path/"+fe.ID] {
 		t.Errorf("warnings = %+v", lk.Validation.Warnings)
 	}
 }

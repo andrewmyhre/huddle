@@ -177,6 +177,24 @@ func parseListPath(s string) (templateRef, error) {
 	return *ref, nil
 }
 
+// parseForEachListPath reads a for-each's list path as parseListPath does, and
+// also item.<path>: in a body, a nested for-each may run over a field of the
+// item (IMM-3218, ADR 0006 section 3.4). At the top level the graph check warns
+// item_outside_body.
+func parseForEachListPath(s string) (templateRef, error) {
+	if !strings.HasPrefix(s, "item.") {
+		if !strings.HasPrefix(s, "steps.") {
+			return templateRef{}, fmt.Errorf("the list path must look like steps.<step>.output.<field>, or item.<path> in a for-each body, without braces")
+		}
+		return parseListPath(s)
+	}
+	ref, err := parseExpression(s)
+	if err != nil {
+		return templateRef{}, err
+	}
+	return *ref, nil
+}
+
 // pathValue follows path into a decoded JSON value: a key into an object, an
 // index into an array. The second result is false when the path leads nowhere.
 func pathValue(v any, path []string) (any, bool) {

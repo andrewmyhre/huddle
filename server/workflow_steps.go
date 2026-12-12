@@ -1127,7 +1127,9 @@ func cleanInputMap(m map[string]string) (map[string]string, error) {
 }
 
 // cleanListPath trims and checks a for-each's list path; empty is allowed (a
-// draft: the graph check warns no_list_path).
+// draft: the graph check warns no_list_path). item.<path> is allowed for a
+// for-each in a body (IMM-3218); at the top level it warns no_list_path, which
+// refuses a run.
 func cleanListPath(p string) (string, error) {
 	p = strings.TrimSpace(p)
 	switch {
@@ -1138,7 +1140,7 @@ func cleanListPath(p string) (string, error) {
 	case p == "":
 		return "", nil
 	}
-	if _, err := parseListPath(p); err != nil {
+	if _, err := parseForEachListPath(p); err != nil {
 		return "", huma.Error422UnprocessableEntity("list_path: " + err.Error())
 	}
 	return p, nil
