@@ -20,9 +20,12 @@ export interface Snapshot {
 	cards: { stepId: string; box: Box }[];
 	/**
 	 * Rows in order, by vertical centre; a row holding only the dragged step is left out. IMM-3224: each with its scope
-	 * (the for-each whose body holds it; unset, the top level).
+	 * (the for-each whose body holds it; unset, the top level). IMM-3277: a top-level row a section starts at has that
+	 * `section`'s key and the `labelBottom` of its label: a drop below the label is in that section, above it in the section
+	 * `above` (the one whose rows end there, INITIAL_KEY for the unnamed top; unset at the very top). A dragged row that starts
+	 * a section keeps its entry, with `rowId` the row after it (null at the end), so both sides of its label stay reachable.
 	 */
-	rows: { rowId: string; centre: number; scope?: Scope }[];
+	rows: { rowId: string | null; centre: number; scope?: Scope; section?: string; labelBottom?: number; above?: string }[];
 	/**
 	 * IMM-3224: each for-each body's box, by the for-each's row id, and how many bodies hold it (1 for a top-level
 	 * for-each's). A dragged container's own bodies are left out, so it never lands in itself.
@@ -64,11 +67,28 @@ export function targetAt(s: Snapshot, x: number, y: number, rowsOnly = false): D
 	return rowTarget(s, x, y);
 }
 
+/**
+ * IMM-3277: where a label's bottom edge counts, kept inside the row's gap so that both sides of it are usable: no further down
+ * than halfway from the row's top to its centre, and no further up than halfway from the row above's centre to there.
+ */
+export function clampLabelBottom(labelBottom: number, top: number, centre: number, prevCentre?: number): number {
+	const hi = (top + centre) / 2;
+	const lo = prevCentre !== undefined && prevCentre < hi ? (prevCentre + hi) / 2 : -Infinity;
+	return Math.max(lo, Math.min(labelBottom, hi));
+}
+
 /** IMM-3224: a row of its own in the deepest body at the point (else the top level), before its first row below the point. */
 function rowTarget(s: Snapshot, x: number, y: number): DropTarget {
 	let body: { scope: string; depth: number } | null = null;
 	for (const b of s.bodies ?? []) if (within(b.box, x, y) && (!body || b.depth > body.depth)) body = b;
 	const scope = body?.scope ?? null;
 	const next = s.rows.find((r) => (r.scope ?? null) === scope && r.centre > y);
+	if (scope === null) {
+		const inside = next?.section !== undefined && next.labelBottom !== undefined && y > next.labelBottom;
+		// IMM-3277: either side of a label names its section, so a drop that leaves the row order alone can still change owner.
+		if (next?.section === undefined || next.labelBottom === undefined) return { kind: 'row', before: next?.rowId ?? null };
+		const section = inside ? next.section : next.above;
+		return section === undefined ? { kind: 'row', before: next.rowId } : { kind: 'row', before: next.rowId, section };
+	}
 	return scope === null ? { kind: 'row', before: next?.rowId ?? null } : { kind: 'row', before: next?.rowId ?? null, scope };
 }
