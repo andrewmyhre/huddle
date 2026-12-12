@@ -299,8 +299,8 @@
 			<!-- IMM-3230: a step that waits for a person's answer. -->
 			<button type="button" class="add gate" aria-label={name ? `Add an approval to ${name}` : undefined} title="Add a step that waits for a person to answer" onclick={() => onaddapproval(scope)}>+ Approval</button>
 		{/if}
-		<!-- IMM-3224: in bodies only. At the top level one would pause saving for the whole workflow until IMM-3226 saves Workflow steps; re-enable it there then. -->
-		{#if onaddworkflow && scope !== null}
+		<!-- IMM-3224: a step that runs another workflow; IMM-3226: at the top level too, now that a save writes it. -->
+		{#if onaddworkflow}
 			<button type="button" class="add workflow" aria-label={name ? `Add a Workflow step to ${name}` : undefined} title="Add a step that runs another workflow" onclick={() => onaddworkflow(scope)}>+ Workflow step</button>
 		{/if}
 	</li>
@@ -455,8 +455,8 @@
 					{:else}
 						<div class="card-wrap" class:lifted>
 							{#if isWorkflowStep(step)}
-								<!-- IMM-3224: a Workflow step's minimal card until IMM-3227. -->
-								<WorkflowStepCard {step} {readonly} {calls} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} />
+								<!-- IMM-3227: a Workflow step: picker, preview, input mapping and answers. -->
+								<WorkflowStepCard {step} {readonly} {calls} inBody={scope !== null} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} />
 							{:else}
 							<StepCard {step} {readonly} run={run?.graph.cards[step.id]} now={run?.now} runMenu={run?.menu} streaming={run?.streaming !== undefined && run.streaming === step.id} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} onforeach={canAddForEach(flow, step.id) ? (fieldId) => onforeach(step.id, fieldId) : undefined} onrepeat={onrepeat && canRepeat(flow, step.id) ? () => onrepeat(step.id) : undefined} repeats={rp !== undefined && repeatLast(row)?.id === step.id} />
 							{/if}

@@ -14,8 +14,7 @@ const calls = (): ForEachCalls => ({
 	steps: vi.fn(async () => ['Plan', 'Build']),
 	href: (id: string) => `/wf/${id}`,
 	open: vi.fn(async () => null),
-	create: vi.fn(async () => null),
-	classic: '/classic'
+	create: vi.fn(async () => null)
 });
 
 function setup(flow: Flow, extra: Record<string, unknown> = {}) {
@@ -97,8 +96,9 @@ describe('for-each bodies drawn as nested flows (IMM-3224)', () => {
 		expect(props.onaddworkflow).toHaveBeenLastCalledWith('row-2');
 		await fireEvent.click(screen.getByRole('button', { name: '+ Add step' }));
 		expect(props.onadd).toHaveBeenLastCalledWith(null);
-		// IMM-3224: none at the top level until IMM-3226 saves Workflow steps.
-		expect(screen.queryByRole('button', { name: '+ Workflow step' })).toBeNull();
+		// IMM-3226: at the top level too, now that a save writes Workflow steps.
+		await fireEvent.click(screen.getByRole('button', { name: '+ Workflow step' }));
+		expect(props.onaddworkflow).toHaveBeenLastCalledWith(null);
 	});
 
 	it('shows an empty body as a drop target, beside the picker for the call form', () => {

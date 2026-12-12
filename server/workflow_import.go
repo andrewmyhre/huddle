@@ -35,6 +35,10 @@ import (
 // name of the workflow being imported means the new workflow itself, a
 // self-call (ADR 0005 D14), even when the new workflow is renamed to avoid a
 // clash. Any other name must be a workflow of the organization.
+//
+// A for-each's body (IMM-3223) is written right after its for-each, depth
+// first, each body step with parent_step_id, after the same scope rules the
+// step and link routes hold (checkPlanScopes).
 
 // importStep is one step of an import, with every id minted ahead so the
 // store only inserts.
@@ -46,6 +50,9 @@ type importStep struct {
 	Canvas *[2]float64
 	// Group is the id of the step's group among the plan's, invalid for none.
 	Group pgtype.UUID
+	// Path is the step's place in the file, such as steps[1].steps[0], for a
+	// problem found after planning (IMM-3223).
+	Path string
 }
 
 // importGroup is one group of an import, with its id minted ahead.
@@ -125,7 +132,7 @@ func (s pgWorkflowStore) Import(ctx context.Context, p importPlan) (sqlc.Workflo
 		ml, mr, cl := resourceText(in.Resources)
 		if _, err := q.InsertWorkflowStep(ctx, sqlc.InsertWorkflowStepParams{ID: in.ID, WorkflowID: wf, OrganizationID: org,
 			Kind: in.Kind, Name: in.Name, Prompt: in.Prompt, SkillName: in.Skill, ProfileName: in.Profile, MemoryLimit: ml, MemoryRequest: mr, CpuLimit: cl,
-			CallWorkflowID: in.CallWorkflow, InputMap: inputMapJSON(in.InputMap), ListPath: in.ListPath, Concurrency: concurrencyOf(in.Concurrency), JoinRule: joinRuleOf(in.JoinRule), OutputFields: outputFieldsJSON(in.OutputFields), ShowOutputs: showOutputsJSON(in.ShowOutputs), GroupID: st.Group, CreatedBy: p.Actor}); err != nil {
+			CallWorkflowID: in.CallWorkflow, InputMap: inputMapJSON(in.InputMap), ListPath: in.ListPath, Concurrency: concurrencyOf(in.Concurrency), JoinRule: joinRuleOf(in.JoinRule), OutputFields: outputFieldsJSON(in.OutputFields), ShowOutputs: showOutputsJSON(in.ShowOutputs), GroupID: st.Group, ParentStepID: in.Parent, CreatedBy: p.Actor}); err != nil {
 			if isUniqueViolation(err) {
 				return out, errStepNameTaken
 			}
@@ -304,16 +311,39 @@ func planImport(doc *WorkflowDoc, org pgtype.UUID, actor string, existing map[st
 		groupIDs[g.Key] = gids[i]
 		plan.Groups = append(plan.Groups, importGroup{ID: gids[i], Label: g.Label, Color: g.Color})
 	}
+	// The steps depth first, as the file lists them (IMM-3223): a for-each,
+	// then its body, then its next sibling. The store writes them in this
+	// order, so a parent exists before its body and positions read back in
+	// the file's order.
+	type placed struct {
+		step   *DocStep
+		path   string
+		parent string
+	}
+	var flat []placed
+	var walk func(list []DocStep, path, parent string)
+	walk = func(list []DocStep, path, parent string) {
+		for i := range list {
+			at := fmt.Sprintf("%s[%d]", path, i)
+			flat = append(flat, placed{&list[i], at, parent})
+			walk(list[i].Steps, at+".steps", list[i].Key)
+		}
+	}
+	walk(doc.Steps, "steps", "")
 	stepIDs := map[string]pgtype.UUID{}
-	for _, s := range doc.Steps {
+	for _, f := range flat {
 		id, err := newUUID()
 		if err != nil {
 			return nil, nil, err
 		}
-		stepIDs[s.Key] = id
+		stepIDs[f.step.Key] = id
 	}
-	for i, s := range doc.Steps {
+	for _, f := range flat {
+		s := *f.step
 		in := createStepIn{ID: stepIDs[s.Key], Organization: org, Workflow: wfID, Kind: s.Kind, Name: s.Name, Prompt: s.Prompt, Skill: s.Skill, Profile: s.Profile, Actor: actor}
+		if f.parent != "" {
+			in.Parent = stepIDs[f.parent]
+		}
 		if s.Workflow != "" {
 			switch callee, ok := existing[strings.ToLower(s.Workflow)]; {
 			case strings.ToLower(s.Workflow) == own:
@@ -321,7 +351,7 @@ func planImport(doc *WorkflowDoc, org pgtype.UUID, actor string, existing map[st
 			case ok:
 				in.CallWorkflow = callee
 			default:
-				probs = append(probs, Problem{Path: fmt.Sprintf("steps[%d].workflow", i), Message: "no workflow named " + quote(s.Workflow) + " in this organization (a workflow may call itself by its own name)"})
+				probs = append(probs, Problem{Path: f.path + ".workflow", Message: "no workflow named " + quote(s.Workflow) + " in this organization (a workflow may call itself by its own name)"})
 			}
 		}
 		in.InputMap = s.Inputs
@@ -332,7 +362,7 @@ func planImport(doc *WorkflowDoc, org pgtype.UUID, actor string, existing map[st
 		if s.Concurrency != nil {
 			in.Concurrency = *s.Concurrency
 		}
-		st := importStep{In: in, Group: groupIDs[s.Group]}
+		st := importStep{In: in, Group: groupIDs[s.Group], Path: f.path}
 		answerIDs := map[string]pgtype.UUID{}
 		for _, a := range s.Answers {
 			id, err := newUUID()
@@ -386,6 +416,10 @@ func planImport(doc *WorkflowDoc, org pgtype.UUID, actor string, existing map[st
 			}
 		}
 	}
+	// The body rules the API holds under the workflow's lock (IMM-3223): the
+	// file's checks already refuse what they refuse, so a problem here is a
+	// rule the file's checks have missed, reported as the file's.
+	probs = append(probs, checkPlanScopes(plan)...)
 	// The outputs may be taken from what a called workflow declares, which only
 	// the organization knows. A callee that was not found is already a problem.
 	known := map[string][]WorkflowDeclaredOutput{}
@@ -413,13 +447,41 @@ func planImport(doc *WorkflowDoc, org pgtype.UUID, actor string, existing map[st
 	return plan, nil, nil
 }
 
+// checkPlanScopes runs checkStepScope on every step and checkLinkEnds on
+// every link of the plan, as create and link do (IMM-3223), each error a
+// problem at the step's path.
+func checkPlanScopes(plan *importPlan) []Problem {
+	rows := make([]stepRow, 0, len(plan.Steps))
+	paths := make(map[pgtype.UUID]string, len(plan.Steps))
+	for _, st := range plan.Steps {
+		r := stepRow{WorkflowStep: sqlc.WorkflowStep{ID: st.In.ID, Kind: st.In.Kind, CallWorkflowID: st.In.CallWorkflow, ParentStepID: st.In.Parent, GroupID: st.Group}}
+		for i := range st.In.Answers {
+			r.Answers = append(r.Answers, sqlc.WorkflowStepAnswer{ID: st.AnswerIDs[i], StepID: st.In.ID})
+		}
+		rows = append(rows, r)
+		paths[st.In.ID] = st.Path
+	}
+	var probs []Problem
+	for _, r := range rows {
+		if err := checkStepScope(rows, r.ID, r.Kind, r.CallWorkflowID, r.ParentStepID, r.GroupID); err != nil {
+			probs = append(probs, Problem{Path: paths[r.ID], Message: err.Error()})
+		}
+	}
+	for _, l := range plan.Links {
+		if err := checkLinkEnds(rows, createLinkIn{From: l.From, Answer: l.Answer, To: l.To}); err != nil {
+			probs = append(probs, Problem{Path: paths[l.From] + ".next", Message: err.Error()})
+		}
+	}
+	return probs
+}
+
 // checkImportSchemas lists the prompt steps that would send a reply schema a
 // run cannot (IMM-3198), as create and PATCH refuse with checkStepSchema: each
 // is one more problem of the file, at the step's output_fields, so the import
 // refuses it with the same 400 and problem list as every other one.
 func checkImportSchemas(ctx context.Context, plan *importPlan) ([]Problem, error) {
 	var probs []Problem
-	for i, st := range plan.Steps {
+	for _, st := range plan.Steps {
 		err := checkStepSchema(ctx, st.In.Kind, schemaAnswers(st.In.Answers), st.In.OutputFields)
 		if err == nil {
 			continue
@@ -427,7 +489,7 @@ func checkImportSchemas(ctx context.Context, plan *importPlan) ([]Problem, error
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		probs = append(probs, Problem{Path: fmt.Sprintf("steps[%d].output_fields", i), Message: "step " + quote(st.In.Name) + ": " + err.Error()})
+		probs = append(probs, Problem{Path: st.Path + ".output_fields", Message: "step " + quote(st.In.Name) + ": " + err.Error()})
 	}
 	return probs, nil
 }
