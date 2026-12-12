@@ -18,7 +18,8 @@ import (
 //
 // The expressions:
 //
-//	{{name}}                       the calling run's input name
+//	{{name}}                       the calling run's input name, else the
+//	                               workflow variable name (IMM-3233)
 //	{{steps.<step>.<path>}}        a path into the latest finished execution of
 //	                               the step (named by its slug) stored output,
 //	                               which is {answer, output}
@@ -27,6 +28,13 @@ import (
 //
 // Typed validation (is the field declared, is it a list) is IMM-3176's. Here a
 // template is only checked to be well formed.
+//
+// A variable (IMM-3233, workflow_variables.go) is a declared output field
+// promoted on its step; {{name}} reads it as {{steps.<step>.output.<name>}}
+// would. A name is never both an input and a variable (the routes refuse the
+// clash), but where a snapshot holds both the declared input wins, so a
+// template that read an input keeps its meaning. A for-each's list path and a
+// gate's shown output may also be a variable's bare name.
 
 const (
 	maxInputMapEntries = 20
@@ -61,7 +69,7 @@ const (
 // templateRef is one {{ ... }} expression.
 type templateRef struct {
 	Kind string
-	// Name is the input name (refInput) or the step slug (refStep).
+	// Name is the input or variable name (refInput) or the step slug (refStep).
 	Name string
 	// Path is what follows: after the slug (refStep) or after item (refItem).
 	Path []string
@@ -180,11 +188,15 @@ func parseListPath(s string) (templateRef, error) {
 // parseForEachListPath reads a for-each's list path as parseListPath does, and
 // also item.<path>: in a body, a nested for-each may run over a field of the
 // item (IMM-3218, ADR 0006 section 3.4). At the top level the graph check warns
-// item_outside_body.
+// item_outside_body. A bare name is a variable (IMM-3233), read as a template's
+// {{name}} is.
 func parseForEachListPath(s string) (templateRef, error) {
+	if ref, ok := variableNameRef(s); ok {
+		return ref, nil
+	}
 	if !strings.HasPrefix(s, "item.") {
 		if !strings.HasPrefix(s, "steps.") {
-			return templateRef{}, fmt.Errorf("the list path must look like steps.<step>.output.<field>, or item.<path> in a for-each body, without braces")
+			return templateRef{}, fmt.Errorf("the list path must look like steps.<step>.output.<field>, a variable's name, or item.<path> in a for-each body, without braces")
 		}
 		return parseListPath(s)
 	}
@@ -226,6 +238,11 @@ type templateScope struct {
 	// Steps returns the stored output ({answer, output}) of the latest visible
 	// finished execution of the step with that slug.
 	Steps func(slug string) (json.RawMessage, bool)
+	// Vars resolves a workflow variable by name (IMM-3233): its value, whether
+	// it has one, and whether the name is a variable in scope at all. A name
+	// that is a declared input is never a variable here (the input wins). nil
+	// is no variables, as in a run stored before them.
+	Vars varLookup
 	// Item and ItemIndex are set inside a for-each.
 	HasItem   bool
 	Item      any
@@ -253,7 +270,10 @@ func renderValue(v any, ok bool) string {
 func (sc templateScope) resolveRef(r templateRef) (any, bool) {
 	switch r.Kind {
 	case refInput:
-		v, ok := sc.Inputs[r.Name]
+		if v, ok := sc.Inputs[r.Name]; ok || sc.Vars == nil {
+			return v, ok
+		}
+		v, ok, _ := sc.Vars(r.Name)
 		return v, ok
 	case refItemIndex:
 		return sc.ItemIndex, sc.HasItem

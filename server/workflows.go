@@ -59,6 +59,11 @@ type workflowStore interface {
 	// Update changes the name and description of the workflow in org, the
 	// values to keep included.
 	Update(ctx context.Context, p sqlc.UpdateWorkflowParams) (sqlc.Workflow, error)
+	// UpdateInputs is Update with new inputs (p.Inputs, inputs parsed), under
+	// the workflow's row lock: it reads the steps in that transaction and
+	// refuses an input named like a variable one of them promotes (IMM-3233),
+	// so a step write promoting that name cannot commit beside it.
+	UpdateInputs(ctx context.Context, p sqlc.UpdateWorkflowParams, inputs []WorkflowDeclaredInput) (sqlc.Workflow, error)
 	Delete(ctx context.Context, org, id pgtype.UUID) error
 	// Graph reads a workflow's steps and links from one snapshot (export).
 	Graph(ctx context.Context, org, workflow pgtype.UUID) (workflowGraph, error)
@@ -100,6 +105,39 @@ func (s pgWorkflowStore) Update(ctx context.Context, p sqlc.UpdateWorkflowParams
 		return w, errWorkflowNotFound
 	}
 	return w, err
+}
+
+func (s pgWorkflowStore) UpdateInputs(ctx context.Context, p sqlc.UpdateWorkflowParams, inputs []WorkflowDeclaredInput) (sqlc.Workflow, error) {
+	var w sqlc.Workflow
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return w, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	q := sqlc.New(tx)
+	if _, err := q.LockWorkflowForUpdate(ctx, sqlc.LockWorkflowForUpdateParams{WorkflowID: p.ID, OrganizationID: p.OrganizationID}); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return w, errWorkflowNotFound
+		}
+		return w, err
+	}
+	steps, err := readSteps(ctx, q, p.OrganizationID, p.ID)
+	if err != nil {
+		return w, err
+	}
+	if err := checkInputVariables(inputs, steps); err != nil {
+		return w, err
+	}
+	w, err = q.UpdateWorkflow(ctx, p)
+	switch {
+	case isUniqueViolation(err):
+		return w, errWorkflowNameTaken
+	case errors.Is(err, pgx.ErrNoRows):
+		return w, errWorkflowNotFound
+	case err != nil:
+		return w, err
+	}
+	return w, tx.Commit(ctx)
 }
 
 func (s pgWorkflowStore) Delete(ctx context.Context, org, id pgtype.UUID) error {
@@ -193,7 +231,7 @@ type PatchWorkflowInput struct {
 	Body       struct {
 		Name        Omittable[string]                     `json:"name,omitempty" required:"false" doc:"Omit to keep. Not null; the same rules as on create."`
 		Description Omittable[string]                     `json:"description,omitempty" required:"false" doc:"Omit to keep. Null or an empty string clears it."`
-		Inputs      Omittable[[]WorkflowDeclaredInputIn]  `json:"inputs,omitempty" required:"false" doc:"Omit to keep. Not null; the whole new list (an empty list removes every input), validated as on create."`
+		Inputs      Omittable[[]WorkflowDeclaredInputIn]  `json:"inputs,omitempty" required:"false" doc:"Omit to keep. Not null; the whole new list (an empty list removes every input), validated as on create. 422 for a name a step's output field promotes as a variable (IMM-3233)."`
 		Outputs     Omittable[[]WorkflowDeclaredOutputIn] `json:"outputs,omitempty" required:"false" doc:"Omit to keep. Not null; the whole new list (an empty list removes every output). Each is taken from a field of one of the workflow's steps: 422 for an unknown step or field, or a type that does not match."`
 	}
 }
@@ -269,7 +307,11 @@ func cleanWorkflowDescription(d string) (string, error) {
 }
 
 func (a *WorkflowAPI) storeErr(ctx context.Context, what string, err error) error {
+	var se huma.StatusError
 	switch {
+	case errors.As(err, &se):
+		// A rule the store checks under its lock (UpdateInputs).
+		return err
 	case errors.Is(err, errWorkflowNameTaken):
 		return huma.Error409Conflict("a workflow with that name already exists in this organization")
 	case errors.Is(err, errWorkflowNotFound):
@@ -401,12 +443,12 @@ func (a *WorkflowAPI) Patch(ctx context.Context, in *PatchWorkflowInput) (*Workf
 		}
 	}
 	var inputs []byte // nil keeps the stored inputs
+	var inputList []WorkflowDeclaredInput
 	if in.Body.Inputs.Sent {
-		list, err := cleanWorkflowInputs(in.Body.Inputs.Value)
-		if err != nil {
+		if inputList, err = cleanWorkflowInputs(in.Body.Inputs.Value); err != nil {
 			return nil, err
 		}
-		inputs = inputsJSON(list)
+		inputs = inputsJSON(inputList)
 	}
 	var outputs []byte // nil keeps the stored outputs
 	if in.Body.Outputs.Sent {
@@ -425,7 +467,15 @@ func (a *WorkflowAPI) Patch(ctx context.Context, in *PatchWorkflowInput) (*Workf
 		}
 		outputs = outputsJSON(list)
 	}
-	w, err := a.store.Update(ctx, sqlc.UpdateWorkflowParams{ID: id, OrganizationID: org, Name: name, Description: desc, Inputs: inputs, Outputs: outputs, UpdatedBy: actor})
+	p := sqlc.UpdateWorkflowParams{ID: id, OrganizationID: org, Name: name, Description: desc, Inputs: inputs, Outputs: outputs, UpdatedBy: actor}
+	var w sqlc.Workflow
+	if in.Body.Inputs.Sent {
+		// An input may not take a variable's name (IMM-3233), checked against
+		// the steps under the workflow's lock.
+		w, err = a.store.UpdateInputs(ctx, p, inputList)
+	} else {
+		w, err = a.store.Update(ctx, p)
+	}
 	if err != nil {
 		return nil, a.storeErr(ctx, "change workflow", err)
 	}

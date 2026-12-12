@@ -198,7 +198,7 @@ func TestValidateGraphKinds(t *testing.T) {
 			[]graphLink{{"s", "", "a"}}, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if got := kindsOf(validateGraph(c.steps, c.links)); got != c.want {
+			if got := kindsOf(validateGraph(c.steps, c.links, []WorkflowDeclaredInput{{Name: "x", Label: "X"}})); got != c.want {
 				t.Errorf("warnings = %q, want %q", got, c.want)
 			}
 		})
@@ -244,7 +244,7 @@ func TestValidateGraphParallelAndJoins(t *testing.T) {
 			[]graphLink{{"a", "", "b"}, {"a", "", "c"}, {"b", "", "j"}, {"c", "", "j"}}, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if got := kindsOf(validateGraph(c.steps, c.links)); got != c.want {
+			if got := kindsOf(validateGraph(c.steps, c.links, nil)); got != c.want {
 				t.Errorf("warnings = %q, want %q", got, c.want)
 			}
 		})
@@ -362,7 +362,7 @@ func TestCleanInputMapAndListPath(t *testing.T) {
 	if p, err := cleanListPath(""); err != nil || p != "" {
 		t.Errorf("an empty list path is a draft: %q, %v", p, err)
 	}
-	for _, bad := range []string{"nope", "{{steps.a.b}}", strings.Repeat("s", 501)} {
+	for _, bad := range []string{"Nope", "no pe", "{{steps.a.b}}", strings.Repeat("s", 501)} {
 		if _, err := cleanListPath(bad); err == nil {
 			t.Errorf("%q must be refused", bad)
 		}

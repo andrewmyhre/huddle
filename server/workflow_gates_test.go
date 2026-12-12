@@ -395,7 +395,7 @@ func TestShowOutputsAreCheckedAndCleaned(t *testing.T) {
 	}
 	for name, in := range map[string][]string{
 		"not an output": {"steps.design.answer"},
-		"not a path":    {"design"},
+		"not a path":    {"Design"}, // a bare lowercase name is a variable (IMM-3233)
 		"twice":         {"steps.a.output", "steps.a.output"},
 		"too many":      {"steps.a.output.1", "steps.a.output.2", "steps.a.output.3", "steps.a.output.4", "steps.a.output.5", "steps.a.output.6", "steps.a.output.7", "steps.a.output.8", "steps.a.output.9", "steps.a.output.10", "steps.a.output.11"},
 		"with braces":   {"{{steps.a.output}}"},
@@ -413,13 +413,13 @@ func TestGateWarnings(t *testing.T) {
 		{ID: "2", Name: "Review", Kind: kindApproval, Prompt: "See {{steps.design.output.plan}} and {{steps.ghost.output}}", ShowOutputs: []string{"steps.design.output.nope"}, OutputFields: graphFields(kindApproval, nil)},
 	}
 	got := map[string]int{}
-	for _, w := range validateGraph(steps, nil) {
+	for _, w := range validateGraph(steps, nil, nil) {
 		got[w.Kind]++
 	}
 	if got[warnGateWithoutAnswers] != 1 || got[warnUnknownStepRef] != 1 || got[warnUnknownField] != 1 {
 		t.Fatalf("warnings %v", got)
 	}
-	if blocking := blockingWarnings(validateGraph(steps, nil)); len(blocking) == 0 {
+	if blocking := blockingWarnings(validateGraph(steps, nil, nil)); len(blocking) == 0 {
 		t.Fatal("a gate with no answer must block a run")
 	}
 }

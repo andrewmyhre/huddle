@@ -443,12 +443,15 @@ func checkStepScope(all []stepRow, id pgtype.UUID, kind string, callee, parent, 
 func (s pgWorkflowStepStore) Create(ctx context.Context, in createStepIn) (stepRow, error) {
 	var out stepRow
 	err := s.locked(ctx, in.Organization, in.Workflow, func(q *sqlc.Queries) error {
-		if in.Parent.Valid || in.Yield {
+		if in.Parent.Valid || in.Yield || len(promotedFields(in.OutputFields)) > 0 {
 			all, err := readSteps(ctx, q, in.Organization, in.Workflow)
 			if err != nil {
 				return err
 			}
 			if err := checkStepScope(all, in.ID, in.Kind, in.CallWorkflow, in.Parent, pgtype.UUID{}, in.Yield); err != nil {
+				return err
+			}
+			if err := lockedStepVariables(ctx, q, in.Organization, in.Workflow, all, in.ID, in.OutputFields, in.Yield); err != nil {
 				return err
 			}
 		}
@@ -595,6 +598,9 @@ func (s pgWorkflowStepStore) Update(ctx context.Context, in changeStepIn) (stepR
 		if in.OutputFields, err = lockedFieldAnswers(*cur, in); err != nil {
 			return err
 		}
+		if err := lockedStepVariables(ctx, q, in.Organization, in.Workflow, all, in.ID, in.OutputFields, in.Yield); err != nil {
+			return err
+		}
 		ml, mr, cl := resourceText(in.Resources)
 		if _, err := q.UpdateWorkflowStep(ctx, sqlc.UpdateWorkflowStepParams{ID: in.ID, WorkflowID: in.Workflow, OrganizationID: in.Organization,
 			Name: in.Name, Prompt: in.Prompt, SkillName: in.Skill, ProfileName: in.Profile, MemoryLimit: ml, MemoryRequest: mr, CpuLimit: cl, GroupID: group,
@@ -645,6 +651,21 @@ func dropBody(ctx context.Context, q *sqlc.Queries, org, workflow pgtype.UUID, a
 		return nil, err
 	}
 	return readSteps(ctx, q, org, workflow)
+}
+
+// lockedStepVariables holds the variable rules (IMM-3233) for the step id
+// about to have fields and yield, against all, the steps read under the
+// workflow's lock, and the workflow's inputs read in the same transaction. A
+// step that promotes nothing and yields nothing reads no inputs.
+func lockedStepVariables(ctx context.Context, q *sqlc.Queries, org, workflow pgtype.UUID, all []stepRow, id pgtype.UUID, fields []OutputField, yield bool) error {
+	if len(promotedFields(fields)) == 0 {
+		return nil
+	}
+	w, err := q.GetWorkflow(ctx, sqlc.GetWorkflowParams{ID: workflow, OrganizationID: org})
+	if err != nil {
+		return err
+	}
+	return checkStepVariables(all, inputsOf(w.Inputs), id, fields, yield)
 }
 
 // keptAnswerIDs are the ids of cur's answers (before) and of those the change
@@ -829,10 +850,10 @@ type WorkflowStep struct {
 	CPULimit       string            `json:"cpu_limit" doc:"The cpu limit of the step's pod, a Kubernetes quantity such as 2 or 1500m. Empty means the profile's, else the image's (or the driver's default)."`
 	CallWorkflowID *string           `json:"call_workflow_id" nullable:"true" format:"uuid" doc:"The workflow a sub_workflow or for_each step runs; null when none is set, or when the workflow it called was deleted (the step then blocks a run). Always null on the other kinds."`
 	InputMap       map[string]string `json:"input_map" doc:"For sub_workflow and for_each: each input name of the called workflow mapped to a template, text with {{input}}, {{steps.<step>.<path>}}, and in a for_each {{item}}, {{item.<path>}} and {{item_index}} expressions. Empty on the other kinds."`
-	ListPath       string            `json:"list_path" doc:"For for_each: the bare path of the list to run over, such as steps.split.output.children; empty on the other kinds."`
+	ListPath       string            `json:"list_path" doc:"For for_each: the bare path of the list to run over, such as steps.split.output.children, or a variable's name (IMM-3233); empty on the other kinds."`
 	Concurrency    int               `json:"concurrency" doc:"For for_each: how many items run at once, 1 to 4 (1 runs them in list order); 1 on the other kinds."`
 	JoinRule       string            `json:"join_rule" enum:"all_succeed,all_finish,first" doc:"For join: when it releases (IMM-3193). all_succeed waits for every branch of the split and fails the run if any failed; all_finish waits for every branch and carries on even if some failed; first carries on as soon as one branch reaches the join and cancels the branches still running. all_succeed on the other kinds."`
-	ShowOutputs    []string          `json:"show_outputs" doc:"For approval steps: up to 10 bare paths to earlier outputs (steps.<step>.output, or one field of it) shown to the person beside the message. Empty on the other kinds."`
+	ShowOutputs    []string          `json:"show_outputs" doc:"For approval steps: up to 10 bare paths to earlier outputs (steps.<step>.output, or one field of it), or a variable's name (IMM-3233), shown to the person beside the message. Empty on the other kinds."`
 	OutputFields   []OutputField     `json:"output_fields" doc:"For prompt steps: the structured output the step declares, in order. Empty means free output: the agent may return any object. With fields, the engine asks the agent for exactly these, checks the reply and fails the step naming the field that is missing or of the wrong type. For an approval step: the values the person may fill in when answering (the output also holds their comment). Always empty on the other kinds."`
 	GroupID        *string           `json:"group_id" format:"uuid" nullable:"true" doc:"The visual group the step is in (IMM-3170), or null for none. Groups do not change how a run executes."`
 	ParentStepID   *string           `json:"parent_step_id" format:"uuid" nullable:"true" doc:"The for_each step whose inline body this step is in (IMM-3217, ADR 0006), or null for a top-level step. A scope is the top level or one body: links and group members stay within one scope."`
@@ -938,11 +959,11 @@ type CreateWorkflowStepInput struct {
 		CPULimit       string            `json:"cpu_limit,omitempty" required:"false" maxLength:"32" doc:"Optional cpu limit of the step's pod, a Kubernetes quantity at most 4."`
 		CallWorkflowID string            `json:"call_workflow_id,omitempty" required:"false" format:"uuid" doc:"sub_workflow and for_each only: the workflow to run. It must be a workflow of this organization (422 otherwise). It may be this workflow itself or any other; nothing refuses a cycle, a run-time depth cap of 5 bounds it."`
 		InputMap       map[string]string `json:"input_map,omitempty" required:"false" doc:"sub_workflow and for_each only: at most 20 entries, each key an input name (a lowercase letter, then lowercase letters, digits and underscores), each value a template of at most 2000 characters. 422 for a template that is not well formed."`
-		ListPath       string            `json:"list_path,omitempty" required:"false" maxLength:"500" doc:"for_each only: the bare path of the list, steps.<step>.<path> with the step named as a slug (Assess size is assess_size), no braces."`
+		ListPath       string            `json:"list_path,omitempty" required:"false" maxLength:"500" doc:"for_each only: the bare path of the list, steps.<step>.<path> with the step named as a slug (Assess size is assess_size), or a variable's name (IMM-3233), no braces."`
 		Concurrency    int               `json:"concurrency,omitempty" required:"false" minimum:"1" maximum:"4" doc:"for_each only: how many items run at once, 1 to 4. Omitted is 1."`
 		JoinRule       string            `json:"join_rule,omitempty" required:"false" doc:"join only (422 on the other kinds, unless all_succeed): all_succeed, all_finish or first (IMM-3193); 422 for another value. Omitted is all_succeed."`
 		OutputFields   []OutputField     `json:"output_fields,omitempty" required:"false" doc:"Prompt and approval steps only (422 on the other kinds): the structured output the step declares, or the values a person fills in at the gate, at most 20 fields; see the field's own rules. A gate may not declare a field named comment (its output has one already). Omitted is none, which keeps the free output."`
-		ShowOutputs    []string          `json:"show_outputs,omitempty" required:"false" doc:"Approval steps only (422 on the other kinds): at most 10 bare paths to earlier outputs, steps.<step>.output or one field of it, shown beside the message."`
+		ShowOutputs    []string          `json:"show_outputs,omitempty" required:"false" doc:"Approval steps only (422 on the other kinds): at most 10 bare paths to earlier outputs, steps.<step>.output or one field of it, or a variable's name (IMM-3233), shown beside the message."`
 		ParentStepID   string            `json:"parent_step_id,omitempty" required:"false" format:"uuid" doc:"The for_each step whose inline body the step joins (IMM-3217, ADR 0006). Omitted is top level. 422 if it is not a step of this workflow, not a for_each, or a for_each that calls a workflow (call_workflow_id set). The step goes last in the workflow's order, like any new step."`
 		Yield          bool              `json:"yield,omitempty" required:"false" doc:"Mark the step yield (IMM-3222): each finished execution appends an entry to its for_each's yields. Any kind may yield. 422 without parent_step_id: only a step inside a for-each body can yield. Omitted is false."`
 	}

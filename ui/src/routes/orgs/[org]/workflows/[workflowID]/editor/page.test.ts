@@ -2539,8 +2539,8 @@ describe('workflow editor page: Run and Stop (IMM-3212)', () => {
 	});
 
 	/** Plan on the fake server (or the steps given), with the workflow's one required input; its runs are Research's. */
-	function setup(steps: WorkflowStep[] = [step('a', 'Plan', 0, { prompt: 'Fix {{issue}}' })], links: WorkflowStepLink[] = []) {
-		const server = workflowStepsServer(steps, links, [], { workflow: declared });
+	function setup(steps: WorkflowStep[] = [step('a', 'Plan', 0, { prompt: 'Fix {{issue}}' })], links: WorkflowStepLink[] = [], canCreatePermissionRules = true) {
+		const server = workflowStepsServer(steps, links, [], { workflow: declared, canCreatePermissionRules });
 		stepsMock.mockReturnValue(server.steps);
 		linksMock.mockReturnValue(server.links);
 		groupsMock.mockReturnValue(server.groups);
@@ -2789,6 +2789,22 @@ describe('workflow editor page: Run and Stop (IMM-3212)', () => {
 		await waitFor(() => expect(tools().getByRole('button', { name: 'Stop run' })).toBeTruthy());
 		expect(server.calls.filter((c) => c[0] === 'run-start')).toEqual([['run-start', flow.id, { issue: 'IMM-1' }, 'auto']]);
 		expect(within(screen.getByTestId('editor-run-bar')).getByTestId('run-mode-chip').textContent).toBe('Permission mode: Auto');
+	});
+
+	it('IMM-3242: a start in Auto the server refuses (403, no PermissionRules: Create) keeps the dialog open with its words, and no run', async () => {
+		// The page thinks the Contributor may choose Auto; the server, which decides, says no (a right lost since the page loaded).
+		const server = setup(undefined, undefined, false);
+		render(Page);
+		await fireEvent.click(await runButton());
+		const dialog = within(await screen.findByRole('alertdialog'));
+		await fireEvent.input(dialog.getByLabelText(/Issue/), { target: { value: 'IMM-1' } });
+		await fireEvent.change(dialog.getByLabelText('Permission mode'), { target: { value: 'auto' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Start run' }));
+		const why = 'starting a workflow run in Auto or Auto-accept edits needs PermissionRules: Create in the project, as turning that mode on for a session does';
+		expect((await dialog.findByRole('alert')).textContent).toBe(`That run was not started: ${why}`);
+		expect(server.runIds()).toEqual([]);
+		expect(screen.getByRole('alertdialog')).toBeTruthy();
+		expect(tools().getByRole('button', { name: 'Run workflow' })).toBeTruthy();
 	});
 
 	it('IMM-3236: a run on the project default sends no mode and shows no chip', async () => {

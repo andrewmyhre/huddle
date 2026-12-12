@@ -60,6 +60,9 @@ type OutputField struct {
 	// and required only when the agent picks that answer. Empty applies to every
 	// outcome.
 	AnswerID string `json:"answer_id,omitempty" required:"false" format:"uuid" doc:"Prompt steps only: the id of one of the step's answers. The field is then part of that answer's outcome: asked for and required only when the agent picks that answer, absent otherwise. Omit for a field every outcome has. 422 for an id that is not one of the step's answers; a step that is created has no answer ids yet, so set it with a patch. Removing an answer removes its fields."`
+	// Variable promotes the field to a workflow variable (IMM-3233): later
+	// steps read it as {{name}}, the field's name (workflow_variables.go).
+	Variable bool `json:"variable,omitempty" required:"false" doc:"Promote the field to a workflow variable (IMM-3233): any later step reads it as {{name}}, the field's name, which resolves as steps.<step>.output.<name> does (the latest finished execution of this step the reading step can see; empty before it has run). A variable of a for-each body step is visible only inside that body. 422 when the name is item, item_index or steps, is the name of one of the workflow's inputs, or is promoted by another field of the workflow, and on a step that yields. Omitted is false."`
 }
 
 func validFieldType(t string, nested bool) bool {
@@ -113,7 +116,7 @@ func cleanOutputFields(in []OutputField) ([]OutputField, error) {
 		if !validFieldType(f.Type, false) {
 			return nil, huma.Error422UnprocessableEntity(where + ": type must be one of text, number, yes_no, text_list, object_list")
 		}
-		c := OutputField{Name: name, Label: label, Type: f.Type, Description: desc}
+		c := OutputField{Name: name, Label: label, Type: f.Type, Description: desc, Variable: f.Variable}
 		if a := strings.TrimSpace(f.AnswerID); a != "" {
 			id, err := parseUUID(a)
 			if err != nil || !id.Valid {

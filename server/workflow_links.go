@@ -377,12 +377,12 @@ func (a *WorkflowStepAPI) ListLinks(ctx context.Context, in *WorkflowStepsInput)
 		return nil, a.internal(ctx, "read the workflows the steps call", err)
 	}
 	steps, links := graphOf(g, callees)
-	warnings := validateGraph(steps, links)
-	if w, err := a.store.GetWorkflow(ctx, org, wf); err != nil {
+	w, err := a.store.GetWorkflow(ctx, org, wf)
+	if err != nil {
 		return nil, a.internal(ctx, "read the workflow", err)
-	} else {
-		warnings = append(warnings, outputWarnings(steps, outputsOf(w.Outputs))...)
 	}
+	warnings := validateGraph(steps, links, inputsOf(w.Inputs))
+	warnings = append(warnings, outputWarnings(steps, outputsOf(w.Outputs))...)
 	if warnings == nil {
 		warnings = []GraphWarning{}
 	}
