@@ -355,3 +355,79 @@ describe('a connect or card drag that loses its pointer (IMM-3251)', () => {
 		expect(region.textContent).toBe('Output Later now ends the run');
 	});
 });
+
+describe('auto-scroll while dragging a connector (IMM-3272)', () => {
+	afterEach(() => {
+		vi.useRealTimers();
+		cleanup();
+	});
+
+	/** The graph in a 600px scroll box (jsdom does not scroll, so scrollTop is a plain number). */
+	function scroller() {
+		const box = document.body.firstElementChild as HTMLElement;
+		box.style.overflowY = 'auto';
+		box.getBoundingClientRect = () => ({ top: 0, bottom: 600, left: 0, right: 800, width: 800, height: 600, x: 0, y: 0, toJSON() {} }) as DOMRect;
+		Object.defineProperty(box, 'scrollTop', { value: 0, writable: true, configurable: true });
+		return box;
+	}
+
+	it('scrolls while the pointer is near an edge, faster nearer it, and stops on release', async () => {
+		vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] });
+		graph();
+		const box = scroller();
+		await down(outputNode('review:o-later'), 100, 300);
+		await moveTo(cell('ship'), 100, 590);
+		const t0 = box.scrollTop;
+		await vi.advanceTimersByTimeAsync(100);
+		const t1 = box.scrollTop;
+		expect(t1).toBeGreaterThan(t0);
+		// The line's end stays under the pointer as the content scrolls.
+		expect(line()).not.toBeNull();
+		// Nearer the edge is faster.
+		await moveTo(cell('ship'), 100, 570);
+		await vi.advanceTimersByTimeAsync(100);
+		const slow = box.scrollTop - t1;
+		await moveTo(cell('ship'), 100, 599);
+		const t2 = box.scrollTop;
+		await vi.advanceTimersByTimeAsync(100);
+		expect(box.scrollTop - t2).toBeGreaterThan(slow);
+		// The top edge scrolls back up.
+		await moveTo(cell('ship'), 100, 5);
+		const t3 = box.scrollTop;
+		await vi.advanceTimersByTimeAsync(100);
+		expect(box.scrollTop).toBeLessThan(t3);
+		// Away from the edges it stops, and so it does on release.
+		await moveTo(cell('ship'), 100, 300);
+		const t4 = box.scrollTop;
+		await vi.advanceTimersByTimeAsync(100);
+		expect(box.scrollTop).toBe(t4);
+		await moveTo(cell('ship'), 100, 590);
+		await upOn(cell('ship'), 100, 590);
+		const t5 = box.scrollTop;
+		await vi.advanceTimersByTimeAsync(100);
+		expect(box.scrollTop).toBe(t5);
+	});
+
+	it('stops when the drag is cancelled, and when the graph is destroyed', async () => {
+		vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] });
+		graph();
+		const box = scroller();
+		await down(outputNode('review:o-later'), 100, 300);
+		await moveTo(cell('ship'), 100, 590);
+		await vi.advanceTimersByTimeAsync(50);
+		await fireEvent.keyDown(window, { key: 'Escape' });
+		const t = box.scrollTop;
+		await vi.advanceTimersByTimeAsync(100);
+		expect(box.scrollTop).toBe(t);
+
+		await down(outputNode('review:o-later'), 100, 300);
+		await moveTo(cell('ship'), 100, 590);
+		await vi.advanceTimersByTimeAsync(50);
+		const cancel = vi.spyOn(window, 'cancelAnimationFrame');
+		cleanup();
+		expect(cancel).toHaveBeenCalled();
+		const t2 = box.scrollTop;
+		await vi.advanceTimersByTimeAsync(100);
+		expect(box.scrollTop).toBe(t2);
+	});
+});

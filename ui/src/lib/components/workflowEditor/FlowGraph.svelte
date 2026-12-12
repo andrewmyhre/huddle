@@ -42,6 +42,7 @@
 	import { bandAt, bandsOf, MAX_SECTIONS, type SectionDraft, type SectionOps } from './sections';
 	import { branches as branchesOf, parseRoute, takenRoutes, type Branch } from './branches';
 	import { BRANCHES, BranchView, type ConnectSource } from './branchView.svelte';
+	import { edgeSpeed, scrollParent, visibleSpan } from './autoscroll';
 	import { connectKey, connectThen, goesTo, type ConnectResult, type ConnectTarget } from './connect';
 	import { rowKey, sectionKey, stepKey } from './search';
 	import {
@@ -539,6 +540,7 @@
 		if (list) ro.observe(list);
 		watchRows();
 		return () => {
+			cancelAutoScroll();
 			ro?.disconnect();
 			ro = undefined;
 			watched.clear();
@@ -857,6 +859,7 @@
 	}
 
 	function stopConnect() {
+		cancelAutoScroll();
 		pointerId = null;
 		connectPress = null;
 		connecting = null;
@@ -904,10 +907,49 @@
 		connecting.to = { x: e.clientX - base.left, y: e.clientY - base.top };
 		connecting.px = e.clientX;
 		connecting.py = e.clientY;
-		const t = connectTargetOf(under(e));
+		overTarget(connectTargetOf(under(e)));
+		wantAutoScroll();
+		return true;
+	}
+
+	/** IMM-3251: the target under the pointer, as the connect state holds it. */
+	function overTarget(t: ConnectTarget | null) {
+		if (!connecting) return;
 		const key = t ? connectKey(t) : null;
 		if (key !== (connecting.over?.key ?? null)) connecting.over = t ? { key: key!, result: resultOf(connecting, t) } : null;
-		return true;
+	}
+
+	/**
+	 * IMM-3272: while a connector is dragged, the pointer near the top or bottom of the graph's scroll box scrolls it, a
+	 * frame at a time, faster nearer the edge. The pointer does not move while it scrolls, so each frame also works out
+	 * the line's end and the target under the pointer again.
+	 */
+	let scrollFrame = 0;
+
+	function cancelAutoScroll() {
+		if (scrollFrame) cancelAnimationFrame(scrollFrame);
+		scrollFrame = 0;
+	}
+
+	function scrollSpeed(): number {
+		if (connecting?.mode !== 'drag' || !wrap) return 0;
+		const { top, bottom } = visibleSpan(scrollParent(wrap));
+		return edgeSpeed(connecting.py, top, bottom);
+	}
+
+	function wantAutoScroll() {
+		if (!scrollFrame && scrollSpeed() !== 0) scrollFrame = requestAnimationFrame(autoScrollStep);
+	}
+
+	function autoScrollStep() {
+		scrollFrame = 0;
+		const speed = scrollSpeed();
+		if (speed === 0 || !connecting || !wrap) return;
+		scrollParent(wrap).scrollTop += speed;
+		const base = wrap.getBoundingClientRect();
+		connecting.to = { x: connecting.px - base.left, y: connecting.py - base.top };
+		if (typeof document.elementFromPoint === 'function') overTarget(connectTargetOf(document.elementFromPoint(connecting.px, connecting.py)));
+		scrollFrame = requestAnimationFrame(autoScrollStep);
 	}
 
 	/** IMM-3251: the pointer let go (or cancelled) while an output node is pressed or dragged; true when it was one. */
