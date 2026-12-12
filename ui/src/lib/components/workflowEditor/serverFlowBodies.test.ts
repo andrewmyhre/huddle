@@ -156,7 +156,8 @@ describe('fromServer: for-each bodies (IMM-3225)', () => {
 });
 
 describe('the call form as a one-step body (IMM-3225, ADR 0006 3.6)', () => {
-	const steps = () => [source(), forEach('fe', 1, { call_workflow_id: W, input_map: { issue: '{{item}}' }, concurrency: 2, skill: 'x' }), step('z', 2)];
+	// IMM-3243: no skill on the for-each: the server (and now the fake) refuses one on any kind but prompt.
+	const steps = () => [source(), forEach('fe', 1, { call_workflow_id: W, input_map: { issue: '{{item}}' }, concurrency: 2 }), step('z', 2)];
 	const links = [link('l1', 'a', 'fe'), link('l2', 'fe', 'z')];
 
 	it('loads as a body holding one yielding Workflow step, and saves back unchanged', () => {
@@ -227,7 +228,7 @@ describe('the call form as a one-step body (IMM-3225, ADR 0006 3.6)', () => {
 		const plan = planSave(next, saved, ids);
 		expect(plan).toEqual({ ops: [{ op: 'patch', stepId: 'row-2', body: { input_map: { issue: '{{item.id}}' } }, fieldNames: [] }] });
 		await applyPlan((plan as { ops: Op[] }).ops, saved, ids, server.steps, server.links);
-		expect(server.state().steps[1]).toMatchObject({ call_workflow_id: W, input_map: { issue: '{{item.id}}' }, skill: 'x', parent_step_id: null });
+		expect(server.state().steps[1]).toMatchObject({ call_workflow_id: W, input_map: { issue: '{{item.id}}' }, parent_step_id: null });
 		const back = server.state() as Saved;
 		const again = fromServer(back.steps, back.links);
 		expect(planSave(again.flow, back, again.ids)).toEqual({ ops: [] });

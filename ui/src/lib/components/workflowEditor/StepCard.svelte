@@ -7,6 +7,8 @@
 	import OwnThen from './OwnThen.svelte';
 	import YieldMark from './YieldMark.svelte';
 	import YieldToggle from './YieldToggle.svelte';
+	import StepSettingsPanel from './StepSettings.svelte';
+	import { settingsSummary } from './settings';
 	import { routeKey } from './branches';
 	import type { Unnamed } from './history';
 	import { addField as withField, addOutcome as withOutcome, fieldsOf, GATE_COMMENT, hasNamedOutcome, isGate, MAX_SHOW_OUTPUTS, promotes, showOutputProblem, UNTITLED, type Outcome, type StepChange, type StepNode, type Then, type ThenChoice } from './flow';
@@ -49,6 +51,9 @@
 	 * message, picked from the values the step can see or typed, with add and remove. Below the card, the values the
 	 * person fills in (shared by every answer, none called comment) and its answers, as outcomes, Approve and Request
 	 * changes to start; the last answer can't be removed.
+	 *
+	 * IMM-3243: a prompt step's menu has Settings, opening its skill, profile and pod limits inline under the prompt
+	 * (StepSettings). While closed, a line under the prompt sums up those set ("skill: review · 2 CPU"), and opens them.
 	 */
 	let {
 		step,
@@ -431,6 +436,25 @@
 		else onchange({ outcomes: withOutcome([]) }, 'add');
 	}
 
+	// IMM-3243: the Settings panel, open under the prompt; a prompt step's only.
+	let settingsOpen = $state(false);
+	const summary = $derived(gate ? '' : settingsSummary(step.settings));
+	let settingsToggle: HTMLButtonElement | undefined = $state();
+
+	async function openSettings() {
+		menuOpen = false;
+		settingsOpen = true;
+		await tick();
+		root?.querySelector<HTMLElement>('[data-testid="step-settings"] select, [data-testid="step-settings"] input')?.focus();
+	}
+
+	async function closeSettings() {
+		settingsOpen = false;
+		await tick();
+		// Back to the summary, or to the menu button when nothing is set.
+		(settingsToggle ?? root?.querySelector<HTMLElement>('[aria-haspopup="menu"]'))?.focus();
+	}
+
 	/** IMM-3194: wrap the step in a Repeat. */
 	function repeat() {
 		menuOpen = false;
@@ -565,6 +589,7 @@
 					{:else}
 						<button type="button" class="menu-item" role="menuitem" onpointerdown={keepFocus} onclick={addField}>Add a field</button>
 						<button type="button" class="menu-item" role="menuitem" onpointerdown={keepFocus} onclick={addOutcome}>Add an outcome</button>
+						<button type="button" class="menu-item" role="menuitem" onpointerdown={keepFocus} onclick={openSettings}>Settings</button>
 					{/if}
 					{#if onrepeat}
 						<button type="button" class="menu-item" role="menuitem" onpointerdown={keepFocus} onclick={repeat}>Repeat</button>
@@ -649,6 +674,14 @@
 			</p>
 		{/if}
 	{/if}
+	{/if}
+
+	{#if !gate && settingsOpen && !readonly}
+		<StepSettingsPanel id={step.id} settings={step.settings} stepTitle={step.title || UNTITLED} onchange={(settings) => onchange({ settings })} onclose={closeSettings} />
+	{:else if summary && readonly}
+		<p class="settings-summary text" data-testid="settings-summary">{summary}</p>
+	{:else if summary}
+		<button bind:this={settingsToggle} type="button" class="settings-summary" data-testid="settings-summary" onpointerdown={keepFocus} aria-label="Settings of {step.title || UNTITLED}: {summary}" onclick={openSettings}>{summary}</button>
 	{/if}
 
 	{#if gate && (shown.length > 0 || addingShown)}
@@ -781,6 +814,42 @@
 		padding: 0.125rem 0.5rem 0;
 		color: var(--ink-dim);
 		font-size: var(--text-s);
+	}
+
+	/* IMM-3243: the settings that are set, under the prompt; it opens them. */
+	.settings-summary {
+		justify-self: start;
+		max-width: 100%;
+		margin: 0;
+		padding: 0.125rem 0.375rem;
+		border: 0;
+		border-radius: var(--radius-xs);
+		background: transparent;
+		color: var(--ink-dim);
+		font: inherit;
+		font-size: var(--text-s);
+		text-align: left;
+		overflow-wrap: anywhere;
+	}
+
+	button.settings-summary {
+		cursor: pointer;
+	}
+
+	button.settings-summary:hover,
+	button.settings-summary:focus-visible {
+		background: var(--hover);
+	}
+
+	/* IMM-3243: the summary, and the menu's items (Settings among them), take a 44px floor on a touch screen. */
+	@media (pointer: coarse) {
+		.settings-summary {
+			min-height: var(--touch, 44px);
+		}
+
+		.menu-item {
+			min-height: var(--touch, 44px);
+		}
 	}
 
 	/* IMM-3228: the yield mark of a prompt step, above its title. */
