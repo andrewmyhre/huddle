@@ -456,6 +456,30 @@ describe('outputs as nodes (IMM-3250)', () => {
 		]);
 	});
 
+	it('always shows the built-in Other beside named outputs, only where the own route can be set (IMM-3273)', () => {
+		const props = { stepTitle: 'Triage', stepId: 't', onchange: vi.fn(), thens: choices, onthen: vi.fn() };
+		render(Outcomes, { ...props, outcomes: [named('o1', 'Approved')], own: true, ownThens: choices });
+		const other = screen.getByTestId('other-output');
+		expect(other.textContent).toContain('Other');
+		expect(other.getAttribute('title')).toBe('Other: when the agent picks none of the named outputs');
+		expect(within(other).getByTestId('output-node').getAttribute('aria-label')).toBe('Other output of Triage, goes to the next step');
+		expect(within(other).queryByRole('button', { name: /remove|delete/i })).toBeNull();
+		expect(screen.queryByRole('button', { name: /^\+ Other/ })).toBeNull();
+		cleanup();
+
+		// A parallel group's or a Repeat's step cannot set its own route: no choices.
+		render(Outcomes, { ...props, outcomes: [named('o1', 'Approved')], own: true, ownThens: [] });
+		expect(screen.queryByTestId('other-output')).toBeNull();
+		cleanup();
+
+		// A gate has no Any, and a step with no named output keeps its one unlabelled output.
+		render(Outcomes, { ...props, outcomes: [named('o1', 'Approve')], mode: 'answers' });
+		expect(screen.queryByTestId('other-output')).toBeNull();
+		cleanup();
+		render(Outcomes, { ...props, outcomes: implicit(field('a', 'Blue')), own: true, ownThens: choices });
+		expect(screen.queryByTestId('other-output')).toBeNull();
+	});
+
 	it('has no nodes on a gate’s shared fields', () => {
 		render(Outcomes, { stepTitle: 'Sign off', mode: 'fields', outcomes: implicit(field('r', 'Risk')), onchange: vi.fn(), stepId: 'g' });
 		expect(screen.queryByTestId('output-node')).toBeNull();

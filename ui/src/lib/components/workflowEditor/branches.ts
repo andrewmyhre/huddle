@@ -19,7 +19,7 @@ export interface Branch {
 	stepId: string;
 	/** Null for the step's own (Any) route. */
 	outcomeId: string | null;
-	/** The outcome or answer name it is labelled with; "Any" for the own route beside named outcomes, else empty. */
+	/** The outcome or answer name it is labelled with; "Other" for the own route beside named outcomes, else empty. */
 	label: string;
 	kind: BranchKind;
 	/** The target entry (a step id, or a for-each's row id); null for End. */
@@ -84,7 +84,7 @@ export function branches(flow: Flow): Branch[] {
 				out.push({ key: routeKey(step.id, outcomeId), stepId: step.id, outcomeId, label, kind, target, targetRow: target === null ? null : rows[to].id, scope, from, to, side: kind === 'back' ? 'left' : 'right', lane: 0 });
 			};
 			if (canRoute(flow, step.id)) for (const o of step.outcomes) if (o.label !== null) add(o.id, o.label.trim() || 'Unnamed', o.then);
-			if (canRouteAny(flow, step.id)) add(null, hasNamedOutcome(step) ? 'Any' : '', step.then);
+			if (canRouteAny(flow, step.id)) add(null, hasNamedOutcome(step) ? 'Other' : '', step.then);
 		}
 	}
 	return assignLanes(out);

@@ -227,32 +227,37 @@ describe('output nodes on the graph (IMM-3250)', () => {
 		expect(onthen).toHaveBeenCalledExactlyOnceWith('plan', null, 'end');
 	});
 
-	it('draws a node per named output, centred under it, and the own route as "other" only while it has a target', async () => {
+	it('draws a node per named output, centred under it, and the own route as the built-in "Other" node', async () => {
 		graph(flow());
 		const review = cell('review');
 		expect(review.getAllByTestId('output-node').map((n) => n.getAttribute('aria-label'))).toEqual([
 			'Output Approve, goes to Ship',
 			'Output Again, goes back to Plan',
 			'Output Stop, ends the run',
-			'Output Later, goes to the next step'
+			'Output Later, goes to the next step',
+			'Other output of Review, goes to the next step'
 		]);
-		expect(review.queryByTestId('other-output')).toBeNull();
+		// IMM-3273: Other is always there beside named outputs, going to Next, with no remove control.
+		const own = review.getByTestId('other-output');
+		expect(within(own).getByTestId('output-node').getAttribute('aria-label')).toBe('Other output of Review, goes to the next step');
+		expect(own.getAttribute('title')).toBe('Other: when the agent picks none of the named outputs');
+		expect(document.getElementById(within(own).getByTestId('output-node').getAttribute('aria-describedby')!)!.textContent).toBe('Other: when the agent picks none of the named outputs');
+		expect(within(own).queryByRole('button', { name: /remove|delete/i })).toBeNull();
+		expect(review.queryByRole('button', { name: 'Route other answers of Review' })).toBeNull();
 		cleanup();
 
 		const f = flow();
 		f.rows[1].steps[0] = { ...f.rows[1].steps[0], then: { loop: 'plan' } };
 		graph(f);
 		const other = cell('review').getByTestId('other-output');
-		expect(other.textContent).toContain('other');
+		expect(other.textContent).toContain('Other');
 		expect(within(other).getByTestId('output-node').getAttribute('aria-label')).toBe('Other output of Review, goes back to Plan');
 	});
 
-	it('shows the "other" node going to Next once + Other asks for it, so its target can be picked', async () => {
+	it('routes the always-present "Other" node like any output', async () => {
 		const { onthen } = graph(flow());
-		await fireEvent.click(cell('review').getByRole('button', { name: 'Route other answers of Review' }));
 		const node = within(cell('review').getByTestId('other-output')).getByTestId('output-node');
 		expect(node.getAttribute('aria-label')).toBe('Other output of Review, goes to the next step');
-		expect(document.activeElement).toBe(node);
 		// Review is a plain row's only step, so its own route may take any target.
 		await fireEvent.click(node);
 		await fireEvent.click(cell('review').getByRole('menuitemradio', { name: 'End' }));
@@ -317,14 +322,19 @@ describe('output nodes on the graph (IMM-3250)', () => {
 		await vi.waitFor(() => expect(drawn()).toHaveLength(3));
 		expect(drawn().some((x) => x.dataset.branch === 'review:any')).toBe(false);
 		expect(cell('review').queryByTestId('other-output')).toBeNull();
-		expect(cell('review').queryByRole('button', { name: 'Route other answers of Review' })).toBeNull();
-	});
+			});
 
 	it('gives a step in a parallel group nodes with no menu: they always go on', () => {
 		graph({ rows: [{ id: 'row-1', mode: 'parallel', steps: [node('a'), node('b')] }, { id: 'row-2', steps: [node('c')] }] });
 		const a = cell('a').getByTestId('output-node');
 		expect(a.getAttribute('aria-label')).toBe('Output of A, goes to the next step');
 		expect(a.getAttribute('aria-haspopup')).toBeNull();
+	});
+
+	it('gives no Other node to a step in a parallel group or a Repeat, whose own route cannot be set', () => {
+		graph({ rows: [{ id: 'row-1', mode: 'parallel', steps: [node('a', [out('a-1', 'Yes')]), node('b', [out('b-1', 'No')])] }, { id: 'row-2', steps: [node('c')] }] });
+		expect(cell('a').queryByTestId('other-output')).toBeNull();
+		expect(cell('b').queryByTestId('other-output')).toBeNull();
 	});
 });
 
@@ -764,7 +774,7 @@ describe('branch geometry (IMM-3238)', () => {
 			{ text: 'Won’t fix', x: 294, y: 114 }
 		]);
 		// Review's Any jump right and its Rejected End left: each side its own slot.
-		expect(labelOf('review:any')).toEqual({ text: 'Any', x: 506, y: 219 });
+		expect(labelOf('review:any')).toEqual({ text: 'Other', x: 506, y: 219 });
 		expect(labelOf('review:v-no')).toEqual({ text: 'Rejected', x: 294, y: 228 });
 		// The group's: just inside its edges under its frame, Docs's Skip on the right, Build's Blocked and (a SLOT under
 		// it) Docs's Stop on the left; none reaches the group's centre line (400).

@@ -67,7 +67,7 @@ describe('branches (IMM-3238)', () => {
 		expect(parseRoute(routeKey('row-2:call', null))).toEqual({ stepId: 'row-2:call', outcomeId: null });
 	});
 
-	it('labels a step’s own route Any beside named outcomes, and draws nothing for a parallel group or a Repeat', () => {
+	it('labels a step’s own route Other beside named outcomes, and draws nothing for a parallel group or a Repeat', () => {
 		const f: Flow = {
 			rows: [
 				{ id: 'row-1', steps: [node('a', [out('o1', 'Yes')], 'end')] },
@@ -75,7 +75,7 @@ describe('branches (IMM-3238)', () => {
 				{ id: 'row-3', steps: [node('d', [out('o3', 'Done', 'end')])], repeat: { untilOutcomeId: 'o3' } }
 			]
 		};
-		expect(branches(f).map((b) => [b.key, b.label])).toEqual([['a:any', 'Any']]);
+		expect(branches(f).map((b) => [b.key, b.label])).toEqual([['a:any', 'Other']]);
 	});
 
 	it('keeps a body’s branches in its own scope', () => {

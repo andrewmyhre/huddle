@@ -173,6 +173,8 @@ Prompt placeholders for declared fields and the pickers that choose a path by ty
 
 Every step has an implicit `Any` output, the fall-through when the agent selects none of the declared answers (`docs/plan-high-level.md`, *Workflow Step*). It is **not stored**: storing it would be a row that can disagree with the rule. So the API never lists it in `answers` and refuses a declared answer named `Any` in any case, which would be a second output of the same name. The answers table's CHECK refuses it in any case as well. The UI shows `Any` as a dashed label after each step's declared answers. Any is the connector for the fall-through (see *Links*).
 
+**The new editor's Other output (IMM-3273).** In the new editor the `Any` link is the **Other** output: the built-in catch-all, drawn beside a step's named outputs whenever the step has at least one and may route its own output (not a gate, which has no `Any`, and not a step in a parallel group or a Repeat, whose own route cannot be set). It is not added or removed by the user and goes to the next step until given a target. Its description is "Other: when the agent picks none of the named outputs". A step with no named output keeps its one unlabelled output, which is the same `Any` route. Saved workflows are unchanged: Other saves as the `Any` link.
+
 ### Answers have ids
 
 An answer is a row with a **stable id**, and the step returns `answers: [{id, label}]` in order. Links between steps (IMM-2030) will **key on the answer id**, not on the label: with a plain list of labels a rename could not be told from a delete plus an add, and a link would be lost. On create and on PATCH, `answers` is a list of `{id?, label, condition?}` (see *Graph editor API* for the condition):
