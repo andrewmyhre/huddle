@@ -59,6 +59,13 @@ type Body = Partial<StepFields> & { position?: number; group_id?: string | null 
  * `advanceRun` sets its status, executions and child runs as the engine would. `answerGate` answers a waiting gate (the
  * execution finishes with that answer and the run goes back to running), and is a 409 for a gate that is not waiting
  * or a run that has ended; answers are in `calls` as ['run-answer', runID, executionID, body].
+ * IMM-3225: for-each bodies as server/workflow_steps.go checkStepScope and workflow_links.go checkLinkEnds hold them
+ * (IMM-3217), in the server's words, every refusal a 422: `parent_step_id` on create (omitted or empty is the top level)
+ * and on patch (omitted keeps, null moves to the top level) must name a for_each of this workflow with no called
+ * workflow, and not the step or a step of its own body; a for_each with body steps can't get a called workflow; a
+ * group's members share a scope. A move to another scope drops the step's links that now cross scopes; a link joins
+ * steps of one scope; removing a step removes its body, at any depth, with their links. Ids are not checked as uuids.
+ * The first top-level step is the start for `unreachable`.
  */
 export function workflowStepsServer(
 	initial: WorkflowStep[] = [],
@@ -89,6 +96,32 @@ export function workflowStepsServer(
 	};
 	const uuid = () => `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`;
 	const ordered = () => [...steps.values()].sort((a, b) => a.position - b.position);
+	/** IMM-3225: the for_each whose body holds a step, null at the top level. */
+	const parentOf = (s: WorkflowStep) => s.parent_step_id ?? null;
+
+	/** IMM-3225: the server's checkStepScope, for what step `id` will be: its kind, callee, parent and group. */
+	function checkScope(id: string, kind: string, callee: string | null, parent: string | null, group: string | null) {
+		const cycle = 'a step cannot be moved into itself or into a step of its own body';
+		if (parent !== null) {
+			const p = steps.get(parent);
+			if (parent === id) throw refuse(cycle);
+			if (!p) throw refuse('parent_step_id is not a step of this workflow');
+			if ((p.kind ?? 'prompt') !== 'for_each') throw refuse('parent_step_id must be a for_each step: only a for_each has a body');
+			if (p.call_workflow_id) throw refuse('parent_step_id is a for_each that calls a workflow: a for_each has either a called workflow or a body, not both');
+			// Walking up from the parent: meeting the step means it would go under its own body.
+			for (let at: string | null = parent, seen = new Set<string>(); at !== null && !seen.has(at); ) {
+				if (at === id) throw refuse(cycle);
+				seen.add(at);
+				const r = steps.get(at);
+				if (!r) break;
+				at = parentOf(r);
+			}
+		}
+		if (kind === 'for_each' && callee && [...steps.values()].some((r) => parentOf(r) === id))
+			throw refuse('this for_each has body steps, so it cannot call a workflow: a for_each has either a called workflow or a body, not both');
+		if (group !== null && [...steps.values()].some((r) => r.id !== id && r.group_id === group && parentOf(r) !== parent))
+			throw refuse("a group's members must be in one scope (the top level or one for_each body): move the step out of its group, or the group's other steps with it");
+	}
 	const renumber = (order: WorkflowStep[]) => order.forEach((s, i) => (s.position = i));
 
 	function settle(cur: WorkflowStep, body: Body, creating = false): WorkflowStep {
@@ -196,9 +229,14 @@ export function workflowStepsServer(
 				input_map: {},
 				list_path: '',
 				concurrency: 1,
-				join_rule: 'all_succeed'
+				join_rule: 'all_succeed',
+				parent_step_id: null
 			} as unknown as WorkflowStep;
 			const step = settle(blank, body, true);
+			// IMM-3225: the body it joins, if any; it goes last in the order like any new step.
+			const parent = body.parent_step_id || null;
+			if (parent !== null) checkScope(step.id, kind, step.call_workflow_id ?? null, parent, null);
+			step.parent_step_id = parent;
 			steps.set(step.id, step);
 			return clone(step);
 		},
@@ -211,7 +249,13 @@ export function workflowStepsServer(
 			if (body.group_id && !groups.some((g) => g.id === body.group_id)) throw refuse('group_id is not a group of this workflow');
 			const step = settle(cur, body);
 			if (body.group_id !== undefined) step.group_id = body.group_id;
+			// IMM-3225: the scope rules for the step as it will be, then a move drops the links that now cross scopes.
+			const parent = body.parent_step_id !== undefined ? body.parent_step_id || null : parentOf(cur);
+			checkScope(id, cur.kind ?? 'prompt', step.call_workflow_id ?? null, parent, step.group_id ?? null);
+			step.parent_step_id = parent;
 			steps.set(id, step);
+			if (parent !== parentOf(cur))
+				links = links.filter((l) => (l.from_step_id !== id && l.to_step_id !== id) || l.to_step_id === null || parentOf(steps.get(l.from_step_id)!) === parentOf(steps.get(l.to_step_id)!));
 			// IMM-3194: removing an answer removes the links that name it (ON DELETE CASCADE, 000082).
 			links = links.filter((l) => l.from_step_id !== id || !l.answer_id || (step.answers ?? []).some((a) => a.id === l.answer_id));
 			if (body.position !== undefined) {
@@ -222,8 +266,19 @@ export function workflowStepsServer(
 		},
 		async remove(id) {
 			write(['remove', id]);
-			if (!steps.delete(id)) throw new ApiError(404, 'DELETE');
-			links = links.filter((l) => l.from_step_id !== id && l.to_step_id !== id);
+			if (!steps.has(id)) throw new ApiError(404, 'DELETE');
+			// IMM-3225: its body goes with it, at any depth (ON DELETE CASCADE on parent_step_id).
+			const gone = new Set([id]);
+			for (let grew = true; grew; ) {
+				grew = false;
+				for (const s of steps.values())
+					if (!gone.has(s.id) && parentOf(s) !== null && gone.has(parentOf(s)!)) {
+						gone.add(s.id);
+						grew = true;
+					}
+			}
+			for (const g of gone) steps.delete(g);
+			links = links.filter((l) => !gone.has(l.from_step_id) && (l.to_step_id === null || !gone.has(l.to_step_id)));
 			renumber(ordered());
 		},
 		async setLayout() {
@@ -283,7 +338,9 @@ export function workflowStepsServer(
 			else exits.add(s.id);
 		}
 		const reached = new Set<string>();
-		if (list[0]) for (const stack = [list[0].id]; stack.length > 0; ) {
+		// IMM-3225: a run starts at the first top-level step.
+		const start = list.find((s) => parentOf(s) === null);
+		if (start) for (const stack = [start.id]; stack.length > 0; ) {
 			const id = stack.pop()!;
 			if (reached.has(id)) continue;
 			reached.add(id);
@@ -314,6 +371,9 @@ export function workflowStepsServer(
 			const source = steps.get(from);
 			if (!source) throw refuse('from_step_id is not a step of this workflow');
 			if (to !== null && !steps.has(to)) throw refuse('to_step_id is not a step of this workflow');
+			// IMM-3225: as checkLinkEnds, after the ends and before the answer.
+			if (to !== null && parentOf(source) !== parentOf(steps.get(to)!))
+				throw refuse('from_step_id and to_step_id are in different scopes: a link stays within the top level or within one for_each body');
 			if (answer !== null && !(source.answers ?? []).some((a) => a.id === answer)) throw refuse('answer_id is not an answer of the from step');
 			const output = links.filter((l) => l.from_step_id === from && l.answer_id === answer);
 			if (add) {

@@ -1844,7 +1844,8 @@ describe('workflow editor page: undo, redo and the toolbar (IMM-3201)', () => {
 			await paused();
 			await fireEvent.click(button('Undo'));
 			await saved();
-			expect(screen.getByTestId('call-card')).toBeTruthy();
+			// IMM-3225: the loaded call form is the body's one Workflow step again.
+			expect(within(screen.getByTestId('foreach-body-flow')).getAllByTestId('workflow-step-card')).toHaveLength(1);
 			expect(server.calls).toEqual([]);
 			expect(server.state().steps.find((s) => s.id === 'fe')).toMatchObject({ call_workflow_id: W, input_map: { item: '{{item}}' } });
 		});

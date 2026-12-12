@@ -3,7 +3,7 @@ import { outputsProblem, previewNames, toFields, type FieldRow, type OutputField
 import { workflowGroupErrorText, type WorkflowGroup, type WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
 import { workflowLinkErrorText, type WorkflowLinksRegistry, type WorkflowStepLink } from '$lib/api/workflowLinks';
 import { ANY_ANSWER, workflowStepErrorText, type AnswerInput, type StepFields, type WorkflowStep, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
-import { allRows, bodyOf, forEachSource, isWorkflowStep, forEachWarning, GATE_COMMENT, isGate, MAX_SHOW_OUTPUTS, modeOf, showOutputProblem, repeatLast, steps as flowSteps, UNTITLED, untilChoices, untilOf, type Flow, type GroupMode, type Outcome, type OutputType, type Row, type StepNode, type WaitFor, waitForOf } from './flow';
+import { allRows, bodyOf, forEachSource, isWorkflowStep, forEachWarning, GATE_COMMENT, isGate, MAX_SHOW_OUTPUTS, modeOf, showOutputProblem, repeatLast, steps as flowSteps, UNTITLED, untilChoices, untilOf, type Flow, type ForEach, type GroupMode, type Outcome, type OutputType, type Row, type StepNode, type WaitFor, waitForOf } from './flow';
 import { templateProblem } from './prompts';
 
 /**
@@ -89,8 +89,20 @@ const kindOf = (s: WorkflowStep) => s.kind ?? 'prompt';
 const fieldsOf = (s: WorkflowStep | undefined): OutputField[] => s?.output_fields ?? [];
 const savedFieldId = (stepId: string, name: string) => `saved-${stepId}-${name}`;
 const answersOf = (s: WorkflowStep | undefined) => s?.answers ?? [];
-/** IMM-3230: a step the editor draws as a card: a prompt step or an approval gate. */
-const isCardKind = (s: WorkflowStep) => kindOf(s) === 'prompt' || kindOf(s) === 'approval';
+/** IMM-3230: a step the editor draws as a card: a prompt step or an approval gate (IMM-3225: or a Workflow step, sub_workflow). */
+const isCardKind = (s: WorkflowStep) => kindOf(s) === 'prompt' || kindOf(s) === 'approval' || kindOf(s) === 'sub_workflow';
+/** IMM-3225: the for-each whose body holds a step, or null at the top level. */
+const parentOf = (s: WorkflowStep) => s.parent_step_id ?? null;
+
+/**
+ * IMM-3225 (ADR 0006 3.6): the editor id of the Workflow step a call-form for-each's body is loaded as, by the
+ * for-each's row id. It is no server step, so `Ids.steps` has no entry for it: while it is all the body holds, a save
+ * writes it back as the for-each's own `call_workflow_id` and `input_map` (asCallForm).
+ */
+export const callKey = (rowId: string) => `${rowId}:call`;
+
+/** IMM-3225: why a workflow whose top level the editor can't draw is read-only, as the page has always said. */
+export const TOP_REASON = "This workflow has parts the new editor can't show yet.";
 
 /**
  * One character lowercased as Go's unicode.ToLower does (IMM-3191): one code point to one. JS lowercases a whole
@@ -291,11 +303,16 @@ export interface LoadedRow {
  * entries. No other answer has links of its own.
  * A group of one, a group around steps that are not one row, a join no group owns, a split or join anywhere else, any
  * other loop or a step left out is read-only.
+ * IMM-3225: `steps` and `links` are one scope's (the top level, or one for-each's body: the links from its steps), and
+ * the scope starts at its lowest-positioned step. A link to a step of another scope is read-only. `outer` are the steps
+ * an outer scope shows before the for-each holding this body, whose lists a for-each here may run over too.
  */
-export function rowsOf(steps: WorkflowStep[], links: WorkflowStepLink[], journal?: Journal): LoadedRow[] | null {
+export function rowsOf(steps: WorkflowStep[], links: WorkflowStepLink[], journal?: Journal, outer: WorkflowStep[] = [], all: WorkflowStep[] = steps): LoadedRow[] | null {
 	const ordered = [...steps].sort((a, b) => a.position - b.position);
 	// IMM-3230: an approval gate's fields never name an answer (the server refuses it), so its outputs always fit.
-	const fits = (s: WorkflowStep) => (kindOf(s) === 'approval' ? fieldsOf(s).every((f) => !f.answer_id) : kindOf(s) === 'prompt' && (outcomesFit(s) || resumable(s, journal) !== null));
+	// IMM-3225: a Workflow step (sub_workflow) has answers to branch on but no fields of its own (the server refuses them).
+	const fits = (s: WorkflowStep) =>
+		kindOf(s) === 'approval' ? fieldsOf(s).every((f) => !f.answer_id) : kindOf(s) === 'sub_workflow' ? fieldsOf(s).length === 0 : kindOf(s) === 'prompt' && (outcomesFit(s) || resumable(s, journal) !== null);
 	const shown = (s: WorkflowStep) => fits(s) && fieldsOf(s).every((f) => FROM_SERVER[f.type]);
 	const hidden = (s: WorkflowStep) => kindOf(s) === 'join' && !s.group_id;
 	// IMM-3190: a for_each step (IMM-3191) is a row of its own, in no group, with no answers or fields.
@@ -376,7 +393,8 @@ export function rowsOf(steps: WorkflowStep[], links: WorkflowStepLink[], journal
 		if (entries.length === 1 && !head.group_id) {
 			if (kindOf(head) === 'for_each') {
 				// IMM-3190: a for-each reads a list field of a visible step in an earlier row, a group's included (IMM-3191).
-				const source = visit(head) ? listSource(head, rows.flatMap((r) => r.steps), ordered) : null;
+				// IMM-3225: in a body, or of an outer scope before the for-each holding it (`outer`); a step's slug is unique in `all`.
+				const source = visit(head) ? listSource(head, [...outer, ...rows.flatMap((r) => r.steps)], all) : null;
 				if (!source) return null;
 				rows.push({ steps: [head], source });
 				entries = targets(head);
@@ -435,6 +453,12 @@ export function chainOf(steps: WorkflowStep[], links: WorkflowStepLink[], journa
 	return rowsOf(steps, links, journal)?.flatMap((r) => r.steps) ?? null;
 }
 
+/** IMM-3225: one scope as loaded: its rows, and the body of each for-each among them by the for_each step's id. */
+interface LoadedScope {
+	rows: LoadedRow[];
+	bodies: Map<string, LoadedScope>;
+}
+
 /**
  * The flow for what the server holds. `editable` is false when it is not one
  * the editor builds: the flow then shows its steps in position order, one to a
@@ -442,15 +466,62 @@ export function chainOf(steps: WorkflowStep[], links: WorkflowStepLink[], journa
  *
  * `resumed` are the server ids of steps loaded from their journal entry (IMM-3197): half way to named outcomes, with
  * the second write still to do, so the flow is unsaved as loaded. Other entries are stale or unmatched.
+ *
+ * IMM-3225 (ADR 0006): each scope loads through rowsOf on its own: the top level, then each for-each's body from the
+ * steps whose `parent_step_id` names it, at any depth. A call-form for-each (`call_workflow_id`, no body steps) loads as
+ * a body holding one yielding Workflow step, `callKey(row id)`; one with neither has an empty body. `reasons` says why
+ * a read-only flow is read-only, one entry per scope that does not load (naming its for-each), a for-each with both a
+ * body and a call, or a step in a body no for-each has. Top-level rows are numbered first, then each body's.
  */
 export function fromServer(
 	steps: WorkflowStep[],
 	links: WorkflowStepLink[],
 	journal?: Journal
-): { flow: Flow; ids: Ids; editable: boolean; resumed: string[] } {
-	const loaded = rowsOf(steps, links, journal);
-	const editable = loaded !== null;
-	const shown: LoadedRow[] = loaded ?? [...steps].sort((a, b) => a.position - b.position).map((s) => ({ steps: [s] }));
+): { flow: Flow; ids: Ids; editable: boolean; resumed: string[]; reasons: string[] } {
+	const reasons: string[] = [];
+	const reason = (r: string) => reasons.includes(r) || reasons.push(r);
+	const byId = new Map(steps.map((s) => [s.id, s]));
+	// IMM-3225: each scope's steps and the links from them.
+	const inScope = new Map<string | null, WorkflowStep[]>();
+	for (const s of steps) inScope.set(parentOf(s), [...(inScope.get(parentOf(s)) ?? []), s]);
+	const linksOf = new Map<string | null, WorkflowStepLink[]>();
+	for (const l of links) {
+		const from = byId.get(l.from_step_id);
+		if (!from) {
+			reason(TOP_REASON);
+			continue;
+		}
+		linksOf.set(parentOf(from), [...(linksOf.get(parentOf(from)) ?? []), l]);
+	}
+	const placed = new Set<string>();
+	const load = (parent: WorkflowStep | null, outer: WorkflowStep[]): LoadedScope | null => {
+		const mine = inScope.get(parent?.id ?? null) ?? [];
+		for (const s of mine) placed.add(s.id);
+		const rows = rowsOf(mine, linksOf.get(parent?.id ?? null) ?? [], journal, outer, steps);
+		if (!rows) reason(parent ? `The body of “${parent.name}” has parts the new editor can't show yet.` : TOP_REASON);
+		// Each for-each's body, with the steps shown before the for-each; in a scope that does not load, for its reasons only.
+		const forEaches: [WorkflowStep, WorkflowStep[]][] = rows
+			? rows.flatMap((r, i) => (r.source ? [[r.steps[0], [...outer, ...rows.slice(0, i).flatMap((x) => x.steps)]] as [WorkflowStep, WorkflowStep[]]] : []))
+			: mine.filter((s) => kindOf(s) === 'for_each').map((s) => [s, []]);
+		const bodies = new Map<string, LoadedScope>();
+		let ok = rows !== null;
+		for (const [fe, before] of forEaches) {
+			if (!inScope.has(fe.id)) continue;
+			if (fe.call_workflow_id) {
+				// ADR 0006 3.8 body_and_call: the server refuses it now, but older rows may hold it.
+				reason(`“${fe.name}” has both a body and a workflow it calls: a for-each has one or the other.`);
+				ok = false;
+			}
+			const body = load(fe, before);
+			if (body) bodies.set(fe.id, body);
+			else ok = false;
+		}
+		return ok ? { rows: rows!, bodies } : null;
+	};
+	const top = load(null, []);
+	// A step under a parent that is not a for-each of this workflow, or under its own body, is never reached.
+	if (placed.size !== steps.length) reason("Some steps are in a for-each body the new editor can't find.");
+	const editable = top !== null && reasons.length === 0;
 	const ids: Ids = { steps: new Map(), fields: new Map(), answers: new Map(), groups: new Map() };
 	const resumed: string[] = [];
 	const node = (s: WorkflowStep): StepNode => {
@@ -463,14 +534,20 @@ export function fromServer(
 					ids.fields.set(id, f.name);
 					return { id, label: f.label, type: FROM_SERVER[f.type]! };
 				});
-		if (kindOf(s) === 'approval') {
-			// IMM-3230: a gate's answers as named outcomes with no fields, and its fields shared, whatever is answered.
-			const outcomes = answersOf(s).map((a): Outcome => {
+		// IMM-3230: answers as named outcomes with no fields (IMM-3225: a Workflow step's too, the callee answers it branches on).
+		const answerOutcomes = () =>
+			answersOf(s).map((a): Outcome => {
 				const id = `saved-answer-${a.id}`;
 				ids.answers.set(id, a.id);
 				return { id, label: a.label, fields: [], saved: true };
 			});
-			return { id: s.id, title: s.name, prompt: s.prompt ?? '', kind: 'approval', outcomes, showOutputs: [...(s.show_outputs ?? [])], gateFields: drafts(fieldsOf(s)) };
+		if (kindOf(s) === 'approval') {
+			// IMM-3230: a gate's answers as named outcomes with no fields, and its fields shared, whatever is answered.
+			return { id: s.id, title: s.name, prompt: s.prompt ?? '', kind: 'approval', outcomes: answerOutcomes(), showOutputs: [...(s.show_outputs ?? [])], gateFields: drafts(fieldsOf(s)) };
+		}
+		if (kindOf(s) === 'sub_workflow') {
+			// IMM-3225: a Workflow step. What it does not show (answer conditions, skill, profile, limits) stays on the server.
+			return { id: s.id, title: s.name, prompt: '', outcomes: answerOutcomes(), kind: 'workflow', callWorkflowId: s.call_workflow_id ?? null, inputMap: { ...(s.input_map ?? {}) } };
 		}
 		let outcomes: Outcome[];
 		const entry = editable && !outcomesFit(s) ? resumable(s, journal) : null;
@@ -491,13 +568,24 @@ export function fromServer(
 		}
 		return { id: s.id, title: s.name, prompt: s.prompt ?? '', outcomes };
 	};
-	const rows = shown.map((r, i): Row => {
-		const id = `row-${i + 1}`;
+	// IMM-3225: a call-form body's Workflow step takes a title no step has, as a new one would (Workflow step, 2, ...).
+	const titles = new Set(steps.map((s) => s.name.trim().toLowerCase()));
+	const freeTitle = (base: string) => {
+		let title = base;
+		for (let i = 2; titles.has(title.toLowerCase()); i++) title = `${base} ${i}`;
+		titles.add(title.toLowerCase());
+		return title;
+	};
+	let rowCount = 0;
+	// IMM-3225: bodies are built after the scope holding them, so the top level keeps row-1 to row-n.
+	const later: (() => void)[] = [];
+	const rowOf = (r: LoadedRow, bodies: Map<string, LoadedScope>): Row => {
+		const id = `row-${++rowCount}`;
 		if (r.source) {
 			// A for-each container (IMM-3191), keyed by its row id; the mapping is kept as the server has it.
 			const s = r.steps[0];
 			ids.steps.set(id, s.id);
-			const forEach = {
+			const forEach: ForEach = {
 				stepId: r.source.step.id,
 				fieldId: savedFieldId(r.source.step.id, r.source.field.name),
 				concurrency: s.concurrency || 1,
@@ -505,6 +593,15 @@ export function fromServer(
 				inputMap: { ...(s.input_map ?? {}) },
 				name: s.name
 			};
+			const body = bodies.get(s.id);
+			if (body) later.push(() => (forEach.body = body.rows.map((b) => rowOf(b, body.bodies))));
+			else if (s.call_workflow_id) {
+				// IMM-3225 (ADR 0006 3.6): the call form, as a body holding one yielding Workflow step.
+				const call: StepNode = { id: callKey(id), title: freeTitle('Workflow step'), prompt: '', outcomes: [], kind: 'workflow', callWorkflowId: forEach.workflowId, inputMap: forEach.inputMap, yield: true };
+				forEach.workflowId = null;
+				forEach.inputMap = {};
+				later.push(() => (forEach.body = [{ id: `row-${++rowCount}`, steps: [call] }]));
+			}
 			return { id, steps: [], forEach };
 		}
 		// IMM-3190: the row's server group and hidden joins, so a save keeps them.
@@ -517,8 +614,12 @@ export function fromServer(
 		const rule = r.join?.join_rule;
 		const waitFor: { waitFor?: WaitFor } = rule && rule !== 'all_succeed' ? { waitFor: rule } : {};
 		return { id, steps: r.steps.map(node), ...(r.mode ? { mode: r.mode } : {}), ...waitFor };
-	});
-	return { flow: { rows }, ids, editable, resumed };
+	};
+	// Read-only: every step in position order, one to a row, body steps included (positions are depth first).
+	const scope: LoadedScope = editable ? top! : { rows: [...steps].sort((a, b) => a.position - b.position).map((s) => ({ steps: [s] })), bodies: new Map() };
+	const rows = scope.rows.map((r) => rowOf(r, scope.bodies));
+	for (let i = 0; i < later.length; i++) later[i]();
+	return { flow: { rows }, ids, editable, resumed, reasons: editable ? [] : reasons.length > 0 ? reasons : [TOP_REASON] };
 }
 
 /**
@@ -539,11 +640,31 @@ export function markSaved(flow: Flow, ids: Ids): Flow {
  * saves while the flow holds one, so no half of a body reaches the server. The call form saves as before.
  */
 export function notYetSaved(flow: Flow): string | null {
+	// IMM-3225: a call-form body as loaded saves as the call form, as before.
+	flow = asCallForm(flow);
 	const fe = allRows(flow.rows).find((r) => r.forEach && bodyOf(r.forEach).length > 0)?.forEach;
 	if (fe) return `For-each bodies can’t be saved yet. Undo, or move the steps out of “${fe.name}”, to save.`;
 	const step = flowSteps(flow).find(isWorkflowStep);
 	if (step) return `Workflow steps can’t be saved yet. Undo, or remove “${step.title.trim() || UNTITLED}”, to save.`;
 	return null;
+}
+
+/**
+ * IMM-3225 (ADR 0006 3.6): the flow with each call-form body folded back into its for-each, as the server holds it:
+ * a body that holds only the Workflow step the call form was loaded as (`callKey`, with no outcomes to branch on)
+ * becomes the for-each's `workflowId` and `inputMap` again. Any other body is left as it is.
+ */
+export function asCallForm(flow: Flow): Flow {
+	const fold = (rows: Row[]): Row[] =>
+		rows.map((r) => {
+			if (!r.forEach) return r;
+			const body = bodyOf(r.forEach);
+			const only = body.length === 1 && !body[0].forEach && !body[0].repeat && body[0].steps.length === 1 ? body[0].steps[0] : undefined;
+			if (only && only.id === callKey(r.id) && isWorkflowStep(only) && only.outcomes.length === 0)
+				return { ...r, forEach: { ...r.forEach, workflowId: only.callWorkflowId ?? null, inputMap: { ...(only.inputMap ?? {}) }, body: [] } };
+			return r.forEach.body ? { ...r, forEach: { ...r.forEach, body: fold(r.forEach.body) } } : r;
+		});
+	return { rows: fold(flow.rows) };
 }
 
 /**
@@ -864,6 +985,8 @@ const cut = (s: string, max: number) => Array.from(s).slice(0, max).join('').tri
 export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<string, WorkflowStep>): Plan {
 	const unsaved = notYetSaved(flow);
 	if (unsaved) return { problem: unsaved };
+	// IMM-3225: a call-form body as loaded saves as the call form, unchanged.
+	flow = asCallForm(flow);
 	const order: Unit[] = flow.rows.flatMap((r): Unit[] => (r.forEach ? [{ id: r.id, title: r.forEach.name, row: r }] : r.steps.map((s) => ({ id: s.id, title: s.title, step: s }))));
 	const seen = new Map<string, string>();
 	for (const s of order) {
@@ -938,6 +1061,9 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 		const sid = ids.steps.get(id);
 		return sid === undefined ? undefined : byServerId.get(sid);
 	};
+	// IMM-3225: a step the server holds in a body, now at the top level: its parent_step_id PATCH comes with IMM-3226.
+	const out = items.find((it) => serverOf(it.id)?.parent_step_id);
+	if (out) return { problem: `“${out.node?.title.trim() || out.row.forEach?.name || UNTITLED}” can’t be moved out of its for-each body yet. Undo to save.` };
 	// A hidden step keeps its name unless a step takes it; else Join: <group label> (or Start:), numbered when taken.
 	const hidden = items.filter((it) => it.kind === 'join' || it.kind === 'start');
 	const names = new Map<string, string>();
