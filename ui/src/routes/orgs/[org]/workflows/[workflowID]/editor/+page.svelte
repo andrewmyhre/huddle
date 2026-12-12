@@ -70,7 +70,7 @@
 		| { kind: 'loading' }
 		| { kind: 'error'; message: string }
 		| { kind: 'missing' }
-		| { kind: 'ready'; workflow: Workflow; orgRef: string; editable: boolean; groupsFailed?: boolean };
+		| { kind: 'ready'; workflow: Workflow; orgRef: string; editable: boolean; groupsFailed?: boolean; reasons?: string[] };
 
 	/**
 	 * IMM-3201: an editor state undo and redo go back and forth between: the flow and the inputs, the server records of
@@ -256,7 +256,8 @@
 			status = { kind: 'idle' };
 			const workflows = workflowsApi;
 			if (editable) api = { steps: stepsApi, links: linksApi, groups: groupsApi, journal, inputs: (list) => workflows.patch(workflowID, { inputs: list }), renames: renameJournal };
-			view = { kind: 'ready', workflow, orgRef, editable, ...(groups === null ? { groupsFailed: true } : {}) };
+			// IMM-3225: why it is read-only, per scope (a for-each's body is named).
+			view = { kind: 'ready', workflow, orgRef, editable, reasons: loaded.reasons, ...(groups === null ? { groupsFailed: true } : {}) };
 			if (api && (loaded.resumed.length > 0 || renames.length > 0)) {
 				dirty = true;
 				void save();
@@ -796,7 +797,7 @@
 		<p class="notice" role="note">
 			{#if view.groupsFailed}The workflow's step groups couldn't be read, so it's shown read-only: without them a save can't tell its groups apart. Reload to try again, or
 				<a href="/orgs/{view.orgRef}/workflows/{view.workflow.id}">open it in the classic editor.</a>
-			{:else}This workflow has parts the new editor can't show yet. <a href="/orgs/{view.orgRef}/workflows/{view.workflow.id}">Open it in the classic editor.</a>{/if}
+			{:else}{view.reasons?.length ? view.reasons.join(' ') : "This workflow has parts the new editor can't show yet."} <a href="/orgs/{view.orgRef}/workflows/{view.workflow.id}">Open it in the classic editor.</a>{/if}
 		</p>
 	{/if}
 	{#if view.kind === 'ready' && view.editable}

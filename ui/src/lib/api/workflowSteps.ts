@@ -65,6 +65,11 @@ export interface StepFields {
 	output_fields: OutputField[];
 	/** An approval gate's shown outputs (IMM-3179): up to 10 paths such as steps.build.output.url. */
 	show_outputs: string[];
+	/**
+	 * IMM-3225: the for_each whose body the step is in (IMM-3217, ADR 0006). On create omit for the top level; on patch
+	 * omit to keep, null moves the step to the top level.
+	 */
+	parent_step_id: string | null;
 }
 
 export interface WorkflowStepsRegistry {

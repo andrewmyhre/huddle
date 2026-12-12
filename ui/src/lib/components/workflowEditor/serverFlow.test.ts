@@ -5,7 +5,7 @@ import type { WorkflowStep, WorkflowStepsRegistry } from '$lib/api/workflowSteps
 import type { WorkflowLinksRegistry, WorkflowStepLink } from '$lib/api/workflowLinks';
 import { addForEach, addOutcome, addRepeat, addStep, addWorkflowStep, deleteStep, giveRepeatOutcomes, modeOf, moveStep, newField, newOutcome, pickWorkflow, tidyOutcomes, untilOf, updateRow, updateStep, waitForOf, type Flow, type Outcome } from './flow';
 import { workflowStepsServer } from '$lib/testing/workflowStepsServer';
-import { applyPlan, chainOf, forgetGone, fromServer, goneRecords, hiddenName, joinKey, markSaved, notYetSaved, planSave, SaveFailed, slugOf, startKey, storedJournal, type Ids, type Op, type Saved } from './serverFlow';
+import { applyPlan, asCallForm, callKey, chainOf, forgetGone, fromServer, goneRecords, hiddenName, joinKey, markSaved, notYetSaved, planSave, SaveFailed, slugOf, startKey, storedJournal, type Ids, type Op, type Saved } from './serverFlow';
 
 // IMM-3189: loading the new editor's flow from steps and links, and planning the writes that save it.
 
@@ -1497,8 +1497,11 @@ describe('for-each steps (IMM-3191)', () => {
 		const { flow, ids, editable } = fromServer(threeSteps(), threeLinks);
 		expect(editable).toBe(true);
 		expect(flow.rows.map((r) => r.steps.map((s) => s.id))).toEqual([['a'], [], ['c']]);
-		expect(flow.rows[1].forEach).toEqual({ stepId: 'a', fieldId: 'saved-a-items', concurrency: 2, workflowId: W, inputMap: { issue: '{{item}}', extra: 'x' }, name: 'For each Items' });
+		// IMM-3225 (ADR 0006 3.6): the call form loads as a body holding one yielding Workflow step, numbered after the top level.
+		const call = { id: 'row-2:call', title: 'Workflow step', prompt: '', outcomes: [], kind: 'workflow', callWorkflowId: W, inputMap: { issue: '{{item}}', extra: 'x' }, yield: true };
+		expect(flow.rows[1].forEach).toEqual({ stepId: 'a', fieldId: 'saved-a-items', concurrency: 2, workflowId: null, inputMap: {}, name: 'For each Items', body: [{ id: 'row-4', steps: [call] }] });
 		expect(ids.steps.get(flow.rows[1].id)).toBe('fe');
+		expect(ids.steps.has(callKey('row-2'))).toBe(false);
 		expect(opsOf(flow, { steps: threeSteps(), links: threeLinks }, ids)).toEqual([]);
 	});
 
@@ -1542,7 +1545,7 @@ describe('for-each steps (IMM-3191)', () => {
 		// Reloaded: the same container, editable, and nothing left to write.
 		const again = fromServer(held.steps, held.links);
 		expect(again.editable).toBe(true);
-		expect(again.flow.rows[1].forEach).toMatchObject({ stepId: 'a', concurrency: 3, workflowId: W, inputMap: { issue: '{{item}}' } });
+		expect(asCallForm(again.flow).rows[1].forEach).toMatchObject({ stepId: 'a', concurrency: 3, workflowId: W, inputMap: { issue: '{{item}}' } });
 		expect(opsOf(again.flow, held, again.ids)).toEqual([]);
 	});
 
@@ -1569,7 +1572,8 @@ describe('for-each steps (IMM-3191)', () => {
 		const fe = flow.rows[1];
 		expect(opsOf(updateRow(flow, fe.id, { forEach: { ...fe.forEach!, concurrency: 4 } }), saved, ids)).toEqual([{ op: 'patch', stepId: fe.id, body: { concurrency: 4 }, fieldNames: [] }]);
 		const other = '00000000-0000-4000-8000-00000000bbbb';
-		expect(opsOf(updateRow(flow, fe.id, { forEach: pickWorkflow(fe.forEach!, { id: other, inputs: [{ name: 'a' }, { name: 'b' }] }) }), saved, ids)).toEqual([
+		// IMM-3225: the call is the body's Workflow step now; changing it still writes the for-each's own call.
+		expect(opsOf(updateStep(flow, callKey(fe.id), { callWorkflowId: other, inputMap: {} }), saved, ids)).toEqual([
 			{ op: 'patch', stepId: fe.id, body: { call_workflow_id: other, input_map: {} }, fieldNames: [] }
 		]);
 	});
@@ -1672,6 +1676,8 @@ describe('groups and for-each together (IMM-3190, IMM-3191)', () => {
 
 	/** The flow as a person sees it: a row is a step title, a group its mode and titles, a for-each its settings. */
 	function shape(flow: Flow, ids: Ids) {
+		// IMM-3225: a call-form body as the call it saves as.
+		flow = asCallForm(flow);
 		const titles = new Map(flow.rows.flatMap((r) => r.steps.map((s) => [s.id, s.title] as const)));
 		return flow.rows.map((r) => {
 			if (r.forEach) {
