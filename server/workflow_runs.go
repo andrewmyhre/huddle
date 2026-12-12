@@ -475,7 +475,9 @@ func snapshotWarningsIn(s WorkflowRunSnapshot, called map[string]WorkflowRunSnap
 		}
 	}
 	addLinks(s.Links)
+	pos := map[string]int{}
 	eachSnapshotStep(s.Steps, "", func(st *RunSnapshotStep, parent string) {
+		pos[st.ID] = st.Position
 		gs := graphStep{ID: st.ID, Name: st.Name, Kind: st.Kind, CallWorkflow: st.CallWorkflowID, InputMap: st.InputMap, ListPath: st.ListPath, OutputFields: graphFields(st.Kind, st.OutputFields), Prompt: st.Prompt, ShowOutputs: st.ShowOutputs, Parent: parent}
 		if c, ok := called[st.CallWorkflowID]; ok && st.CallWorkflowID != "" {
 			gs.Callee = &graphCallee{Name: c.Name, Inputs: c.Inputs, Outputs: c.Outputs}
@@ -487,6 +489,15 @@ func snapshotWarningsIn(s WorkflowRunSnapshot, called map[string]WorkflowRunSnap
 		if st.Body != nil {
 			addLinks(st.Body.Links)
 		}
+	})
+	// The flattening is depth first; the links list reads the steps by
+	// position, then id, so sort them the same way and the run's details come
+	// in the editor's order.
+	sort.SliceStable(steps, func(i, j int) bool {
+		if a, b := pos[steps[i].ID], pos[steps[j].ID]; a != b {
+			return a < b
+		}
+		return steps[i].ID < steps[j].ID
 	})
 	return validateGraph(steps, links)
 }

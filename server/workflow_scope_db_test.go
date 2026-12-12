@@ -142,6 +142,19 @@ func TestWorkflowScopesOverPostgres(t *testing.T) {
 	_, err := start(empty)
 	want("start with an empty for-each", err, http.StatusUnprocessableEntity, "empty_body")
 
+	// A top-level for-each over item.<path> saves (item is valid in a body),
+	// but there is no item to read, so it refuses a start with no_list_path
+	// (PR #185 review).
+	itemTop := mkFlow("item at the top")
+	it := mk(itemTop, stepSpec{name: "Top"})
+	ie := mk(itemTop, stepSpec{name: "Each", kind: kindForEach, callee: leaf, list: "item.tags"})
+	link(itemTop, it.ID, ie.ID)
+	if got := warnings(itemTop); !got["no_list_path/"+ie.ID] || got["item_outside_body/"+ie.ID] {
+		t.Errorf("warnings = %v, want no_list_path on Each", got)
+	}
+	_, err = start(itemTop)
+	want("start with a top-level for-each over item", err, http.StatusUnprocessableEntity, "no_list_path")
+
 	// The body refusal reaches through two levels of callees (outer, mid,
 	// then the workflow with a body) and through a for_each callee.
 	mid := mkFlow("mid")

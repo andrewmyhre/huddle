@@ -118,7 +118,7 @@ type graphLink struct{ From, Answer, To string }
 
 // GraphWarning is one thing worth a second look in a workflow's graph.
 type GraphWarning struct {
-	Kind    string `json:"kind" enum:"no_steps,unreachable,no_exit,missing_workflow,no_list_path,join_single_branch,join_without_split,joins_disagree,unknown_step_ref,ambiguous_step_ref,missing_input,undeclared_input,unknown_field,not_a_list,gate_without_answers,missing_output_source,cross_scope_link,empty_body,body_and_call,body_step_ref,item_outside_body,deep_body" doc:"no_steps: the workflow has no step. unreachable: no path from the first step reaches the step. no_exit: no path from the step reaches an output that ends the run (a loop with no way out). An unlinked output ends the run, so there is no dead-end warning. missing_workflow: a sub-workflow step has no called workflow (never set, or deleted). no_list_path: a for-each step has no list path. join_single_branch: only one branch of a split upstream can reach the join, so it waits for nothing. join_without_split: no split is upstream of the join, so it passes through. joins_disagree: the branches of one split can reach different joins. unknown_step_ref: an input mapping or list path names a step that is not in the workflow. ambiguous_step_ref: it names a step name two steps share. missing_input: a required input of the called workflow has no mapping. undeclared_input: the mapping names an input the called workflow does not declare. unknown_field: an input mapping or list path reads a field a prompt step does not declare (a step with free output is not checked). not_a_list: a for-each list path names a declared field that is not a list. gate_without_answers: an approval step declares no answer for the person to choose. An approval step's message and shown outputs are checked for unknown_step_ref, ambiguous_step_ref and unknown_field too. missing_output_source: a declared output of the workflow is taken from a step or field that is gone, or that has changed type; the output is empty in a run until it is chosen again. For-each bodies: unreachable, no_exit, the join warnings and the references are checked per scope (the top level, and each body from its first step). cross_scope_link: a link joins steps in different scopes. empty_body: a for-each has neither body steps nor a called workflow (the workflow it called may have been deleted). body_and_call: a for-each has both. body_step_ref: a template names a step inside a for-each body it is not in, which resolves empty. item_outside_body: a top-level template uses item.<path> or item_index. deep_body: bodies nest more than 4 deep. The blocking kinds, which refuse a run, are no_steps, no_exit, missing_workflow, no_list_path, missing_input, undeclared_input, gate_without_answers, cross_scope_link, empty_body and body_and_call."`
+	Kind    string `json:"kind" enum:"no_steps,unreachable,no_exit,missing_workflow,no_list_path,join_single_branch,join_without_split,joins_disagree,unknown_step_ref,ambiguous_step_ref,missing_input,undeclared_input,unknown_field,not_a_list,gate_without_answers,missing_output_source,cross_scope_link,empty_body,body_and_call,body_step_ref,item_outside_body,deep_body" doc:"no_steps: the workflow has no step. unreachable: no path from the first step reaches the step. no_exit: no path from the step reaches an output that ends the run (a loop with no way out). An unlinked output ends the run, so there is no dead-end warning. missing_workflow: a sub-workflow step has no called workflow (never set, or deleted). no_list_path: a for-each step has no list path, or a top-level for-each runs over item.<path>. join_single_branch: only one branch of a split upstream can reach the join, so it waits for nothing. join_without_split: no split is upstream of the join, so it passes through. joins_disagree: the branches of one split can reach different joins. unknown_step_ref: an input mapping or list path names a step that is not in the workflow. ambiguous_step_ref: it names a step name two steps share. missing_input: a required input of the called workflow has no mapping. undeclared_input: the mapping names an input the called workflow does not declare. unknown_field: an input mapping or list path reads a field a prompt step does not declare (a step with free output is not checked). not_a_list: a for-each list path names a declared field that is not a list. gate_without_answers: an approval step declares no answer for the person to choose. An approval step's message and shown outputs are checked for unknown_step_ref, ambiguous_step_ref and unknown_field too. missing_output_source: a declared output of the workflow is taken from a step or field that is gone, or that has changed type; the output is empty in a run until it is chosen again. For-each bodies: unreachable, no_exit, the join warnings and the references are checked per scope (the top level, and each body from its first step). cross_scope_link: a link joins steps in different scopes. empty_body: a for-each has neither body steps nor a called workflow (the workflow it called may have been deleted). body_and_call: a for-each has both. body_step_ref: a template names a step inside a for-each body it is not in, which resolves empty. item_outside_body: a top-level template uses item.<path> or item_index (a top-level for-each over item.<path> is no_list_path). deep_body: bodies nest more than 4 deep. The blocking kinds, which refuse a run, are no_steps, no_exit, missing_workflow, no_list_path, missing_input, undeclared_input, gate_without_answers, cross_scope_link, empty_body and body_and_call."`
 	StepID  string `json:"step_id,omitempty" required:"false" format:"uuid" doc:"The step the warning is about; absent for no_steps."`
 	Message string `json:"message" doc:"A sentence a person can read."`
 }
@@ -148,6 +148,12 @@ func validateGraph(steps []graphStep, links []graphLink) []GraphWarning {
 		var subLinks []graphLink
 		for _, l := range links {
 			if from, ok := sc.parentOf[l.From]; ok && from == parent {
+				// A link to a step of another scope leaves this one: it is
+				// cross_scope_link, so here it ends the run rather than also
+				// making a loop with no way out.
+				if to, ok := sc.parentOf[l.To]; ok && to != parent {
+					l.To = ""
+				}
 				subLinks = append(subLinks, l)
 			}
 		}
@@ -169,6 +175,11 @@ func validateGraph(steps []graphStep, links []graphLink) []GraphWarning {
 // at the top level. It returns the reach and exit warnings, then the join
 // warnings.
 func scopeWarnings(steps []graphStep, links []graphLink, where string) (flow, joins []GraphWarning) {
+	// A scope with no step (an orphaned or cyclic parent leaves the top level
+	// empty) has nothing to check and no start.
+	if len(steps) == 0 {
+		return nil, nil
+	}
 	type key struct{ from, answer string }
 	linked := map[key][]string{}
 	for _, l := range links {
@@ -399,8 +410,8 @@ func (sc graphScopes) refWarning(s graphStep, slug string) (GraphWarning, bool) 
 }
 
 // bodyWarnings are the checks of for-each bodies (IMM-3218, ADR 0006 section
-// 3.8): links that cross scopes, a for-each with neither body nor callee or
-// with both, bodies nested too deep, and item references at the top level.
+// 3.8): links that cross scopes, a for-each with both a body and a callee,
+// bodies nested too deep, and item references at the top level.
 func bodyWarnings(steps []graphStep, links []graphLink, sc graphScopes) []GraphWarning {
 	var out []GraphWarning
 	crossed := map[string]bool{}
@@ -418,10 +429,8 @@ func bodyWarnings(steps []graphStep, links []graphLink, sc graphScopes) []GraphW
 		if s.Kind != kindForEach {
 			continue
 		}
+		// empty_body is reported by kindWarnings, where missing_workflow was.
 		switch body := sc.hasBody(s.ID); {
-		case !body && s.CallWorkflow == "":
-			out = append(out, GraphWarning{Kind: warnEmptyBody, StepID: s.ID,
-				Message: "for-each " + quote(s.Name) + " has nothing to run per item: add steps to its body, or choose a workflow to call (the workflow it called may have been deleted)"})
 		case body && s.CallWorkflow != "":
 			out = append(out, GraphWarning{Kind: warnBodyAndCall, StepID: s.ID,
 				Message: "for-each " + quote(s.Name) + " has both body steps and a workflow to call: remove one of them"})
@@ -444,7 +453,8 @@ func bodyWarnings(steps []graphStep, links []graphLink, sc graphScopes) []GraphW
 
 // itemOutsideBody finds the first item reference in the templates of a
 // top-level step (IMM-3218): item.<path> or item_index in a sub-workflow's
-// mapping, an approval's message, or a for-each's list path. A for-each's own
+// mapping or an approval's message. A top-level for-each over item.<path> is
+// no_list_path instead, as the run cannot start it. A for-each's own
 // mapping runs per item (the call form), so item is in scope there; a bare
 // {{item}} outside a for-each reads the input named item, so it is not flagged.
 func itemOutsideBody(s graphStep) (string, bool) {
@@ -461,10 +471,6 @@ func itemOutsideBody(s graphStep) (string, bool) {
 		}
 	case kindApproval:
 		tmpls = append(tmpls, s.Prompt)
-	case kindForEach:
-		if strings.HasPrefix(strings.TrimSpace(s.ListPath), "item.") {
-			return strings.TrimSpace(s.ListPath), true
-		}
 	}
 	for _, t := range tmpls {
 		rs, err := templateRefs(t)
@@ -492,14 +498,26 @@ func kindWarnings(steps []graphStep, sc graphScopes) []GraphWarning {
 		if s.Kind != kindSubWorkflow && s.Kind != kindForEach {
 			continue
 		}
-		// A for-each with no callee runs its body, or has empty_body (IMM-3218).
-		if s.Kind == kindSubWorkflow && s.CallWorkflow == "" {
+		// A for-each with no callee runs its body, or has empty_body (IMM-3218),
+		// in the place missing_workflow had.
+		switch {
+		case s.Kind == kindSubWorkflow && s.CallWorkflow == "":
 			out = append(out, GraphWarning{Kind: warnMissingWorkflow, StepID: s.ID,
 				Message: "step " + quote(s.Name) + " has no workflow to run: choose one (the workflow it called may have been deleted)"})
+		case s.Kind == kindForEach && s.CallWorkflow == "" && !sc.hasBody(s.ID):
+			out = append(out, GraphWarning{Kind: warnEmptyBody, StepID: s.ID,
+				Message: "for-each " + quote(s.Name) + " has nothing to run per item: add steps to its body, or choose a workflow to call (the workflow it called may have been deleted)"})
 		}
-		if s.Kind == kindForEach && strings.TrimSpace(s.ListPath) == "" {
+		switch list := strings.TrimSpace(s.ListPath); {
+		case s.Kind != kindForEach:
+		case list == "":
 			out = append(out, GraphWarning{Kind: warnNoListPath, StepID: s.ID,
 				Message: "step " + quote(s.Name) + " has no list to run over: choose the list an earlier step produces"})
+		case s.Parent == "" && strings.HasPrefix(list, "item."):
+			// item.<path> names the item of an enclosing for-each; a top-level
+			// step has none, so the run cannot read the list (IMM-3218).
+			out = append(out, GraphWarning{Kind: warnNoListPath, StepID: s.ID,
+				Message: "step " + quote(s.Name) + " runs over " + quote(list) + ", but it is not in a for-each body, so there is no item to read: choose the list an earlier step produces"})
 		}
 		// References, in a stable order: the list path, then the mapping by input name.
 		var refs []templateRef

@@ -260,7 +260,7 @@ The issue's "a workflow whose branch does not reach End cannot be saved" was rel
 | `no_exit` | no path from the step reaches an output that ends the run: **a loop with no way out**, where every output of every step in a cycle points back into it (or leads into one) |
 | `no_steps` | the workflow has no step, so nowhere to start |
 | `missing_workflow` | a sub-workflow step has no called workflow (never set, or deleted). **Blocks a run.** A for-each in that state has `empty_body` instead |
-| `no_list_path` | a for-each step has no list path. **Blocks a run.** |
+| `no_list_path` | a for-each step has no list path, or a top-level for-each runs over `item.<path>` (there is no item to read). **Blocks a run.** |
 | `missing_input` | a required input of the called workflow has no mapping (or a blank one). **Blocks a run.** |
 | `undeclared_input` | the mapping names an input the called workflow does not declare. **Blocks a run.** |
 | `join_single_branch` | the splits upstream of a join each have only one branch that can reach it, so it waits for nothing |
@@ -274,7 +274,7 @@ The issue's "a workflow whose branch does not reach End cannot be saved" was rel
 | `empty_body` | a for-each has neither body steps nor a called workflow (never set, or deleted). **Blocks a run.** |
 | `body_and_call` | a for-each has both body steps and a called workflow. **Blocks a run.** |
 | `body_step_ref` | a template names a step inside a for-each body it is not in; the value is empty (read the for-each's output instead) |
-| `item_outside_body` | a top-level template uses `{{item.<path>}}` or `{{item_index}}`, or a top-level for-each runs over `item.<path>`: the value is empty. A for-each's own mapping (the call form) runs per item, and a bare `{{item}}` there reads the input named `item`, so neither warns |
+| `item_outside_body` | a top-level template uses `{{item.<path>}}` or `{{item_index}}`: the value is empty (a top-level for-each over `item.<path>` is `no_list_path`). A for-each's own mapping (the call form) runs per item, and a bare `{{item}}` there reads the input named `item`, so neither warns |
 | `deep_body` | for-each bodies nest more than 4 deep: each body item is a child run, and a run tree has 5 depth levels |
 
 **Scopes (IMM-3218, ADR 0006 section 3.8).** The graph checks run once per scope: the top level, and each for-each body as its own graph. A body starts at its lowest-positioned step, so `unreachable`, `no_exit` (in a body: the item can never end), the join warnings and splits keep their meaning inside it, and body steps are never unreachable from the top level. A step name in a template resolves in the scope of the step that uses it, then in each enclosing scope out to the top level: two steps of one name in different scopes are not ambiguous, and a name found only in a body the step is not in is `body_step_ref`. In a body a for-each's list path may be `item.<path>`; when the enclosing for-each runs over a declared `object_list`, `unknown_field` and `not_a_list` check the path against its fields.

@@ -73,7 +73,17 @@ func TestValidateGraphScopes(t *testing.T) {
 			[]graphStep{split, sub("u", "Use", "", map[string]string{"x": "{{item.id}}"}), sub("v", "Index", "", map[string]string{"x": "{{item_index}}"})},
 			[]graphLink{{"s", "", "u"}, {"u", "", "v"}}, "item_outside_body/u item_outside_body/v"},
 		{"a top-level for-each over item.<path>",
-			[]graphStep{split, called(each("f", "Each", "", "item.tags"))}, topLinks, "item_outside_body/f"},
+			[]graphStep{split, called(each("f", "Each", "", "item.tags"))}, topLinks, "no_list_path/f"},
+		{"a link out of the scope is one warning, not also no_exit",
+			[]graphStep{split, each("f", "Each", "", "steps.split.output.issues"), bstep("p", "Plan", "", "f")},
+			[]graphLink{{"s", "", "f"}, {"p", "", "s"}}, "cross_scope_link/p"},
+		{"empty_body comes in step order with missing_workflow",
+			[]graphStep{split, bstep("u", "Use", kindSubWorkflow, ""), each("f", "Each", "", "steps.split.output.issues")},
+			[]graphLink{{"s", "", "u"}, {"u", "", "f"}}, "missing_workflow/u empty_body/f"},
+		{"orphaned parents leave the top level empty",
+			[]graphStep{bstep("a", "A", "", "gone"), bstep("b", "B", "", "a")}, nil, ""},
+		{"cyclic parents",
+			[]graphStep{bstep("a", "A", "", "b"), bstep("b", "B", "", "a")}, nil, ""},
 		{"bare item and a call-form mapping are not item_outside_body",
 			[]graphStep{split, sub("u", "Use", "", map[string]string{"x": "{{item}}"}), func() graphStep {
 				s := called(each("f", "Each", "", "steps.split.output.names"))
@@ -124,6 +134,31 @@ func TestValidateGraphDeepBody(t *testing.T) {
 	// Four levels are fine.
 	if ws := validateGraph(steps[:4], nil); strings.Contains(kindsOf(ws), warnDeepBody) {
 		t.Errorf("four levels warn: %s", kindsOf(ws))
+	}
+}
+
+// TestSnapshotWarningsOrder: the run check reads a snapshot's steps by
+// position, then id, as the links list does, not in the depth-first order of
+// the nested bodies (PR #185 review).
+func TestSnapshotWarningsOrder(t *testing.T) {
+	t.Parallel()
+	sub := func(id string, pos int) RunSnapshotStep {
+		return RunSnapshotStep{ID: id, Name: id, Kind: kindSubWorkflow, Position: pos}
+	}
+	s := WorkflowRunSnapshot{Steps: []RunSnapshotStep{
+		sub("a", 0),
+		{ID: "f", Name: "f", Kind: kindForEach, ListPath: "steps.a.output.l", Position: 1,
+			Body: &RunSnapshotBody{Steps: []RunSnapshotStep{sub("b", 4)}}},
+		sub("d", 3), sub("c", 3),
+	}}
+	if got := kindsOf(blockingWarnings(snapshotWarnings(s))); got != "missing_workflow/a missing_workflow/c missing_workflow/d missing_workflow/b" {
+		t.Errorf("blocking = %q", got)
+	}
+	// A top-level for-each over item.<path> refuses a run.
+	s = WorkflowRunSnapshot{Steps: []RunSnapshotStep{{ID: "f", Name: "f", Kind: kindForEach, CallWorkflowID: "w2", ListPath: "item.tags"}},
+		Called: map[string]WorkflowRunSnapshot{"w2": {Name: "Leaf", Steps: []RunSnapshotStep{{ID: "l", Name: "l"}}}}}
+	if got := kindsOf(runWarnings(s)); got != "no_list_path/f" {
+		t.Errorf("run warnings = %q", got)
 	}
 }
 
