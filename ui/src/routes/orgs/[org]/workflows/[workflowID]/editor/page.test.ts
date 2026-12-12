@@ -954,6 +954,96 @@ describe('workflow editor page: for-each calls a workflow (IMM-3191)', () => {
 	});
 });
 
+describe('workflow editor page: Workflow step inputs (IMM-3227)', () => {
+	const W = '00000000-0000-4000-8000-00000000aaaa';
+	const fix = { id: W, organization_id: acme.id, name: 'Fix one issue', inputs: [{ name: 'issue', label: 'Issue', required: true, description: '' }] } as unknown as Workflow;
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		orgsMock.mockResolvedValue([acme]);
+		localStorage.clear();
+	});
+
+	/** Find issues, then a Workflow step calling Fix one issue with nothing mapped, on the fake server. */
+	function setup() {
+		const server = workflowStepsServer(
+			[step('a', 'Find issues', 0, { prompt: 'Find them' }), step('w', 'Call', 1, { kind: 'sub_workflow', call_workflow_id: W, input_map: {} } as Partial<WorkflowStep>)],
+			[link('l1', 'a', 'w')],
+			[],
+			{ workflows: [W] }
+		);
+		const childSteps = { list: vi.fn().mockResolvedValue([step('x1', 'Read the issue', 0)]) } as unknown as WorkflowStepsRegistry;
+		stepsMock.mockImplementation((_org, id) => (id === flow.id ? server.steps : childSteps));
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		registryMock.mockReturnValue({ get: vi.fn(async (id: string) => [flow, fix].find((w) => w.id === id) ?? Promise.reject(new ApiError(404, 'GET'))), list: vi.fn(async () => [flow, fix]) } as unknown as WorkflowsRegistry);
+		return server;
+	}
+
+	const card = () => screen.getByTestId('workflow-step-card');
+	const tools = () => within(screen.getByRole('group', { name: 'Editor' }));
+	const mapped = (server: ReturnType<typeof setup>) => server.state().steps.find((s) => s.id === 'w')!.input_map;
+
+	it('maps an input on the card, saves it as a PATCH with undo and redo, and reloads it; a save with no edit writes nothing', async () => {
+		const server = setup();
+		const { unmount } = render(Page);
+		const value = await screen.findByRole('button', { name: /^Value of issue:/ });
+		expect(within(card()).getByTestId('call-warnings').textContent).toBe('step "Call" does not map the required input "issue" of "Fix one issue"');
+		await fireEvent.click(value);
+		const box = card().querySelector('textarea')!;
+		await fireEvent.input(box, { target: { value: 'From {{steps.find_issues.answer}}' } });
+		await fireEvent.keyDown(box, { key: 'Enter' });
+		await fireEvent.blur(window);
+		await waitFor(() => expect(mapped(server)).toEqual({ issue: 'From {{steps.find_issues.answer}}' }));
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+		expect(server.calls).toEqual([['patch', 'w', { input_map: { issue: 'From {{steps.find_issues.answer}}' } }]]);
+		expect(within(card()).queryByTestId('call-warnings')).toBeNull();
+		// The chip reads an earlier step's value.
+		const chip = within(card()).getByRole('button', { name: /^Value of issue:/ }).querySelector('.chip') as HTMLElement;
+		expect(chip.dataset.kind).toBe('step');
+
+		await fireEvent.click(tools().getByRole('button', { name: 'Undo' }));
+		await waitFor(() => expect(mapped(server)).toEqual({}));
+		await fireEvent.click(tools().getByRole('button', { name: 'Redo' }));
+		await waitFor(() => expect(mapped(server)).toEqual({ issue: 'From {{steps.find_issues.answer}}' }));
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+		unmount();
+
+		// Reloaded: the value is there, and a save with no edit writes nothing.
+		const writes = server.calls.length;
+		render(Page);
+		const back = await screen.findByRole('button', { name: /^Value of issue:/ });
+		expect(back.textContent).toBe('From {{steps.find_issues.answer}}');
+		expect(screen.queryByRole('note')).toBeNull();
+		await fireEvent.blur(window);
+		await new Promise((r) => setTimeout(r, 50));
+		expect(server.calls.length).toBe(writes);
+	});
+
+	it('removes a leftover key, saving the whole new map', async () => {
+		const server = setup();
+		await server.steps.patch('w', { input_map: { issue: 'x', old: 'y' } });
+		const writes = server.calls.length;
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Remove the mapping of old, no longer an input' }));
+		await fireEvent.blur(window);
+		await waitFor(() => expect(mapped(server)).toEqual({ issue: 'x' }));
+		expect(server.calls.slice(writes)).toEqual([['patch', 'w', { input_map: { issue: 'x' } }]]);
+	});
+
+	it('pauses saving on a value the server would refuse, saying which input', async () => {
+		const server = setup();
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: /^Value of issue:/ }));
+		const box = card().querySelector('textarea')!;
+		await fireEvent.input(box, { target: { value: 'Hi {{name' } });
+		await fireEvent.keyDown(box, { key: 'Enter' });
+		await fireEvent.blur(window);
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('The input issue of “Call” has a {{ that is never closed'));
+		expect(server.calls).toEqual([]);
+	});
+});
+
 describe('workflow editor page: inputs (IMM-3199)', () => {
 	const declared = { ...flow, inputs: [{ name: 'issue', label: 'Issue', required: true, description: '' }] } as unknown as Workflow;
 
