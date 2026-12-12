@@ -36,7 +36,7 @@ describe('branches (IMM-3238)', () => {
 		const lanes = Object.fromEntries(branches(flow()).map((b) => [b.key, b.lane]));
 		// Approve (rows 1 to 3) is shorter than Plan's own (0 to 3), so it takes the inner lane.
 		expect(lanes).toEqual({ 'plan:any': 1, 'review:o-ok': 0, 'review:o-again': 0, 'review:o-stop': 0 });
-		const span = (key: string, from: number, to: number): Branch => ({ key, stepId: key, outcomeId: null, label: '', kind: 'forward', target: 'x', targetRow: 'x', scope: null, from, to, lane: 0 });
+		const span = (key: string, from: number, to: number): Branch => ({ key, stepId: key, outcomeId: null, label: '', kind: 'forward', target: 'x', targetRow: 'x', scope: null, from, to, side: 'right', lane: 0 });
 		// Spans that do not touch share a lane; touching rows at the ends count as touching.
 		expect(assignLanes([span('a', 0, 1), span('b', 2, 3), span('c', 1, 2)]).map((b) => b.lane)).toEqual([0, 0, 1]);
 	});

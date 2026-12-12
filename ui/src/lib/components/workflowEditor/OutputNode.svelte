@@ -9,7 +9,11 @@
 	 * a Workflow step's answer, or a step's own (Any) route, unlabelled when it is the step's only output. It replaces
 	 * IMM-3238's "Then" select and chips. Its accessible name says where it goes ("Output Approve, goes to Ship").
 	 * Pressing it (click, Enter or Space) opens a small menu of targets, IMM-3237's choices: Next, End, then "Go to"
-	 * later entries and "Back to" earlier ones; arrows move, Escape closes. IMM-3251 adds dragging to a target.
+	 * later entries and "Back to" earlier ones; arrows move, Escape closes.
+	 *
+	 * IMM-3251: pressing it with a mouse or pen and moving a few pixels drags a connector to a target instead (FlowGraph,
+	 * through BranchView `connect`); a press that does not move is a click, which opens the menu. On a touch screen the menu
+	 * opened by a tap starts with "Choose on the graph", which lets the next tap on a card or End pick the target.
 	 *
 	 * The node's shape says its kind as well as its colour: a filled dot for the next step, a ring with an arrow for a
 	 * jump or a loop, a bar for End. Where no lanes are drawn (a phone, or lanes that do not fit) the target is shown as
@@ -61,6 +65,9 @@
 	const uid = $props.id();
 
 	let open = $state(false);
+	/** IMM-3251: the menu was opened by a touch, so it offers choosing on the graph. */
+	let touch = $state(false);
+	const pickable = $derived(touch && !!view?.connect && route !== undefined);
 	let root: HTMLElement | undefined = $state();
 	let button: HTMLButtonElement | undefined = $state();
 	let menu: HTMLElement | undefined = $state();
@@ -74,7 +81,22 @@
 		(items.find((el) => el.getAttribute('aria-checked') === 'true') ?? items[0])?.focus();
 	}
 
-	const menuItems = () => [...(menu?.querySelectorAll<HTMLElement>('[role="menuitemradio"]') ?? [])];
+	const menuItems = () => [...(menu?.querySelectorAll<HTMLElement>('[role="menuitemradio"], [role="menuitem"]') ?? [])];
+
+	const source = () => ({ route: route!, name, value, onthen: (t: Then) => onthen?.(t), el: button! });
+
+	/** IMM-3251: a mouse or pen press may become a drag to a target (FlowGraph decides); a touch only opens the menu. */
+	function down(e: PointerEvent) {
+		touch = e.pointerType === 'touch';
+		if (!editable || touch || e.button !== 0 || route === undefined || !view?.connect || !button) return;
+		view.connect.press(e, source());
+	}
+
+	/** IMM-3251: choose the target by tapping it on the graph. */
+	function pickOnGraph() {
+		close(false);
+		if (route !== undefined && button) view?.connect?.pick(source());
+	}
 
 	function close(refocus: boolean) {
 		open = false;
@@ -140,6 +162,7 @@
 		data-route={route}
 		data-then-kind={kind}
 		data-taken={taken ? '' : undefined}
+		data-connecting={route !== undefined && view?.connecting === route ? '' : undefined}
 		aria-label={aria}
 		aria-haspopup={editable ? 'menu' : undefined}
 		aria-expanded={editable ? open : undefined}
@@ -147,6 +170,7 @@
 		aria-disabled={editable ? undefined : 'true'}
 		title={aria}
 		onclick={toggle}
+		onpointerdown={down}
 		onpointerenter={() => hover(true)}
 		onpointerleave={() => hover(false)}
 		onfocus={() => hover(true)}
@@ -173,6 +197,10 @@
 	{#if open}
 		<!-- svelte-ignore a11y_interactive_supports_focus -->
 		<div bind:this={menu} id="{uid}-menu" class="menu" role="menu" aria-label="Where {name} goes" tabindex="-1" onkeydown={menuKey}>
+			{#if pickable}
+				<!-- IMM-3251: on a touch screen, pick the target by tapping it on the graph. -->
+				<button type="button" class="item pick" role="menuitem" tabindex="-1" onclick={pickOnGraph}>Choose on the graph</button>
+			{/if}
 			{#each plain as c (c.value)}
 				<button type="button" class="item" role="menuitemradio" aria-checked={c.value === current} tabindex="-1" onclick={() => pick(c)}>{c.label}</button>
 			{/each}
@@ -241,6 +269,23 @@
 
 	.node[aria-disabled='true'] {
 		cursor: default;
+	}
+
+	/* IMM-3251: an editable node can be dragged to a target; while it is, it is drawn pressed. */
+	.node[aria-haspopup='menu'] {
+		touch-action: none;
+		cursor: grab;
+	}
+
+	.node[data-connecting] {
+		outline: 2px solid var(--node-tone);
+		outline-offset: 2px;
+	}
+
+	.item.pick {
+		border-bottom: 1px solid var(--divider);
+		border-radius: var(--radius-xs) var(--radius-xs) 0 0;
+		color: var(--tone-blue);
 	}
 
 	.node svg {
