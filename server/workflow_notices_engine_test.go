@@ -245,6 +245,23 @@ func memNow() pgtype.Timestamptz {
 	return pgtype.Timestamptz{Time: time.Now(), Valid: true}
 }
 
+// WorkflowItemSizes is WorkflowOutputSize of each element (IMM-3240).
+func (m *memEngineStore) WorkflowItemSizes(ctx context.Context, b []byte) ([]int32, error) {
+	var items []json.RawMessage
+	if err := json.Unmarshal(b, &items); err != nil {
+		return nil, err
+	}
+	out := make([]int32, 0, len(items))
+	for _, it := range items {
+		n, err := m.WorkflowOutputSize(ctx, it)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, nil
+}
+
 func (m *memEngineStore) WorkflowOutputSize(_ context.Context, b []byte) (int32, error) {
 	if !json.Valid(b) {
 		return 0, pgx.ErrNoRows

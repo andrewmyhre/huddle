@@ -1,6 +1,7 @@
 package server
 
 import (
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -313,5 +314,36 @@ func TestWorkflowYAMLTooLarge(t *testing.T) {
 	_, probs := ImportWorkflowYAML(make([]byte, maxWorkflowYAMLBytes+1))
 	if len(probs) != 1 || !strings.Contains(probs[0].Message, "1 MiB") {
 		t.Errorf("%v", probs)
+	}
+}
+
+// The export of a workflow with no for-each body is pinned byte for byte
+// (IMM-3240), so the body work (IMM-3223 onwards) cannot change a file that
+// has none: yamlFixture with a group, output fields, a gate that shows one and
+// a declared output. The golden file was written by the export on main before
+// the change; to update it on purpose, write the test's output to the file.
+func TestWorkflowYAMLExportNoBodyGolden(t *testing.T) {
+	w, steps, links, callee := yamlFixture()
+	w.Outputs = outputsJSON([]WorkflowDeclaredOutput{{Name: "verdict", Label: "Verdict", From: "steps.assess_size.output.verdict", Type: fieldText}})
+	steps[0].OutputFields = outputFieldsJSON([]OutputField{{Name: "verdict", Label: "Verdict", Type: fieldText, Description: "one line"}})
+	steps[2].GroupID, steps[3].GroupID = yid(90), yid(90)
+	gate := stepRow{WorkflowStep: sqlc.WorkflowStep{ID: yid(15), Name: "Sign off", Kind: kindApproval, Prompt: "Ship it?", Concurrency: 1, ShowOutputs: showOutputsJSON([]string{"steps.assess_size.output.verdict"})},
+		Answers: []sqlc.WorkflowStepAnswer{{ID: yid(23), Label: "Approve"}}}
+	steps = append(steps, gate)
+	links = append(links, sqlc.WorkflowStepLink{FromStepID: yid(14), ToStepID: yid(15)})
+	groups := []sqlc.WorkflowStepGroup{{ID: yid(90), Label: "Parallel work", Color: "green"}}
+	got, err := ExportWorkflowYAML(w, steps, links, callee, groups)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.ReadFile("testdata/workflow_yaml_no_body.golden.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(want) {
+		t.Fatalf("export differs from the golden file:\n--- got\n%s--- want\n%s", got, want)
+	}
+	if _, probs := ImportWorkflowYAML(got); len(probs) > 0 {
+		t.Fatalf("import refused the golden export: %v", probs)
 	}
 }

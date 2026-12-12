@@ -246,7 +246,7 @@ export type Scope = string | null;
 
 /**
  * IMM-3224: how deep for-each bodies may nest. Each item of a body runs as a child run a level deeper, runs nest at most
- * 5 levels (maxRunDepth, server/workflow_childruns.go), and the server warns past 4 bodies (`deep_body`, ADR 0006 3.8);
+ * 5 levels (maxRunDepth, server/workflow_childruns.go), and the server refuses a write past 4 bodies (422, `checkStepScope`, IMM-3240; ADR 0006 3.9);
  * a Workflow step in the deepest body takes the fifth level.
  */
 export const MAX_BODY_DEPTH = 4;

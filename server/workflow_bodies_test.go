@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -320,4 +321,86 @@ func sqlcWorkflowNamed(name string) sqlc.Workflow {
 
 func stepRowOf(id, parent pgtype.UUID, kind string) stepRow {
 	return stepRow{WorkflowStep: sqlc.WorkflowStep{ID: id, Name: uuidString(id), Kind: kind, ParentStepID: parent}}
+}
+
+// Bodies nest at most 4 deep in the step routes (IMM-3240), as the editor and
+// the importer hold: a create or a move past it is a 422 and stores nothing,
+// and a move counts the moved step's own body.
+func TestWorkflowStepBodyDepthCap(t *testing.T) {
+	rig := newStepRig(t)
+	parent := ""
+	var chain []WorkflowStep
+	for _, name := range []string{"F1", "F2", "F3", "F4"} {
+		body := map[string]any{"name": name, "kind": "for_each"}
+		if parent != "" {
+			body["parent_step_id"] = parent
+		}
+		s := rig.add(rig.flowA, body)
+		chain = append(chain, s)
+		parent = s.ID
+	}
+	// F4's body is the fourth level: a step and an empty for-each fit there.
+	rig.add(rig.flowA, map[string]any{"name": "Leaf", "parent_step_id": chain[3].ID})
+	f5 := rig.add(rig.flowA, map[string]any{"name": "F5", "kind": "for_each", "parent_step_id": chain[3].ID})
+	rig.wantDetail(rig.post(rig.flowA, map[string]any{"name": "Too deep", "parent_step_id": f5.ID}), http.StatusUnprocessableEntity, "nest at most 4 deep")
+	if _, ok := rig.list(rig.flowA)["Too deep"]; ok {
+		t.Fatal("a refused create stored its step")
+	}
+
+	// A top-level for-each with a body is two levels: it fits under F3 (its
+	// body step at level 4) but not under F4.
+	m := rig.add(rig.flowA, map[string]any{"name": "Mover", "kind": "for_each"})
+	rig.add(rig.flowA, map[string]any{"name": "Mover body", "parent_step_id": m.ID})
+	rig.wantDetail(rig.patch(rig.flowA, m.ID, map[string]any{"parent_step_id": chain[3].ID}), http.StatusUnprocessableEntity, "nest at most 4 deep")
+	if got := rig.list(rig.flowA); parentOf(got["Mover"]) != "" {
+		t.Fatalf("a refused move moved the step under %q", parentOf(got["Mover"]))
+	}
+	if r := rig.patch(rig.flowA, m.ID, map[string]any{"parent_step_id": chain[2].ID}); r.code != http.StatusOK {
+		t.Fatalf("a move to level 3 with a body at level 4: %d %s", r.code, r.body)
+	}
+	// And the step routes leave no row that deep_body warns about.
+	rec := rig.send(http.MethodGet, rig.linkPath(rig.orgA, rig.flowA, ""), nil)
+	if strings.Contains(rec.Body.String(), warnDeepBody) {
+		t.Errorf("deep_body after writes the routes allowed: %s", rec.Body)
+	}
+}
+
+// A row saved before the cap that is already deeper (IMM-3240) can still be
+// changed by a write that does not make it deeper; one that does is refused.
+func TestCheckStepScopeKeepsOlderDeepRowsEditable(t *testing.T) {
+	ids := make([]pgtype.UUID, 7)
+	for i := range ids {
+		ids[i] = yid(byte(50 + i))
+	}
+	// f1 > f2 > f3 > f4 > f5 > leaf: leaf is at level 5. other is top level.
+	var all []stepRow
+	parent := pgtype.UUID{}
+	for i := 0; i < 5; i++ {
+		all = append(all, stepRowOf(ids[i], parent, kindForEach))
+		parent = ids[i]
+	}
+	leaf := stepRowOf(ids[5], ids[4], kindPrompt)
+	all = append(all, leaf, stepRowOf(ids[6], pgtype.UUID{}, kindForEach))
+	none := pgtype.UUID{}
+	if err := checkStepScope(all, leaf.ID, kindPrompt, none, ids[4], none, false); err != nil {
+		t.Errorf("an edit in place of a deep row: %v", err)
+	}
+	if err := checkStepScope(all, leaf.ID, kindPrompt, none, ids[3], none, false); err != nil {
+		t.Errorf("a move one level up: %v", err)
+	}
+	if err := checkStepScope(all, ids[1], kindForEach, none, ids[0], none, false); err != nil {
+		t.Errorf("an edit in place of a for-each over a deep body: %v", err)
+	}
+	// f2 (with three bodies under it) moved under other: no deeper than now.
+	if err := checkStepScope(all, ids[1], kindForEach, none, ids[6], none, false); err != nil {
+		t.Errorf("a move that keeps the depth: %v", err)
+	}
+	// other moved into f5's body (level 5) is refused, and so is a new step
+	// there.
+	if err := checkStepScope(all, ids[6], kindForEach, none, ids[4], none, false); !errors.Is(err, errBodyTooDeep) {
+		t.Errorf("a move to level 5: %v, want errBodyTooDeep", err)
+	}
+	if err := checkStepScope(all, yid(99), kindPrompt, none, ids[4], none, false); !errors.Is(err, errBodyTooDeep) {
+		t.Errorf("a new step at level 5: %v, want errBodyTooDeep", err)
+	}
 }

@@ -143,6 +143,7 @@ type engineStore interface {
 	InsertSettledWorkflowRunStep(ctx context.Context, arg sqlc.InsertSettledWorkflowRunStepParams) (sqlc.WorkflowRunStep, error)
 	FinishWorkflowRunStep(ctx context.Context, arg sqlc.FinishWorkflowRunStepParams) (int64, error)
 	WorkflowOutputSize(ctx context.Context, output []byte) (int32, error)
+	WorkflowItemSizes(ctx context.Context, list []byte) ([]int32, error)
 	// Child runs (IMM-3166, workflow_childruns.go).
 	InsertChildWorkflowRun(ctx context.Context, arg sqlc.InsertChildWorkflowRunParams) (sqlc.WorkflowRun, error)
 	GetChildWorkflowRun(ctx context.Context, arg sqlc.GetChildWorkflowRunParams) (sqlc.WorkflowRun, error)

@@ -406,6 +406,24 @@ describe('the fake server’s scope rules (IMM-3225, as server/workflow_steps.go
 		expect(server.state().steps).toHaveLength(6);
 	});
 
+	it('IMM-3240: refuses a create or a move past 4 bodies deep, counting the moved step’s own body', async () => {
+		const server = fresh();
+		let parent = 'fe';
+		const chain: string[] = [];
+		for (const name of ['F2', 'F3', 'F4']) {
+			parent = (await server.steps.create({ name, kind: 'for_each', parent_step_id: parent })).id;
+			chain.push(parent);
+		}
+		const deep = 'for-each bodies nest at most 4 deep';
+		await server.steps.create({ name: 'Leaf', parent_step_id: parent });
+		const f5 = await server.steps.create({ name: 'F5', kind: 'for_each', parent_step_id: parent });
+		await refused(server.steps.create({ name: 'Too deep', parent_step_id: f5.id }), deep);
+		const mover = await server.steps.create({ name: 'Mover', kind: 'for_each' });
+		await server.steps.create({ name: 'Mover body', parent_step_id: mover.id });
+		await refused(server.steps.patch(mover.id, { parent_step_id: chain[2] }), deep);
+		expect((await server.steps.patch(mover.id, { parent_step_id: chain[1] })).parent_step_id).toBe(chain[1]);
+	});
+
 	it('refuses a move into itself or its own body, and a call on a for-each with a body', async () => {
 		const server = fresh();
 		const inner = await server.steps.create({ name: 'Inner', kind: 'for_each', parent_step_id: 'fe' });

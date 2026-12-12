@@ -9,6 +9,7 @@ import { inv } from '$lib/testing/invitationFixtures';
 import type { Session, SessionDetail, Me, Project } from '$lib/api';
 
 import { ApiError, projectAccess } from '$lib/api';
+import { workflowRunsRegistry } from '$lib/api/workflowRuns';
 
 const api = vi.hoisted(() => ({
 	getMe: vi.fn(),
@@ -46,11 +47,11 @@ vi.mock('$lib/api', async (importOriginal) => {
 	// IMM-3242: the real projectAccess unless a test narrows it.
 	return { ...actual, ...api, projectAccess: vi.fn(actual.projectAccess) };
 });
-// IMM-3242: the + menu's Run workflow lists one workflow.
-vi.mock('$lib/api/workflowRuns', async (importOriginal) => ({
-	...(await importOriginal<typeof import('$lib/api/workflowRuns')>()),
-	workflowRunsRegistry: vi.fn(() => ({ workflows: vi.fn(async () => [{ id: 'w-1', name: 'Issue flow', inputs: [] }]), page: vi.fn(), get: vi.fn() }))
-}));
+// IMM-3240: the real workflowRunsRegistry unless a describe block narrows it (the + menu's Run workflow block does).
+vi.mock('$lib/api/workflowRuns', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('$lib/api/workflowRuns')>();
+	return { ...actual, workflowRunsRegistry: vi.fn(actual.workflowRunsRegistry) };
+});
 
 import Harness from '$lib/testing/DashboardHarness.svelte';
 import { orgSelection } from '$lib/orgSelection.svelte';
@@ -1608,6 +1609,15 @@ describe('the + menu’s Run workflow: the Permission mode choice (IMM-3242)', (
 	beforeEach(async () => {
 		const actual = await vi.importActual<typeof import('$lib/api')>('$lib/api');
 		vi.mocked(projectAccess).mockImplementation(actual.projectAccess);
+		// IMM-3242: Run workflow lists one workflow; IMM-3240: in this block only.
+		vi.mocked(workflowRunsRegistry).mockImplementation(
+			() => ({ workflows: vi.fn(async () => [{ id: 'w-1', name: 'Issue flow', inputs: [] }]), page: vi.fn(), get: vi.fn() }) as unknown as ReturnType<typeof workflowRunsRegistry>
+		);
+	});
+
+	afterEach(async () => {
+		const actual = await vi.importActual<typeof import('$lib/api/workflowRuns')>('$lib/api/workflowRuns');
+		vi.mocked(workflowRunsRegistry).mockImplementation(actual.workflowRunsRegistry);
 	});
 
 	it('offers Auto and Auto-accept edits to a Contributor, who holds PermissionRules: Create', async () => {

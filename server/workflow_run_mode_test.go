@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"testing"
@@ -161,9 +162,11 @@ func TestRunPermissionModeReachesEveryStepSessionOfTheTree(t *testing.T) {
 		{"for-each", each, splitWith([]string{"a", "b"}, answers(nil)), PermissionModeAcceptEdits, 0},
 		{"for-each body", bodyFlow(2), splitWith([]string{"a", "b"}, answers(nil)), PermissionModeAuto, 0},
 		{"inherit", sub, answers(nil), "", 4},
-		// A personal token's run that named no mode stores ask (IMM-3242),
-		// and its children copy it, so none of their steps inherits Auto.
-		{"personal token ask", sub, answers(nil), PermissionModeAsk, 4},
+		// Ask set on the row, as a personal token's start with no mode
+		// stores it (IMM-3242): the children copy it, so none of their steps
+		// inherits Auto. TestPersonalTokenStartLaunchesChildStepsInAsk starts
+		// through api.Start.
+		{"ask on the row", sub, answers(nil), PermissionModeAsk, 4},
 	} {
 		f := newNoticeFix(t, c.script)
 		id := f.insertSnap(c.snap, map[string]string{"repo": "huddle"}, RunPending)
@@ -331,5 +334,74 @@ func TestStartStepStartsTheSessionInTheRunsMode(t *testing.T) {
 	want := testSub + "|permission_mode|set|conversation " + uuidString(id) + ": ask -> accept_edits"
 	if audits := rig.modeAudits(); len(audits) != 1 || audits[0] != want {
 		t.Errorf("audits %v, want [%q]", audits, want)
+	}
+}
+
+// engineRunStore is modeRunStore whose Insert also puts the run, with the
+// snapshot it reads, in a noticeFix's engine store, so api.Start hands the run
+// to that engine as the real store and engine do (IMM-3240).
+type engineRunStore struct {
+	modeRunStore
+	f    *noticeFix
+	snap WorkflowRunSnapshot
+}
+
+func (s *engineRunStore) Snapshot(context.Context, pgtype.UUID, pgtype.UUID) (WorkflowRunSnapshot, error) {
+	return s.snap, nil
+}
+
+func (s *engineRunStore) Insert(ctx context.Context, in insertRunIn) (sqlc.WorkflowRun, error) {
+	r, err := s.modeRunStore.Insert(ctx, in)
+	if err != nil {
+		return r, err
+	}
+	raw, _ := json.Marshal(in.Snapshot)
+	inputs, _ := json.Marshal(in.Inputs)
+	s.f.store.mu.Lock()
+	defer s.f.store.mu.Unlock()
+	s.f.store.runs[in.ID] = &sqlc.WorkflowRun{ID: in.ID, Status: RunPending, Snapshot: raw, Inputs: inputs, StartedBy: in.Actor, WorkflowName: in.Snapshot.Name, PermissionMode: r.PermissionMode}
+	return r, nil
+}
+
+// TestPersonalTokenStartLaunchesChildStepsInAsk: a run started through
+// api.Start with a personal token and no mode (IMM-3242) launches every step
+// session in Ask, the sub-workflow's child run's included, and the child row
+// stores ask (IMM-3240). Kills: storing "" for a personal token (the launches
+// read the inherited default); not copying the mode to a child run.
+func TestPersonalTokenStartLaunchesChildStepsInAsk(t *testing.T) {
+	t.Parallel()
+	sub, _ := parentAndChild()
+	f := newNoticeFix(t, answers(nil))
+	store := &engineRunStore{f: f, snap: sub}
+	api := NewWorkflowRunAPI(nil, nil).WithRunner(f.eng)
+	api.store = store
+	api.WithPermissionCheck(func(context.Context, string, pgtype.UUID, Permission) bool { return true })
+	sctx := noteRequestSession(context.Background(), &Session{UserID: testSub})
+	in := &StartWorkflowRunInput{ProjectID: "a0000000-0000-4000-8000-000000000001"}
+	in.Body.WorkflowID = in.ProjectID
+	out, err := api.Start(notePersonalToken(sctx, &PersonalToken{User: testSub}), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.eng.Wait()
+	id := mustUUID(t, out.Body.Run.ID)
+	if r := f.status(id); r.Status != RunFinished {
+		t.Fatalf("run is %s: %s", r.Status, r.Error)
+	}
+	kids := f.childrenOf(id)
+	if len(kids) != 1 {
+		t.Fatalf("%d child runs, want 1", len(kids))
+	}
+	if k := kids[0].PermissionMode; k.String != PermissionModeAsk || !k.Valid {
+		t.Errorf("child run's mode %+v, want ask", k)
+	}
+	modes := f.launchModes()
+	if _, ok := modes["flow: C1"]; !ok || len(modes) != 4 {
+		t.Fatalf("launches %v, want the four steps with the child's C1", modes)
+	}
+	for title, m := range modes {
+		if m != PermissionModeAsk {
+			t.Errorf("step %q launched in %q, want ask", title, m)
+		}
 	}
 }

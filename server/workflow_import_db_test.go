@@ -192,7 +192,7 @@ func TestWorkflowImportOverPostgres(t *testing.T) {
 		t.Fatalf("bodies export differs:\n%s", got)
 	}
 	bg, err := pgWorkflowStore{pool: pool, Queries: q}.Graph(ctx, orgID, mustUUID(t, bw.ID))
-	if err != nil || len(bg.Steps) != 9 {
+	if err != nil || len(bg.Steps) != 10 {
 		t.Fatalf("bodies graph: %d steps, %v", len(bg.Steps), err)
 	}
 	bparent := map[string]pgtype.UUID{}

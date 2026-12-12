@@ -16,7 +16,10 @@ import (
 // bodiesFixture is the export of bodiesRows: a top-level group, a call-form
 // for-each, and a for-each whose body holds a Repeat, an approval gate, a
 // group of its own and a nested for-each with a body. The gate, the nested
-// for-each and its body step yield (IMM-3222).
+// for-each and its body step yield (IMM-3222). A body step carries a skill,
+// a profile, a canvas place and output fields, the gate shows one of them, and
+// a body Workflow step has inputs (IMM-3240), so every field a step can have
+// is written inside a body.
 const bodiesFixture = `version: 1
 name: Bodies
 groups:
@@ -41,7 +44,16 @@ steps:
       - key: plan
         name: Plan
         prompt: Plan {{item.id}}.
+        skill: triage
+        profile: coder
+        canvas:
+          x: 40
+          "y": 80
         group: inner
+        output_fields:
+          - name: summary
+            label: Summary
+            type: text
         next: check
       - key: check
         name: Check
@@ -56,6 +68,8 @@ steps:
         name: Approve
         kind: approval
         prompt: Ship {{item.id}}?
+        show:
+          - steps.plan.output.summary
         yield: true
         answers:
           - key: "yes"
@@ -74,6 +88,13 @@ steps:
             name: Part
             prompt: Do {{item}}.
             yield: true
+            next: implement
+          - key: implement
+            name: Implement
+            kind: sub_workflow
+            workflow: Helper
+            inputs:
+              issue: '{{item}}'
     next: [call_each, wrap_up]
   - key: call_each
     name: Call each
@@ -107,21 +128,28 @@ func bodiesRows() (sqlc.Workflow, []stepRow, []sqlc.WorkflowStepLink, map[pgtype
 	each.ListPath, each.Concurrency, each.GroupID = "steps.split.output.issues", 2, yid(90)
 	plan := row(20, "Plan", kindPrompt, "Plan {{item.id}}.", 11)
 	plan.GroupID = yid(91)
+	plan.SkillName, plan.ProfileName = "triage", "coder"
+	plan.CanvasX, plan.CanvasY = pgtype.Float8{Float64: 40, Valid: true}, pgtype.Float8{Float64: 80, Valid: true}
+	plan.OutputFields = outputFieldsJSON([]OutputField{{Name: "summary", Label: "Summary", Type: fieldText}})
 	check := row(21, "Check", kindPrompt, "Check.", 11)
 	check.GroupID = yid(91)
 	check.Answers = []sqlc.WorkflowStepAnswer{{ID: yid(40), Label: "Done"}}
 	approve := row(22, "Approve", kindApproval, "Ship {{item.id}}?", 11)
 	approve.Answers = []sqlc.WorkflowStepAnswer{{ID: yid(41), Label: "Yes"}, {ID: yid(42), Label: "No"}}
 	approve.Yield = true
+	approve.ShowOutputs = showOutputsJSON([]string{"steps.plan.output.summary"})
 	part := row(24, "Each part", kindForEach, "", 11)
 	part.ListPath, part.Yield = "steps.split.output.issues", true
 	inner := row(30, "Part", kindPrompt, "Do {{item}}.", 24)
 	inner.Yield = true
+	impl := row(31, "Implement", kindSubWorkflow, "", 24)
+	impl.CallWorkflowID = yid(2)
+	impl.InputMap = inputMapJSON(map[string]string{"issue": "{{item}}"})
 	call := row(12, "Call each", kindForEach, "", 0)
 	call.CallWorkflowID, call.ListPath = yid(2), "steps.split.output.issues"
 	call.InputMap = inputMapJSON(map[string]string{"issue": "{{item}}"})
 	wrap := row(13, "Wrap up", kindJoin, "", 0)
-	steps := []stepRow{split, each, plan, check, call, wrap, approve, part, inner}
+	steps := []stepRow{split, each, plan, check, call, wrap, approve, part, inner, impl}
 	links := []sqlc.WorkflowStepLink{
 		{FromStepID: yid(10), ToStepID: yid(11)},
 		{FromStepID: yid(11), ToStepID: yid(12)},
@@ -132,6 +160,7 @@ func bodiesRows() (sqlc.Workflow, []stepRow, []sqlc.WorkflowStepLink, map[pgtype
 		{FromStepID: yid(21), AnswerID: yid(40), ToStepID: yid(22)},
 		{FromStepID: yid(22), AnswerID: yid(41), ToStepID: yid(24)},
 		{FromStepID: yid(22), AnswerID: yid(42)}, // End ends the item
+		{FromStepID: yid(30), ToStepID: yid(31)},
 		// Older rows that cross a scope: left out of the export.
 		{FromStepID: yid(20), AnswerID: pgtype.UUID{}, ToStepID: yid(13)},
 		{FromStepID: yid(30), ToStepID: yid(22)},
@@ -211,17 +240,17 @@ func TestWorkflowImportPlansBodies(t *testing.T) {
 		paths = append(paths, st.Path)
 		ids[st.In.Name] = st.In.ID
 	}
-	if got := strings.Join(names, ","); got != "Split,Each issue,Plan,Check,Approve,Each part,Part,Call each,Wrap up" {
+	if got := strings.Join(names, ","); got != "Split,Each issue,Plan,Check,Approve,Each part,Part,Implement,Call each,Wrap up" {
 		t.Fatalf("order %s", got)
 	}
-	if got := strings.Join(paths, ","); got != "steps[0],steps[1],steps[1].steps[0],steps[1].steps[1],steps[1].steps[2],steps[1].steps[3],steps[1].steps[3].steps[0],steps[2],steps[3]" {
+	if got := strings.Join(paths, ","); got != "steps[0],steps[1],steps[1].steps[0],steps[1].steps[1],steps[1].steps[2],steps[1].steps[3],steps[1].steps[3].steps[0],steps[1].steps[3].steps[1],steps[2],steps[3]" {
 		t.Fatalf("paths %s", got)
 	}
 	parent := map[string]pgtype.UUID{}
 	for _, st := range plan.Steps {
 		parent[st.In.Name] = st.In.Parent
 	}
-	for name, want := range map[string]pgtype.UUID{"Split": {}, "Each issue": {}, "Plan": ids["Each issue"], "Approve": ids["Each issue"], "Each part": ids["Each issue"], "Part": ids["Each part"], "Call each": {}} {
+	for name, want := range map[string]pgtype.UUID{"Split": {}, "Each issue": {}, "Plan": ids["Each issue"], "Approve": ids["Each issue"], "Each part": ids["Each issue"], "Part": ids["Each part"], "Implement": ids["Each part"], "Call each": {}} {
 		if parent[name] != want {
 			t.Errorf("%s parent %v, want %v", name, parent[name], want)
 		}
@@ -254,7 +283,7 @@ func TestWorkflowImportPlanScopesBackstop(t *testing.T) {
 	// refuse first, is refused by checkLinkEnds too.
 	plan.Links = append(plan.Links, importLink{From: plan.Steps[2].In.ID, To: plan.Steps[0].In.ID})
 	// And a body under a for-each that calls a workflow, by checkStepScope.
-	plan.Steps[8].In.Parent = plan.Steps[7].In.ID
+	plan.Steps[9].In.Parent = plan.Steps[8].In.ID
 	got := checkPlanScopes(plan)
 	want := map[string]string{"steps[1].steps[0].next": errLinkScope.Error(), "steps[3]": errParentCalls.Error()}
 	for _, p := range got {
@@ -349,5 +378,32 @@ func TestWorkflowImportBodiesThroughTheAPI(t *testing.T) {
 	rig.want(rec, 400)
 	if !strings.Contains(rec.Body.String(), "body.steps[1].steps[2].answers[1].next") || !strings.Contains(rec.Body.String(), "another scope") {
 		t.Fatalf("problem body %s", rec.Body)
+	}
+}
+
+// What an inconsistent row holds that the import would refuse is left out of
+// the export (IMM-3240), so the file imports: a group spanning scopes keeps
+// only the members in the scope of its first member, and a for-each with both
+// body steps and a callee keeps its body.
+func TestWorkflowYAMLExportDropsWhatImportRefuses(t *testing.T) {
+	w := sqlc.Workflow{ID: yid(1), Name: "Mixed"}
+	groups := []sqlc.WorkflowStepGroup{{ID: yid(90), Label: "G", Color: defaultGroupColor}}
+	top := stepRow{WorkflowStep: sqlc.WorkflowStep{ID: yid(10), Name: "Top", Kind: kindPrompt, GroupID: yid(90), Concurrency: 1}}
+	each := stepRow{WorkflowStep: sqlc.WorkflowStep{ID: yid(11), Name: "Each", Kind: kindForEach, ListPath: "steps.top.output.l", CallWorkflowID: yid(2), InputMap: inputMapJSON(map[string]string{"a": "{{item}}"}), GroupID: yid(90), Concurrency: 1}}
+	inner := stepRow{WorkflowStep: sqlc.WorkflowStep{ID: yid(20), Name: "Inner", Kind: kindPrompt, ParentStepID: yid(11), GroupID: yid(90), Concurrency: 1}}
+	got, err := ExportWorkflowYAML(w, []stepRow{top, each, inner}, nil, map[pgtype.UUID]string{yid(2): "Helper"}, groups)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, probs := ImportWorkflowYAML(got)
+	if len(probs) > 0 {
+		t.Fatalf("import refused the export: %v\n%s", probs, got)
+	}
+	e := doc.Steps[1]
+	if doc.Steps[0].Group != "g" || e.Group != "g" || e.Steps[0].Group != "" {
+		t.Errorf("groups: top %q, each %q, inner %q; want the body member dropped", doc.Steps[0].Group, e.Group, e.Steps[0].Group)
+	}
+	if e.Workflow != "" || len(e.Inputs) > 0 || len(e.Steps) != 1 {
+		t.Errorf("for-each kept workflow %q inputs %v with %d body steps", e.Workflow, e.Inputs, len(e.Steps))
 	}
 }
