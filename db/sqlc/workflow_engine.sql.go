@@ -306,6 +306,20 @@ func (q *Queries) GetWorkflowRunForEngine(ctx context.Context, id pgtype.UUID) (
 	return i, err
 }
 
+const getWorkflowRunStepScope = `-- name: GetWorkflowRunStepScope :one
+SELECT scope FROM workflow_run_steps WHERE id = $1
+`
+
+// The frozen outer scope of the execution that started a body child run
+// (IMM-3221, ADR 0006 section 3.4): read once when the child's walk begins, so a
+// restart sees the values the for-each froze, never recomputed ones.
+func (q *Queries) GetWorkflowRunStepScope(ctx context.Context, id pgtype.UUID) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getWorkflowRunStepScope, id)
+	var scope []byte
+	err := row.Scan(&scope)
+	return scope, err
+}
+
 const insertChildWorkflowRun = `-- name: InsertChildWorkflowRun :one
 INSERT INTO workflow_runs (id, project_id, workflow_id, workflow_name, inputs, snapshot, started_by,
     parent_run_id, parent_step_execution_id, root_run_id, depth, item_index, item)
@@ -538,9 +552,9 @@ func (q *Queries) InsertWaitingWorkflowRunStep(ctx context.Context, arg InsertWa
 }
 
 const insertWorkflowRunStep = `-- name: InsertWorkflowRunStep :one
-INSERT INTO workflow_run_steps (id, run_id, seq, step_id, step_name, status, session_id, started_at, branch, step_kind)
-SELECT $1, r.id, $2, $3, $4, 'running', $5, now(), $6, COALESCE(NULLIF($7::text, ''), 'prompt')
-FROM workflow_runs r WHERE r.id = $8 AND r.status IN ('pending', 'running', 'waiting')
+INSERT INTO workflow_run_steps (id, run_id, seq, step_id, step_name, status, session_id, started_at, branch, step_kind, scope)
+SELECT $1, r.id, $2, $3, $4, 'running', $5, now(), $6, COALESCE(NULLIF($7::text, ''), 'prompt'), $8::jsonb
+FROM workflow_runs r WHERE r.id = $9 AND r.status IN ('pending', 'running', 'waiting')
 ON CONFLICT (run_id, seq) DO NOTHING
 RETURNING id, run_id, seq, step_id, step_name, status, answer_id, answer, output, session_id, error, created_at, started_at, finished_at, branch, step_kind, request, answered_by, answered_at, scope
 `
@@ -553,12 +567,15 @@ type InsertWorkflowRunStepParams struct {
 	SessionID pgtype.UUID
 	Branch    string
 	StepKind  string
+	Scope     []byte
 	RunID     pgtype.UUID
 }
 
 // Records the start of one execution. Idempotent per (run, seq): a repeat after
 // a restart is no row (the caller reads the existing one). Only for an open run.
 // branch and step_kind are the execution's place in the run (IMM-3165).
+// scope is a body for-each's frozen outer scope (IMM-3221), written with the
+// row so a restart reads it back; null on every other execution.
 func (q *Queries) InsertWorkflowRunStep(ctx context.Context, arg InsertWorkflowRunStepParams) (WorkflowRunStep, error) {
 	row := q.db.QueryRow(ctx, insertWorkflowRunStep,
 		arg.ID,
@@ -568,6 +585,7 @@ func (q *Queries) InsertWorkflowRunStep(ctx context.Context, arg InsertWorkflowR
 		arg.SessionID,
 		arg.Branch,
 		arg.StepKind,
+		arg.Scope,
 		arg.RunID,
 	)
 	var i WorkflowRunStep

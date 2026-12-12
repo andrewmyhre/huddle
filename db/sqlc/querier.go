@@ -758,6 +758,10 @@ type Querier interface {
 	GetWorkflowRunForEngine(ctx context.Context, id pgtype.UUID) (WorkflowRun, error)
 	// One execution of a run of the project (IMM-3179, the answer route).
 	GetWorkflowRunStepForProject(ctx context.Context, arg GetWorkflowRunStepForProjectParams) (WorkflowRunStep, error)
+	// The frozen outer scope of the execution that started a body child run
+	// (IMM-3221, ADR 0006 section 3.4): read once when the child's walk begins, so a
+	// restart sees the values the for-each froze, never recomputed ones.
+	GetWorkflowRunStepScope(ctx context.Context, id pgtype.UUID) ([]byte, error)
 	GetWorkflowStep(ctx context.Context, arg GetWorkflowStepParams) (WorkflowStep, error)
 	GetWorkflowStepGroup(ctx context.Context, arg GetWorkflowStepGroupParams) (WorkflowStepGroup, error)
 	// Whether the project inherits a server of this name (its organization's or
@@ -867,6 +871,8 @@ type Querier interface {
 	// Records the start of one execution. Idempotent per (run, seq): a repeat after
 	// a restart is no row (the caller reads the existing one). Only for an open run.
 	// branch and step_kind are the execution's place in the run (IMM-3165).
+	// scope is a body for-each's frozen outer scope (IMM-3221), written with the
+	// row so a restart reads it back; null on every other execution.
 	InsertWorkflowRunStep(ctx context.Context, arg InsertWorkflowRunStepParams) (WorkflowRunStep, error)
 	// Appends the step after the last one. No rows: no such workflow in the
 	// organization. A name the workflow already has (ignoring case) is a unique

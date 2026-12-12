@@ -64,11 +64,19 @@ SELECT * FROM workflow_run_steps WHERE run_id = sqlc.arg(run_id) ORDER BY seq;
 -- Records the start of one execution. Idempotent per (run, seq): a repeat after
 -- a restart is no row (the caller reads the existing one). Only for an open run.
 -- branch and step_kind are the execution's place in the run (IMM-3165).
-INSERT INTO workflow_run_steps (id, run_id, seq, step_id, step_name, status, session_id, started_at, branch, step_kind)
-SELECT sqlc.arg(id), r.id, sqlc.arg(seq), sqlc.arg(step_id), sqlc.arg(step_name), 'running', sqlc.arg(session_id), now(), sqlc.arg(branch), COALESCE(NULLIF(sqlc.arg(step_kind)::text, ''), 'prompt')
+-- scope is a body for-each's frozen outer scope (IMM-3221), written with the
+-- row so a restart reads it back; null on every other execution.
+INSERT INTO workflow_run_steps (id, run_id, seq, step_id, step_name, status, session_id, started_at, branch, step_kind, scope)
+SELECT sqlc.arg(id), r.id, sqlc.arg(seq), sqlc.arg(step_id), sqlc.arg(step_name), 'running', sqlc.arg(session_id), now(), sqlc.arg(branch), COALESCE(NULLIF(sqlc.arg(step_kind)::text, ''), 'prompt'), sqlc.narg(scope)::jsonb
 FROM workflow_runs r WHERE r.id = sqlc.arg(run_id) AND r.status IN ('pending', 'running', 'waiting')
 ON CONFLICT (run_id, seq) DO NOTHING
 RETURNING *;
+
+-- name: GetWorkflowRunStepScope :one
+-- The frozen outer scope of the execution that started a body child run
+-- (IMM-3221, ADR 0006 section 3.4): read once when the child's walk begins, so a
+-- restart sees the values the for-each froze, never recomputed ones.
+SELECT scope FROM workflow_run_steps WHERE id = sqlc.arg(id);
 
 -- name: InsertSettledWorkflowRunStep :one
 -- A join: no session and no waiting, so its row is written already ended (a
