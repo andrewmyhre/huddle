@@ -51,6 +51,9 @@ type Body = Partial<StepFields> & { position?: number; group_id?: string | null 
  * message; else a pending run; `cancel` of a live run
  * (pending, running, waiting) cancels it, of an ended one is a 409. Starts and cancels are in `calls` as
  * ['run-start', workflowID, inputs] and ['run-cancel', runID]; `setRunStatus` moves a run as the engine would.
+ * IMM-3236: `start` takes `opts.permissionMode` as server/workflow_runs.go checkRunPermissionMode does (a 422 in its words
+ * for a mode other than ask, accept_edits or auto, before the inputs); the run reads it as `permission_mode`, null when
+ * absent (inherit), and a start naming one is in `calls` as ['run-start', workflowID, inputs, mode].
  * IMM-3230: approval steps as server/workflow_gates.go checks them: at least one answer (422 on a create or patch that
  * leaves none), no field called comment and no field naming an answer, and `show_outputs` (theirs alone) at most 10
  * paths, each steps.<step>.output or a field of it, none twice (null is none on a create, a 422 on a patch); a gate's
@@ -487,8 +490,10 @@ export function workflowStepsServer(
 		};
 	}
 	const runsApi = {
-		async start(workflowID: string, given: Record<string, string> = {}) {
-			write(['run-start', workflowID, given]);
+		async start(workflowID: string, given: Record<string, string> = {}, opts: { permissionMode?: string } = {}) {
+			const mode = opts.permissionMode;
+			write(mode === undefined ? ['run-start', workflowID, given] : ['run-start', workflowID, given, mode]);
+			if (mode !== undefined && !['ask', 'accept_edits', 'auto'].includes(mode)) throw refuse('permission_mode must be ask, accept_edits or auto');
 			// As server/workflow_runs.go Start: the blocking warnings (no_steps, no_exit), then cleanRunInputs. IMM-3229: bodies
 			// run since IMM-3220, so a workflow with one starts.
 			const blocking = new Set([...(steps.size === 0 ? ['no_steps'] : []), ...reachWarnings().filter((w) => w.kind === 'no_exit').map((w) => w.kind)]);
@@ -503,7 +508,7 @@ export function workflowStepsServer(
 			const missing = declared.filter((i) => i.required && (given[i.name] ?? '').trim() === '').map((i) => i.name);
 			if (missing.length > 0) throw refuse(`required inputs are missing: ${missing.join(', ')}`);
 			const snapshot = { workflow_id: workflowID, name: workflow?.name ?? '', description: '', inputs: declared, ...scopeSnapshot(null) };
-			const run = { id: uuid(), workflow_id: workflowID, status: 'pending', inputs: given, steps: [], children: [], snapshot, created_at: new Date().toISOString(), waiting_gates: 0 } as unknown as WorkflowRunDetail;
+			const run = { id: uuid(), workflow_id: workflowID, status: 'pending', inputs: given, steps: [], children: [], snapshot, created_at: new Date().toISOString(), waiting_gates: 0, permission_mode: mode ?? null } as unknown as WorkflowRunDetail;
 			runs.set(run.id, run);
 			return clone(run);
 		},

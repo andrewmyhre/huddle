@@ -47,6 +47,15 @@ describe('the workflow runs registry client (IMM-3034)', () => {
 		expect(await a.seen[1].json()).toEqual({ workflow_id: W });
 	});
 
+	it('sends permission_mode only when one is given (IMM-3236)', async () => {
+		const a = answering(json(200, { run: { id: R, permission_mode: 'auto' } }));
+		const reg = workflowRunsRegistry('p', a.client);
+		expect((await reg.start(W, {}, { permissionMode: 'auto' })).permission_mode).toBe('auto');
+		await reg.start(W, {}, {});
+		expect(await a.seen[0].json()).toEqual({ workflow_id: W, inputs: {}, permission_mode: 'auto' });
+		expect(await a.seen[1].json()).toEqual({ workflow_id: W, inputs: {} });
+	});
+
 	it.each([403, 404, 409, 422, 500])('throws an ApiError carrying the status for a %i, on every call', async (status) => {
 		const a = answering(json(status, { title: 't', detail: 'why' }));
 		const reg = workflowRunsRegistry('p', a.client);

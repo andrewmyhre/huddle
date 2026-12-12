@@ -67,6 +67,9 @@ const (
 	warnBodyStepRef     = "body_step_ref"
 	warnItemOutsideBody = "item_outside_body"
 	warnDeepBody        = "deep_body"
+	// IMM-3241: a body step reads a step of its own body, of the same name as
+	// an outer step, before that body step has run.
+	warnReadBeforeRun = "read_before_run"
 )
 
 // Step kinds (workflow_steps.kind). An empty kind in the checker is a prompt.
@@ -118,7 +121,7 @@ type graphLink struct{ From, Answer, To string }
 
 // GraphWarning is one thing worth a second look in a workflow's graph.
 type GraphWarning struct {
-	Kind    string `json:"kind" enum:"no_steps,unreachable,no_exit,missing_workflow,no_list_path,join_single_branch,join_without_split,joins_disagree,unknown_step_ref,ambiguous_step_ref,missing_input,undeclared_input,unknown_field,not_a_list,gate_without_answers,missing_output_source,cross_scope_link,empty_body,body_and_call,body_step_ref,item_outside_body,deep_body,variable_not_upstream,unknown_variable" doc:"no_steps: the workflow has no step. unreachable: no path from the first step reaches the step. no_exit: no path from the step reaches an output that ends the run (a loop with no way out). An unlinked output ends the run, so there is no dead-end warning. missing_workflow: a sub-workflow step has no called workflow (never set, or deleted). no_list_path: a for-each step has no list path, or a top-level for-each runs over item.<path>. join_single_branch: only one branch of a split upstream can reach the join, so it waits for nothing. join_without_split: no split is upstream of the join, so it passes through. joins_disagree: the branches of one split can reach different joins. unknown_step_ref: an input mapping or list path names a step that is not in the workflow. ambiguous_step_ref: it names a step name two steps share. missing_input: a required input of the called workflow has no mapping. undeclared_input: the mapping names an input the called workflow does not declare. unknown_field: an input mapping or list path reads a field a prompt step does not declare (a step with free output is not checked). not_a_list: a for-each list path names a declared field that is not a list. gate_without_answers: an approval step declares no answer for the person to choose. An approval step's message and shown outputs are checked for unknown_step_ref, ambiguous_step_ref and unknown_field too. missing_output_source: a declared output of the workflow is taken from a step or field that is gone, or that has changed type; the output is empty in a run until it is chosen again. For-each bodies: unreachable, no_exit, the join warnings and the references are checked per scope (the top level, and each body from its first step). cross_scope_link: a link joins steps in different scopes. empty_body: a for-each has neither body steps nor a called workflow (the workflow it called may have been deleted). body_and_call: a for-each has both. body_step_ref: a template names a step inside a for-each body it is not in, or a variable a step in such a body promotes (IMM-3233), which resolves empty. item_outside_body: a top-level template uses item.<path> or item_index (a top-level for-each over item.<path> is no_list_path). deep_body: bodies nest more than 4 deep. variable_not_upstream: a step reads a variable (IMM-3233) whose promoting step is not upstream of it (no path of links leads from that step to the reader, or to the for-each whose body holds it), so the value is empty when it runs; not_a_list also covers a for-each that runs over a variable that is not a list, or over an input. unknown_variable: a template's {{name}}, a for-each's list path or a gate's shown output names a bare name that is neither an input of the workflow nor a variable a step promotes (a typo, or a variable whose step was deleted or un-promoted); a prompt keeps it as written, and anything else reads it as empty. The blocking kinds, which refuse a run, are no_steps, no_exit, missing_workflow, no_list_path, missing_input, undeclared_input, gate_without_answers, cross_scope_link, empty_body and body_and_call."`
+	Kind    string `json:"kind" enum:"no_steps,unreachable,no_exit,missing_workflow,no_list_path,join_single_branch,join_without_split,joins_disagree,unknown_step_ref,ambiguous_step_ref,missing_input,undeclared_input,unknown_field,not_a_list,gate_without_answers,missing_output_source,cross_scope_link,empty_body,body_and_call,body_step_ref,item_outside_body,deep_body,read_before_run,variable_not_upstream,unknown_variable" doc:"no_steps: the workflow has no step. unreachable: no path from the first step reaches the step. no_exit: no path from the step reaches an output that ends the run (a loop with no way out). An unlinked output ends the run, so there is no dead-end warning. missing_workflow: a sub-workflow step has no called workflow (never set, or deleted). no_list_path: a for-each step has no list path, or a top-level for-each runs over item.<path>. join_single_branch: only one branch of a split upstream can reach the join, so it waits for nothing. join_without_split: no split is upstream of the join, so it passes through. joins_disagree: the branches of one split can reach different joins. unknown_step_ref: an input mapping or list path names a step that is not in the workflow. ambiguous_step_ref: it names a step name two steps share. missing_input: a required input of the called workflow has no mapping. undeclared_input: the mapping names an input the called workflow does not declare. unknown_field: an input mapping or list path reads a field a prompt step does not declare (a step with free output is not checked). not_a_list: a for-each list path names a declared field that is not a list. gate_without_answers: an approval step declares no answer for the person to choose. An approval step's message and shown outputs are checked for unknown_step_ref, ambiguous_step_ref and unknown_field too. missing_output_source: a declared output of the workflow is taken from a step or field that is gone, or that has changed type; the output is empty in a run until it is chosen again. For-each bodies: unreachable, no_exit, the join warnings and the references are checked per scope (the top level, and each body from its first step). cross_scope_link: a link joins steps in different scopes. empty_body: a for-each has neither body steps nor a called workflow (the workflow it called may have been deleted). body_and_call: a for-each has both. body_step_ref: a template names a step inside a for-each body it is not in, or a variable a step in such a body promotes (IMM-3233), which resolves empty. item_outside_body: a top-level template uses item.<path> or item_index (a top-level for-each over item.<path> is no_list_path). deep_body: bodies nest more than 4 deep. variable_not_upstream: a step reads a variable (IMM-3233) whose promoting step is not upstream of it (no path of links leads from that step to the reader, or to the for-each whose body holds it), so the value is empty when it runs; not_a_list also covers a for-each that runs over a variable that is not a list, or over an input. unknown_variable: a template's {{name}}, a for-each's list path or a gate's shown output names a bare name that is neither an input of the workflow nor a variable a step promotes (a typo, or a variable whose step was deleted or un-promoted); a prompt keeps it as written, and anything else reads it as empty. The blocking kinds, which refuse a run, are no_steps, no_exit, missing_workflow, no_list_path, missing_input, undeclared_input, gate_without_answers, cross_scope_link, empty_body and body_and_call."`
 	StepID  string `json:"step_id,omitempty" required:"false" format:"uuid" doc:"The step the warning is about; absent for no_steps."`
 	Message string `json:"message" doc:"A sentence a person can read."`
 }
@@ -137,6 +140,12 @@ func validateGraph(steps []graphStep, links []graphLink, inputs []WorkflowDeclar
 		return []GraphWarning{{Kind: warnNoSteps, Message: "the workflow has no steps"}}
 	}
 	sc := newGraphScopes(steps)
+	sc.next = map[string][]string{}
+	for _, l := range links {
+		if from, ok := sc.parentOf[l.From]; ok && l.To != "" && from == sc.parentOf[l.To] {
+			sc.next[l.From] = append(sc.next[l.From], l.To)
+		}
+	}
 	var flow, joins []GraphWarning
 	for _, parent := range sc.order {
 		var sub []graphStep
@@ -322,6 +331,9 @@ type graphScopes struct {
 	slugs    map[string]map[string]int
 	bySlug   map[string]map[string]graphStep
 	anywhere map[string]int
+	// next lists the steps each step links to in its own scope (IMM-3241), for
+	// runsBefore.
+	next map[string][]string
 }
 
 func newGraphScopes(steps []graphStep) graphScopes {
@@ -391,12 +403,60 @@ func (sc graphScopes) depth(id string) int {
 	return d
 }
 
+// runsBefore is true when a path of links leads from step from to step to in
+// their scope, so from can have run when to starts (IMM-3241). A step runs
+// before itself only on a loop back to it.
+func (sc graphScopes) runsBefore(from, to string) bool {
+	seen := map[string]bool{}
+	for stack := append([]string(nil), sc.next[from]...); len(stack) > 0; {
+		at := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if at == to {
+			return true
+		}
+		if !seen[at] {
+			seen[at] = true
+			stack = append(stack, sc.next[at]...)
+		}
+	}
+	return false
+}
+
+// readBeforeRun is true when step s, in a body, names t, a body step it sees
+// whose name an enclosing scope's step also carries, and t cannot have run by
+// the time s reads it (IMM-3241): the body's own name hides the outer step,
+// and an item run resolves a body step that has not run yet to empty, not to
+// the outer value. When t is in an enclosing body, the reader is the nested
+// for-each of that body that s is in, which freezes its scope as it starts.
+// Reading a later step is not flagged otherwise, as at the top level.
+func (sc graphScopes) readBeforeRun(s, t graphStep) bool {
+	if s.Parent == "" || t.Parent == "" {
+		return false
+	}
+	reader, seen := s.ID, map[string]bool{}
+	for sc.parentOf[reader] != t.Parent {
+		if seen[reader] || sc.parentOf[reader] == "" {
+			return false
+		}
+		seen[reader] = true
+		reader = sc.parentOf[reader]
+	}
+	if _, n, _ := sc.lookup(sc.parentOf[t.Parent], stepSlugOf(t.Name)); n == 0 {
+		return false
+	}
+	return !sc.runsBefore(t.ID, reader)
+}
+
 // refWarning is the warning, if any, for a template of step s naming the step
 // slug (IMM-3218): unknown_step_ref, ambiguous_step_ref, or body_step_ref when
-// the name is only in a body s cannot see into.
+// the name is only in a body s cannot see into; read_before_run (IMM-3241)
+// when it names a body step that hides an outer one and has not run yet.
 func (sc graphScopes) refWarning(s graphStep, slug string) (GraphWarning, bool) {
-	_, n, inBody := sc.lookup(s.Parent, slug)
+	t, n, inBody := sc.lookup(s.Parent, slug)
 	switch {
+	case n == 1 && sc.readBeforeRun(s, t):
+		return GraphWarning{Kind: warnReadBeforeRun, StepID: s.ID,
+			Message: "step " + quote(s.Name) + " refers to " + quote(slug) + ", the step of that name in its for-each body, which has not run yet when it is read, so the value is empty, not the outer step's: rename one of them"}, true
 	case n == 1:
 		return GraphWarning{}, false
 	case n > 1:

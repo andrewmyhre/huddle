@@ -1,6 +1,9 @@
 <script lang="ts" module>
-	/** A project the viewer may run workflows in: what the dialog and the run's page link need. */
-	export type RunnableProject = { id: string; name: string; slug: string; organization_slug?: string };
+	/**
+	 * A project the viewer may run workflows in: what the dialog and the run's page link need. IMM-3236: `canReadMode`
+	 * (PermissionRules: Read) and `canChooseMode` (PermissionRules: Create) feed the run form's Permission mode choice.
+	 */
+	export type RunnableProject = { id: string; name: string; slug: string; organization_slug?: string; canReadMode?: boolean; canChooseMode?: boolean };
 </script>
 
 <script lang="ts">

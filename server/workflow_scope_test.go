@@ -99,6 +99,30 @@ func TestValidateGraphScopes(t *testing.T) {
 			[]graphStep{split, each("f", "Each", "", "steps.split.output.issues"), called(each("g", "Tags", "f", "item.id"))}, topLinks, "not_a_list/g"},
 		{"an item of a text list is not checked",
 			[]graphStep{split, each("f", "Each", "", "steps.split.output.names"), called(each("g", "Tags", "f", "item.nope"))}, topLinks, ""},
+		// IMM-3241: read_before_run.
+		{"a body step reads its body's same-named step before it runs",
+			[]graphStep{split, each("f", "Each", "", "steps.split.output.issues"), sub("u", "Use", "f", map[string]string{"x": "{{steps.split.answer}}"}), bstep("p", "Split", "", "f")},
+			append(topLinks, graphLink{"u", "", "p"}), "read_before_run/u"},
+		{"a body step reads its own name, which hides an outer step",
+			[]graphStep{split, each("f", "Each", "", "steps.split.output.issues"), sub("u", "Split", "f", map[string]string{"x": "{{steps.split.answer}}"})},
+			topLinks, "read_before_run/u"},
+		{"a body step reads its own name on a loop back to it",
+			[]graphStep{split, each("f", "Each", "", "steps.split.output.issues"), sub("u", "Split", "f", map[string]string{"x": "{{steps.split.answer}}"}), bstep("p", "Check", "", "f")},
+			append(topLinks, graphLink{"u", "", "p"}, graphLink{"p", "a", "u"}), ""},
+		{"a body step reads a later body step no outer step shares a name with",
+			[]graphStep{split, each("f", "Each", "", "steps.split.output.issues"), sub("u", "Use", "f", map[string]string{"x": "{{steps.plan.answer}}"}), bstep("p", "Plan", "", "f")},
+			append(topLinks, graphLink{"u", "", "p"}), ""},
+		{"a top-level step reads a later step",
+			[]graphStep{split, sub("u", "Use", "", map[string]string{"x": "{{steps.later.answer}}"}), bstep("l", "Later", "", "")},
+			[]graphLink{{"s", "", "u"}, {"u", "", "l"}}, ""},
+		{"a nested body reads an enclosing body's same-named step that runs after its for-each",
+			[]graphStep{split, each("f", "Each", "", "steps.split.output.issues"), each("g", "Tags", "f", "item.tags"),
+				sub("u", "Use", "g", map[string]string{"x": "{{steps.split.answer}}"}), bstep("p", "Split", "", "f")},
+			append(topLinks, graphLink{"g", "", "p"}), "read_before_run/u"},
+		{"a nested body reads an enclosing body's same-named step that ran before its for-each",
+			[]graphStep{split, each("f", "Each", "", "steps.split.output.issues"), bstep("p", "Split", "", "f"), each("g", "Tags", "f", "item.tags"),
+				sub("u", "Use", "g", map[string]string{"x": "{{steps.split.answer}}"})},
+			append(topLinks, graphLink{"p", "", "g"}), ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if got := kindsOf(validateGraph(c.steps, c.links, nil)); got != c.want {
@@ -165,7 +189,7 @@ func TestSnapshotWarningsOrder(t *testing.T) {
 func TestBlockingWarningsOfBodies(t *testing.T) {
 	t.Parallel()
 	var all []GraphWarning
-	for _, k := range []string{warnCrossScopeLink, warnEmptyBody, warnBodyAndCall, warnBodyStepRef, warnItemOutsideBody, warnDeepBody} {
+	for _, k := range []string{warnCrossScopeLink, warnEmptyBody, warnBodyAndCall, warnBodyStepRef, warnItemOutsideBody, warnDeepBody, warnReadBeforeRun} {
 		all = append(all, GraphWarning{Kind: k})
 	}
 	if got := kindsOf(blockingWarnings(all)); got != "cross_scope_link/ empty_body/ body_and_call/" {

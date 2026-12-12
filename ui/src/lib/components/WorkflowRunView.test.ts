@@ -80,3 +80,27 @@ describe('the run page of a child run (IMM-3181)', () => {
 		expect(within(rows[1]).getByRole('link').getAttribute('href')).toBe('/p?tab=workflows&run=c2');
 	});
 });
+
+describe('the run page’s permission mode chip (IMM-3236)', () => {
+	it('names a run in Auto', async () => {
+		get.mockResolvedValue({ ...base, id: 'top', workflow_name: 'Deliver', permission_mode: 'auto' });
+		show('top');
+		expect((await screen.findByTestId('run-mode-chip')).textContent).toBe('Permission mode: Auto');
+	});
+
+	it('names a run in Auto-accept edits', async () => {
+		get.mockResolvedValue({ ...base, id: 'top', workflow_name: 'Deliver', permission_mode: 'accept_edits' });
+		show('top');
+		expect((await screen.findByTestId('run-mode-chip')).textContent).toBe('Permission mode: Auto-accept edits');
+	});
+
+	it('shows nothing for Ask or an inherited mode (null)', async () => {
+		for (const permission_mode of ['ask', null]) {
+			get.mockResolvedValue({ ...base, id: 'top', workflow_name: 'Deliver', permission_mode });
+			show('top');
+			await screen.findByRole('heading', { name: 'Deliver' });
+			expect(screen.queryByTestId('run-mode-chip')).toBeNull();
+			cleanup();
+		}
+	});
+});

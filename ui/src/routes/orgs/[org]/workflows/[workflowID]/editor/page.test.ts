@@ -22,7 +22,18 @@ vi.mock('$lib/api', async (importOriginal) => {
 	const actual = (await importOriginal()) as Record<string, unknown>;
 	// IMM-3212: the Run button's projects: none unless a test gives some.
 	// IMM-3214: the agent stream popout's session reads, stubbed per test.
-	return { ...actual, listOrganizations: vi.fn(), getMe: vi.fn(async () => null), listProjects: vi.fn(async () => []), getSession: vi.fn(), listSessionEvents: vi.fn(), listSessionPage: vi.fn(), listRequests: vi.fn() };
+	// IMM-3236: the Run form's project default mode, Ask unless a test says otherwise.
+	return {
+		...actual,
+		listOrganizations: vi.fn(),
+		getMe: vi.fn(async () => null),
+		listProjects: vi.fn(async () => []),
+		getSession: vi.fn(),
+		listSessionEvents: vi.fn(),
+		listSessionPage: vi.fn(),
+		listRequests: vi.fn(),
+		getProjectPermissionMode: vi.fn(async () => ({ mode: 'ask', source: 'default', ownMode: null, inheritedMode: 'ask', inheritedSource: 'default' }))
+	};
 });
 vi.mock('$lib/api/workflows', async (importOriginal) => {
 	const actual = (await importOriginal()) as Record<string, unknown>;
@@ -2762,6 +2773,32 @@ describe('workflow editor page: Run and Stop (IMM-3212)', () => {
 		expect(screen.queryByRole('alertdialog')).toBeNull();
 		expect(server.calls.some((c) => c[0] === 'run-cancel')).toBe(false);
 	}, 10000);
+
+	it('IMM-3236: starts the run in the permission mode picked, and the run bar names it', async () => {
+		const server = setup();
+		render(Page);
+		await fireEvent.click(await runButton());
+		const dialog = within(await screen.findByRole('alertdialog'));
+		await fireEvent.input(dialog.getByLabelText(/Issue/), { target: { value: 'IMM-1' } });
+		const mode = dialog.getByLabelText('Permission mode') as HTMLSelectElement;
+		// A Contributor in Research may read the default and choose Auto.
+		await waitFor(() => expect(mode.options[0].textContent).toBe('Project default (Ask)'));
+		expect([...mode.options].filter((o) => o.disabled)).toEqual([]);
+		await fireEvent.change(mode, { target: { value: 'auto' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Start run' }));
+		await waitFor(() => expect(tools().getByRole('button', { name: 'Stop run' })).toBeTruthy());
+		expect(server.calls.filter((c) => c[0] === 'run-start')).toEqual([['run-start', flow.id, { issue: 'IMM-1' }, 'auto']]);
+		expect(within(screen.getByTestId('editor-run-bar')).getByTestId('run-mode-chip').textContent).toBe('Permission mode: Auto');
+	});
+
+	it('IMM-3236: a run on the project default sends no mode and shows no chip', async () => {
+		const server = setup();
+		render(Page);
+		await startRun();
+		await waitFor(() => expect(tools().getByRole('button', { name: 'Stop run' })).toBeTruthy());
+		expect(server.calls.filter((c) => c[0] === 'run-start')).toEqual([['run-start', flow.id, { issue: 'IMM-1' }]]);
+		expect(screen.queryByTestId('run-mode-chip')).toBeNull();
+	});
 });
 
 describe('workflow editor page: the run on the graph (IMM-3213)', () => {

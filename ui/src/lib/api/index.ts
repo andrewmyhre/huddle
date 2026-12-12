@@ -96,6 +96,10 @@ export type ProjectAccess = {
 	canRunWorkflows: (projectID: string, organizationID?: string) => boolean;
 	/** List and read the project's workflow runs (WorkflowRuns: Read, IMM-3036). */
 	canReadWorkflowRuns: (projectID: string, organizationID?: string) => boolean;
+	/** Read the project's default permission mode and always-allow rules (PermissionRules: Read, IMM-3236). */
+	canReadPermissionRules: (projectID: string, organizationID?: string) => boolean;
+	/** Add always-allow rules (PermissionRules: Create), the right a run started in Auto or Auto-accept edits needs (IMM-3236). */
+	canCreatePermissionRules: (projectID: string, organizationID?: string) => boolean;
 };
 
 /**
@@ -152,6 +156,14 @@ export function projectAccess(me: Me | null): ProjectAccess {
 		canReadWorkflowRuns: (projectID, organizationID) => {
 			const readers = domainsWith(me, PROJECT_WORKFLOW_RUNS_READ_ROLES);
 			return readers.has(projectID) || (organizationID !== undefined && readers.has(organizationDomain(organizationID)));
+		},
+		canReadPermissionRules: (projectID, organizationID) => {
+			const readers = domainsWith(me, PROJECT_PERMISSION_RULES_READ_ROLES);
+			return readers.has(projectID) || (organizationID !== undefined && readers.has(organizationDomain(organizationID)));
+		},
+		canCreatePermissionRules: (projectID, organizationID) => {
+			const creators = domainsWith(me, PROJECT_PERMISSION_RULES_CREATE_ROLES);
+			return creators.has(projectID) || (organizationID !== undefined && creators.has(organizationDomain(organizationID)));
 		}
 	};
 }
@@ -3211,6 +3223,12 @@ export const PROJECT_WORKFLOW_RUN_ROLES = ['Contributor', 'Project Manager', 'Or
 
 /** Every user role with WorkflowRuns: Read (IMM-3036). A test pins it to the role table. */
 export const PROJECT_WORKFLOW_RUNS_READ_ROLES = ['Contributor', 'Project Manager', 'Organization Manager', 'Organization Admin', 'Organization Owner'] as const;
+
+/** Every user role with PermissionRules: Read (IMM-3236): the Contributor and what inherits it. A test pins it to the role table. */
+export const PROJECT_PERMISSION_RULES_READ_ROLES = ['Contributor', 'Project Manager', 'Organization Manager', 'Organization Admin', 'Organization Owner'] as const;
+
+/** Every user role with PermissionRules: Create (IMM-3236): the Contributor and what inherits it. A test pins it to the role table. */
+export const PROJECT_PERMISSION_RULES_CREATE_ROLES = ['Contributor', 'Project Manager', 'Organization Manager', 'Organization Admin', 'Organization Owner'] as const;
 
 /** The catalog: GET /api/v1/admin/images. Each image says whether its tag has a newer build (update_available, IMM-3109). */
 export async function listHarnessCatalog(

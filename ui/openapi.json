@@ -3780,6 +3780,7 @@
               "body_step_ref",
               "item_outside_body",
               "deep_body",
+              "read_before_run",
               "variable_not_upstream",
               "unknown_variable"
             ],

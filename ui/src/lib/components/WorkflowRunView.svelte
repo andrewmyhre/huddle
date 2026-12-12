@@ -9,6 +9,7 @@
 	import WorkflowGateCard from './WorkflowGateCard.svelte';
 	import WorkflowRunBreadcrumb from './WorkflowRunBreadcrumb.svelte';
 	import WorkflowRunItems from './WorkflowRunItems.svelte';
+	import RunModeChip from './RunModeChip.svelte';
 
 	/**
 	 * One run (IMM-3036): its status, the inputs it was given, and each step execution in the order it ran, with
@@ -179,6 +180,8 @@
 		<h2 id="run-heading">{run.workflow_name}</h2>
 		<p>
 			Status: <strong class="status" data-status={run.status}>{run.status === 'waiting' ? 'waiting for approval' : run.status}</strong>
+			<!-- IMM-3236: a run in Auto-accept edits or Auto says so. -->
+			<RunModeChip mode={run.permission_mode} />
 			{#if canRun && live}<button type="button" class="button" onclick={() => ((cancelError = null), (confirming = true))}>Cancel run</button>{/if}
 		</p>
 		<p class="meta">Started by {run.started_by} on {when(run.created_at)}{run.finished_at ? `, ended ${when(run.finished_at)}` : ''}</p>

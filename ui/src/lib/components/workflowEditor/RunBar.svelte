@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { projectWorkflowsHref } from '$lib/routing';
+	import RunModeChip from '$lib/components/RunModeChip.svelte';
 	import { runElapsed, RUN_STATUS_LABEL } from './runGraph';
 	import type { EditorRun } from './run.svelte';
 
@@ -9,6 +10,7 @@
 	 * leaves run mode and lets a live run carry on (the toolbar's Stop still stops it). `changed` says the workflow was
 	 * edited elsewhere since the run started, so some steps may not show their state. With no run (`run` null) it stays
 	 * mounted and empty, so a change of its status is announced.
+	 * IMM-3236: a run in Auto-accept edits or Auto shows that mode as a chip after its status.
 	 */
 	let {
 		run,
@@ -33,6 +35,7 @@
 <div class="run-bar" class:idle={!run} data-testid="editor-run-bar" data-run-status={run?.status}>
 	<span class="status" role="status">{#if run}<span class="dot" aria-hidden="true"></span>Run {status.toLowerCase()}{/if}</span>
 	{#if run}
+		<RunModeChip mode={run.detail.permission_mode} />
 		{#if time}<span class="time" data-testid="run-elapsed" aria-label="Elapsed {time}">{time}</span>{/if}
 		<span class="project">in {run.project.name}</span>
 		<a class="open" href={projectWorkflowsHref(run.project, { run: run.id })}>Open run</a>

@@ -17,10 +17,13 @@ describe('runnableProjects (IMM-3212)', () => {
 	it('keeps the organization’s projects where the person may both run workflows and read runs', () => {
 		const access = {
 			canRunWorkflows: (id: string) => id !== 'no-run',
-			canReadWorkflowRuns: (id: string) => id !== 'no-read'
+			canReadWorkflowRuns: (id: string) => id !== 'no-read',
+			canReadPermissionRules: () => true,
+			canCreatePermissionRules: (id: string) => id !== 'both'
 		};
 		const got = runnableProjects([p('both'), p('no-run'), p('no-read'), p('elsewhere', 'other-org')], research.organization_id, access);
-		expect(got).toEqual([{ id: 'both', name: 'both', slug: 'both', organization_slug: 'acme' }]);
+		// IMM-3236: with the rights the run form's Permission mode choice reads.
+		expect(got).toEqual([{ id: 'both', name: 'both', slug: 'both', organization_slug: 'acme', canReadMode: true, canChooseMode: false }]);
 	});
 });
 

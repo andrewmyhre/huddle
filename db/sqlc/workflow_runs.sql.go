@@ -379,7 +379,13 @@ func (q *Queries) InsertWorkflowRun(ctx context.Context, arg InsertWorkflowRunPa
 const listChildWorkflowRuns = `-- name: ListChildWorkflowRuns :many
 SELECT r.id, r.project_id, r.workflow_id, r.workflow_name, r.status, r.inputs, r.error, r.started_by,
     r.cancelled_by, r.created_at, r.updated_at, r.finished_at,
-    r.parent_run_id, r.parent_step_execution_id, r.root_run_id, r.depth, r.item_index, r.item
+    r.parent_run_id, r.parent_step_execution_id, r.root_run_id, r.depth, r.item_index,
+    (CASE
+        WHEN r.item IS NULL THEN NULL
+        WHEN jsonb_typeof(r.item) = 'string' THEN to_jsonb(left(r.item #>> '{}', 500))
+        WHEN length(r.item::text) <= 500 THEN r.item
+        ELSE to_jsonb(left(r.item::text, 500))
+    END)::jsonb AS item
 FROM workflow_runs r
 WHERE r.parent_run_id = $1 AND r.project_id = $2
 ORDER BY r.created_at, r.id
@@ -413,7 +419,11 @@ type ListChildWorkflowRunsRow struct {
 
 // The runs a run's sub-workflow steps started, in the order they began, without
 // their snapshots (IMM-3166). Served by workflow_runs_parent. item is a body
-// child's item (IMM-3220); the handler cuts it for the list.
+// child's item (IMM-3220), cut here to 500 characters so a list of up to 200
+// children does not read 64 KiB items (IMM-3241): a string item as its cut
+// text, any other item whose text is longer as its text cut, as a JSON string.
+// An item whose text fits is left whole, so the handler writes it as compact
+// JSON as before (jsonb's text is never shorter than the compact form).
 func (q *Queries) ListChildWorkflowRuns(ctx context.Context, arg ListChildWorkflowRunsParams) ([]ListChildWorkflowRunsRow, error) {
 	rows, err := q.db.Query(ctx, listChildWorkflowRuns, arg.ParentRunID, arg.ProjectID)
 	if err != nil {
