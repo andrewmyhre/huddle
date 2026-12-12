@@ -408,6 +408,31 @@ func (a *SessionAPI) startPermissionMode(ctx context.Context, session, project p
 	}
 }
 
+// permissionModeWorkflowRun is the set_by (and the audit actor) of a step
+// session's mode when its run chose one (IMM-3235), as a dispatched child's
+// reads dispatch. The session's own created_by is still the run's starter.
+const permissionModeWorkflowRun = "workflow run"
+
+// runPermissionMode starts a workflow step session in the mode its run chose
+// (IMM-3235), through startPermissionMode, so it is audited as a create naming
+// a mode is, set by permissionModeWorkflowRun. The start route checked the
+// starter's right; it is checked again here, per step, because a run can
+// outlive it. A starter who no longer holds PermissionRules: Create gets ask,
+// in a row whose set_by says it was capped, as inheritDefaultPermissionMode
+// caps a default: the step runs in Ask and the run does not fail.
+func (a *SessionAPI) runPermissionMode(ctx context.Context, session, project pgtype.UUID, by, mode string) {
+	if !validPermissionMode(mode) {
+		return // a stored mode the CHECK should have refused: Ask, the safe side
+	}
+	if mode != PermissionModeAsk && !a.mayHold(ctx, by, project, rulesCreatePermission) {
+		if err := a.q.InheritPermissionMode(ctx, sqlc.InheritPermissionModeParams{SessionID: session, Mode: PermissionModeAsk, SetBy: permissionModeWorkflowRun + permissionModeCappedSuffix}); err != nil {
+			a.log.Warn("workflow step: record the capped permission mode failed; it starts in Ask mode", zap.String("request_id", RequestIDFromContext(ctx)), zap.Error(err))
+		}
+		return
+	}
+	a.startPermissionMode(ctx, session, project, permissionModeWorkflowRun, mode)
+}
+
 // PermissionDefaultBody is a default permission mode with where it comes
 // from, as the project, organization and install routes show it.
 type PermissionDefaultBody struct {

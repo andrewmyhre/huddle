@@ -128,12 +128,13 @@ SELECT pg_column_size(sqlc.arg(output)::jsonb)::int AS size;
 -- No row also when the tree already has max_children child runs (the tree cap).
 -- workflow_id is the callee when it still exists, else null: a callee deleted
 -- after the run started still runs from the snapshot. item is the item a for-each
--- body's child runs for (IMM-3220), null for a called workflow.
+-- body's child runs for (IMM-3220), null for a called workflow. permission_mode
+-- is the parent's (IMM-3235), so a whole run tree runs in the mode its top run chose.
 INSERT INTO workflow_runs (id, project_id, workflow_id, workflow_name, inputs, snapshot, started_by,
-    parent_run_id, parent_step_execution_id, root_run_id, depth, item_index, item)
+    parent_run_id, parent_step_execution_id, root_run_id, depth, item_index, item, permission_mode)
 SELECT sqlc.arg(id), p.project_id, (SELECT w.id FROM workflows w WHERE w.id = sqlc.arg(workflow_id)), sqlc.arg(workflow_name),
     sqlc.arg(inputs)::jsonb, sqlc.arg(snapshot)::jsonb, p.started_by,
-    p.id, sqlc.arg(parent_step_execution_id), COALESCE(p.root_run_id, p.id), p.depth + 1, sqlc.arg(item_index), sqlc.narg(item)::jsonb
+    p.id, sqlc.arg(parent_step_execution_id), COALESCE(p.root_run_id, p.id), p.depth + 1, sqlc.arg(item_index), sqlc.narg(item)::jsonb, p.permission_mode
 FROM workflow_runs p
 WHERE p.id = sqlc.arg(parent_run_id) AND p.status IN ('pending', 'running', 'waiting')
   AND (SELECT count(*) FROM workflow_runs c WHERE c.root_run_id = COALESCE(p.root_run_id, p.id)) < sqlc.arg(max_children)::int

@@ -14,8 +14,9 @@ WHERE w.id = sqlc.arg(workflow_id) AND p.id = sqlc.arg(project_id);
 -- name: InsertWorkflowRun :one
 -- Stores a pending run. No rows: the project and the workflow are not of one
 -- organization (the guard is repeated here so a handler bug cannot cross it).
-INSERT INTO workflow_runs (id, project_id, workflow_id, workflow_name, inputs, snapshot, started_by)
-SELECT sqlc.arg(id), p.id, w.id, w.name, sqlc.arg(inputs)::jsonb, sqlc.arg(snapshot)::jsonb, sqlc.arg(started_by)
+-- permission_mode is the mode the starter chose (IMM-3235), NULL for inherit.
+INSERT INTO workflow_runs (id, project_id, workflow_id, workflow_name, inputs, snapshot, started_by, permission_mode)
+SELECT sqlc.arg(id), p.id, w.id, w.name, sqlc.arg(inputs)::jsonb, sqlc.arg(snapshot)::jsonb, sqlc.arg(started_by), sqlc.narg(permission_mode)::text
 FROM workflows w JOIN projects p ON p.organization_id = w.organization_id
 WHERE w.id = sqlc.arg(workflow_id) AND p.id = sqlc.arg(project_id)
 RETURNING *;
@@ -29,7 +30,7 @@ RETURNING *;
 -- through their parent's children.
 SELECT r.id, r.project_id, r.workflow_id, r.workflow_name, r.status, r.inputs, r.error, r.started_by,
     r.cancelled_by, r.created_at, r.updated_at, r.finished_at,
-    r.parent_run_id, r.parent_step_execution_id, r.root_run_id, r.depth, r.item_index,
+    r.parent_run_id, r.parent_step_execution_id, r.root_run_id, r.depth, r.item_index, r.permission_mode,
     (SELECT count(*) FROM workflow_run_steps g WHERE g.status = 'waiting' AND g.run_id IN (SELECT w.id FROM workflow_runs w WHERE w.id = r.id OR w.root_run_id = r.id))::int AS waiting_gates
 FROM workflow_runs r
 WHERE r.project_id = sqlc.arg(project_id)

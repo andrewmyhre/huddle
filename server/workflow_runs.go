@@ -183,6 +183,8 @@ type WorkflowRun struct {
 	RootRunID             string `json:"root_run_id,omitempty" required:"false" format:"uuid" doc:"The top run of the tree this run belongs to; absent on a top run."`
 	Depth                 int    `json:"depth" doc:"How far down its run tree the run is: 0 for a top run, at most 5."`
 	ItemIndex             *int   `json:"item_index,omitempty" required:"false" doc:"0 for the child run of a sub-workflow step; absent on a top run."`
+	// PermissionMode is the mode the run's step sessions start in (IMM-3235); nil is inherit.
+	PermissionMode *string `json:"permission_mode" nullable:"true" enum:"ask,accept_edits,auto" doc:"The permission mode every step session of the run, and of the runs under it, starts in, as chosen when the top run started (a child run copies its parent's). Null means inherit: each step session takes the project's effective default, as a new session does."`
 }
 
 // WorkflowRunChild is a child run as its parent's detail lists it, so the run view can draw it.
@@ -257,8 +259,19 @@ func runInputsOf(raw []byte) map[string]string {
 }
 
 func runOut(r sqlc.WorkflowRun) WorkflowRun {
-	return withTree(runFields(r.ID, r.ProjectID, r.WorkflowID, r.WorkflowName, r.Status, r.Inputs, r.Error, r.StartedBy, r.CancelledBy, r.CreatedAt, r.UpdatedAt, r.FinishedAt, 0),
+	out := withTree(runFields(r.ID, r.ProjectID, r.WorkflowID, r.WorkflowName, r.Status, r.Inputs, r.Error, r.StartedBy, r.CancelledBy, r.CreatedAt, r.UpdatedAt, r.FinishedAt, 0),
 		r.ParentRunID, r.ParentStepExecutionID, r.RootRunID, r.Depth, r.ItemIndex)
+	out.PermissionMode = runPermissionModeOut(r.PermissionMode)
+	return out
+}
+
+// runPermissionModeOut is a run's stored mode for its read (IMM-3235): nil is inherit.
+func runPermissionModeOut(m pgtype.Text) *string {
+	if !m.Valid {
+		return nil
+	}
+	v := m.String
+	return &v
 }
 
 // withTree sets the run's place in its run tree.
@@ -632,6 +645,8 @@ type insertRunIn struct {
 	Inputs                map[string]string
 	Snapshot              WorkflowRunSnapshot
 	Actor                 string
+	// PermissionMode is the mode the starter chose (IMM-3235); "" is inherit.
+	PermissionMode string
 }
 
 // workflowRunStore is what the run API reads and writes through.
@@ -740,7 +755,8 @@ func (s pgWorkflowRunStore) Insert(ctx context.Context, in insertRunIn) (sqlc.Wo
 		return sqlc.WorkflowRun{}, err
 	}
 	r, err := s.Queries.InsertWorkflowRun(ctx, sqlc.InsertWorkflowRunParams{
-		ID: in.ID, ProjectID: in.Project, WorkflowID: in.Workflow, Inputs: inputs, Snapshot: snap, StartedBy: in.Actor})
+		ID: in.ID, ProjectID: in.Project, WorkflowID: in.Workflow, Inputs: inputs, Snapshot: snap, StartedBy: in.Actor,
+		PermissionMode: pgtype.Text{String: in.PermissionMode, Valid: in.PermissionMode != ""}})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return r, errWorkflowNotFound
 	}
@@ -821,6 +837,9 @@ type WorkflowRunAPI struct {
 	store  workflowRunStore
 	runner WorkflowRunner
 	log    *zap.Logger
+	// may checks the starter's rights for a chosen permission mode (IMM-3235).
+	// Nil refuses every mode but ask, the safe side.
+	may PermissionCheck
 }
 
 // NewWorkflowRunAPI returns the handlers, with a runner that does nothing.
@@ -841,6 +860,13 @@ func (a *WorkflowRunAPI) WithRunner(r WorkflowRunner) *WorkflowRunAPI {
 	if r != nil {
 		a.runner = r
 	}
+	return a
+}
+
+// WithPermissionCheck sets the rights check a start naming a permission mode
+// makes (IMM-3235): the same one a session create naming a mode makes.
+func (a *WorkflowRunAPI) WithPermissionCheck(may PermissionCheck) *WorkflowRunAPI {
+	a.may = may
 	return a
 }
 
@@ -865,6 +891,8 @@ type StartWorkflowRunInput struct {
 	Body      struct {
 		WorkflowID string            `json:"workflow_id" format:"uuid" doc:"The workflow to run: one of the project's organization. 404 for another organization's."`
 		Inputs     map[string]string `json:"inputs,omitempty" required:"false" doc:"A value for each input the workflow declares, by name. An input the workflow does not declare is 422, and so is a required one that is missing or blank."`
+		// PermissionMode is the mode every step session starts in (IMM-3235).
+		PermissionMode string `json:"permission_mode,omitempty" required:"false" enum:"ask,accept_edits,auto" doc:"The permission mode every step session of the run, and of its child runs, starts in (IMM-3235). Omit it for the effective default, read per step session as a new session reads it. A mode named here wins over every default, including ask over an inherited auto. accept_edits and auto need PermissionRules: Create in the project, as turning them on for a session does (403 otherwise), and a personal token can name only ask (403 otherwise), as a token creating a session can. The right is checked again as each step session starts: a starter who has lost it gets ask for that step, and the run goes on."`
 	}
 }
 
@@ -971,8 +999,10 @@ func (a *WorkflowRunAPI) List(ctx context.Context, in *WorkflowRunsInput) (*List
 	}
 	out.Body.Runs = make([]WorkflowRun, 0, len(rows))
 	for _, r := range rows {
-		out.Body.Runs = append(out.Body.Runs, withTree(runFields(r.ID, r.ProjectID, r.WorkflowID, r.WorkflowName, r.Status, r.Inputs, r.Error, r.StartedBy, r.CancelledBy, r.CreatedAt, r.UpdatedAt, r.FinishedAt, int(r.WaitingGates)),
-			r.ParentRunID, r.ParentStepExecutionID, r.RootRunID, r.Depth, r.ItemIndex))
+		run := withTree(runFields(r.ID, r.ProjectID, r.WorkflowID, r.WorkflowName, r.Status, r.Inputs, r.Error, r.StartedBy, r.CancelledBy, r.CreatedAt, r.UpdatedAt, r.FinishedAt, int(r.WaitingGates)),
+			r.ParentRunID, r.ParentStepExecutionID, r.RootRunID, r.Depth, r.ItemIndex)
+		run.PermissionMode = runPermissionModeOut(r.PermissionMode)
+		out.Body.Runs = append(out.Body.Runs, run)
 	}
 	return out, nil
 }
@@ -1009,6 +1039,9 @@ func (a *WorkflowRunAPI) Start(ctx context.Context, in *StartWorkflowRunInput) (
 	}
 	project, err := a.project(ctx, in.ProjectID)
 	if err != nil {
+		return nil, err
+	}
+	if err := a.checkRunPermissionMode(ctx, actor, project, in.Body.PermissionMode); err != nil {
 		return nil, err
 	}
 	wf, err := parseWorkflowID(in.Body.WorkflowID)
@@ -1050,7 +1083,7 @@ func (a *WorkflowRunAPI) Start(ctx context.Context, in *StartWorkflowRunInput) (
 	if err != nil {
 		return nil, a.internal(ctx, "mint run id", err)
 	}
-	r, err := a.store.Insert(ctx, insertRunIn{ID: id, Project: project, Workflow: wf, Inputs: inputs, Snapshot: snap, Actor: actor})
+	r, err := a.store.Insert(ctx, insertRunIn{ID: id, Project: project, Workflow: wf, Inputs: inputs, Snapshot: snap, Actor: actor, PermissionMode: in.Body.PermissionMode})
 	if errors.Is(err, errWorkflowNotFound) {
 		return nil, errNoSuchWorkflow()
 	} else if err != nil {
@@ -1063,6 +1096,32 @@ func (a *WorkflowRunAPI) Start(ctx context.Context, in *StartWorkflowRunInput) (
 	out := &WorkflowRunOutput{Status: 201}
 	out.Body.Run = runDetailOut(runRow{Run: r})
 	return out, nil
+}
+
+// checkRunPermissionMode is the start's check of a chosen permission mode
+// (IMM-3235), before anything is stored: the rules a session create naming a
+// mode follows. "" (inherit) and ask need nothing more. accept_edits and auto
+// need PermissionRules: Create in the project, and a personal token is refused
+// them outright, as any token is on a session create (IMM-2591): it acts as
+// the person who minted it, so a leaked one must not start agents running
+// tools with nobody watching.
+func (a *WorkflowRunAPI) checkRunPermissionMode(ctx context.Context, actor string, project pgtype.UUID, mode string) error {
+	if mode == "" {
+		return nil
+	}
+	if !validPermissionMode(mode) {
+		return huma.Error422UnprocessableEntity("permission_mode must be ask, accept_edits or auto")
+	}
+	if mode == PermissionModeAsk {
+		return nil
+	}
+	if _, viaToken := PersonalTokenFromContext(ctx); viaToken {
+		return huma.Error403Forbidden("starting a workflow run in Auto or Auto-accept edits needs a signed-in person, not a token")
+	}
+	if a.may == nil || !a.may(ctx, actor, project, rulesCreatePermission) {
+		return huma.Error403Forbidden("starting a workflow run in Auto or Auto-accept edits needs " + rulesCreatePermission.String() + " in the project, as turning that mode on for a session does")
+	}
+	return nil
 }
 
 // Cancel is POST /api/v1/projects/{projectID}/workflow-runs/{runID}/cancel.
