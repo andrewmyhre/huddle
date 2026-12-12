@@ -4,7 +4,8 @@ import type { OutputField } from '$lib/api/outputFields';
 import type { WorkflowStep } from '$lib/api/workflowSteps';
 import type { WorkflowStepLink } from '$lib/api/workflowLinks';
 import { workflowStepsServer } from '$lib/testing/workflowStepsServer';
-import { addApproval, addRepeat, addStep, deleteStep, GATE_ANSWERS, isGate, moveStep, newField, newOutcome, showOutputProblem, steps, updateStep, type Flow, type StepNode } from './flow';
+import { addApproval, addRepeat, addStep, canRouteAny, deleteStep, fixTargets, GATE_ANSWERS, isGate, moveStep, newField, newOutcome, setThen, showOutputProblem, steps, updateStep, type Flow, type StepNode } from './flow';
+import { branches, routeKey } from './branches';
 import { applyPlan, forgetGone, fromServer, goneRecords, planSave, type Ids, type Op, type Saved } from './serverFlow';
 import { stepValues } from './prompts';
 
@@ -138,6 +139,21 @@ describe('loading gates (IMM-3230)', () => {
 		expect(g.then).toBe('end');
 		expect(g.outcomes.map((o) => o.then)).toEqual([undefined, { loop: 'build' }]);
 		expect(planSave(classic.flow, { steps: all, links }, classic.ids)).toEqual({ ops: [] });
+	});
+
+	it('keeps a gate’s stored Any exit without offering it an Any route, and saves nothing back (IMM-3250)', () => {
+		const all = [build(), gate(), step('ship', 2, { name: 'Ship' })];
+		const links = [link('l1', 'build', 'g'), link('l2', 'g', 'ship', APPROVE), link('l3', 'g', 'build', CHANGES), link('l4', 'g', 'build')];
+		const loaded = fromServer(all, links);
+		expect(loaded.editable).toBe(true);
+		expect(steps(loaded.flow)[1].then).toEqual({ loop: 'build' });
+		// The server offers a gate no Any, so the editor draws no route or node for it, and a pick is refused.
+		expect(canRouteAny(loaded.flow, 'g')).toBe(false);
+		expect(branches(loaded.flow).some((b) => b.key === routeKey('g', null))).toBe(false);
+		expect(setThen(loaded.flow, 'g', null, 'end')).toBe(loaded.flow);
+		// Loaded and saved with no edit: nothing to save; an edit's target check keeps the stored exit as it is.
+		expect(planSave(loaded.flow, { steps: all, links }, loaded.ids)).toEqual({ ops: [] });
+		expect(fixTargets(loaded.flow)).toBe(loaded.flow);
 	});
 
 	it('still loads read-only a gate field that names an answer (the server refuses one; a hand-edited row is not the editor’s)', () => {

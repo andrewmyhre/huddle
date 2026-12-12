@@ -100,7 +100,7 @@ describe('StepCard (IMM-3184)', () => {
 		const card = screen.getByTestId('step-card');
 		expect(card.classList.contains('joined')).toBe(true);
 		expect(source).toMatch(/\.card\.joined \{[^}]*border-bottom-left-radius: 0;/);
-		expect(screen.getAllByTestId('outcome').map((o) => o.getAttribute('aria-label'))).toEqual(['Outcome Approved', 'Outcome Needs changes']);
+		expect(screen.getAllByTestId('outcome').map((o) => o.getAttribute('aria-label'))).toEqual(['Output Approved', 'Output Needs changes']);
 		expect(screen.queryByRole('button', { name: 'Add a field to Plan' })).toBeNull();
 		const wrap = card.parentElement!;
 		await fireEvent.pointerDown(screen.getByTestId('outcomes'));
@@ -537,7 +537,7 @@ describe('StepCard: an approval gate (IMM-3230)', () => {
 	it('adds a field the person fills in from its menu, and refuses Comment with the reason shown', async () => {
 		const { now } = mount();
 		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Sign off' }));
-		expect(screen.queryByRole('menuitem', { name: 'Add an outcome' })).toBeNull();
+		expect(screen.queryByRole('menuitem', { name: 'Add an output' })).toBeNull();
 		expect(screen.queryByRole('menuitem', { name: 'Remove all outputs' })).toBeNull();
 		await fireEvent.click(screen.getByRole('menuitem', { name: 'Add a field' }));
 		const name = await screen.findByRole('textbox', { name: 'Field name' });
@@ -604,6 +604,11 @@ describe('StepCard: an approval gate (IMM-3230)', () => {
 		expect(screen.getByTestId('gate-shown-output').textContent).toContain('Build: URL');
 		expect(screen.getByTestId('gate-fields').textContent).toContain('Risk');
 		expect(screen.getByTestId('gate-answers').textContent).toContain('Request changes');
-		expect(screen.queryAllByRole('button').filter((b) => !b.classList.contains('run-badge'))).toEqual([]);
+		// IMM-3250: the answers' nodes stay, focusable, with no menu.
+		const buttons = screen.queryAllByRole('button').filter((b) => !b.classList.contains('run-badge'));
+		expect(buttons.map((b) => [b.getAttribute('aria-label'), b.getAttribute('aria-disabled')])).toEqual([
+			['Output Approve', 'true'],
+			['Output Request changes', 'true']
+		]);
 	});
 });

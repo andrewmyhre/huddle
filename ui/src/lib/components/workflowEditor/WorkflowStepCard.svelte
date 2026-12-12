@@ -1,11 +1,11 @@
 <script lang="ts">
 	import { getContext } from 'svelte';
-	import { addOutcome, hasNamedOutcome, UNTITLED, type StepChange, type StepNode, type Then, type ThenChoice } from './flow';
+	import { addOutcome, UNTITLED, type StepChange, type RepeatRoute, type StepNode, type Then, type ThenChoice } from './flow';
 	import type { ForEachCalls } from './calls';
 	import type { Unnamed } from './history';
 	import { PROMPT_HELP, type PromptHelp } from './prompts';
 	import CallPanel from './CallPanel.svelte';
-	import OwnThen from './OwnThen.svelte';
+	import OutputNode from './OutputNode.svelte';
 	import YieldMark from './YieldMark.svelte';
 	import YieldToggle from './YieldToggle.svelte';
 	import { routeKey } from './branches';
@@ -17,6 +17,7 @@
 	 * workflow…) while none is picked, then the called workflow with Open, a read-only nested preview of its steps, and
 	 * its inputs mapped to templates with the warnings the server gives. Below the card, as a prompt step's outcomes, its
 	 * answers: the engine matches the called workflow's final answer to them by label (D9), and Any takes the rest.
+	 * IMM-3250: each answer ends in an output node; with none, the card has one unlabelled node on its bottom edge (Any).
 	 * Yields when it yields to its for-each (ADR 0006 3.5). IMM-3228: in a body, a Yield toggle in its hover actions;
 	 * a call form's step (`callForm`) that stops yielding is a body step, and its hint says it will save as one.
 	 */
@@ -32,6 +33,7 @@
 		callForm = false,
 		thens,
 		ownThens,
+		repeatRoute,
 		onthen
 	}: {
 		step: StepNode;
@@ -49,8 +51,10 @@
 		callForm?: boolean;
 		/** IMM-3237: where each answer may lead, and an answer's target picked (see Outcomes); null the step's own. */
 		thens?: ThenChoice[];
-		/** IMM-3237: where the step's own (Any) output may lead, when it can route Any (see OwnThen). */
+		/** IMM-3237: where the step's own (Any) output may lead (empty where it may not); IMM-3250: drawn as a node. */
 		ownThens?: ThenChoice[];
+		/** IMM-3250: on a Repeat's last step, the Repeat's routing (see StepCard). */
+		repeatRoute?: RepeatRoute;
 		onthen?: (outcomeId: string | null, then: Then) => void;
 	} = $props();
 
@@ -110,13 +114,16 @@
 		<!-- As a prompt step's first outcome (StepCard): added unnamed, then named in the outcomes below. -->
 		<button type="button" class="add-answer" aria-label="Add an answer to {step.title}" title="Branch on the answer the called workflow finishes with" onclick={() => onchange({ outcomes: addOutcome(step.outcomes) }, 'add')}>+ Answer</button>
 	{/if}
+	{#if !showOutcomes}
+		<!-- IMM-3250: the implicit output: the step's own (Any) route, unlabelled, on the card's bottom edge. -->
+		<div class="own-port" data-testid="output-port">
+			<OutputNode name="Output of {step.title || UNTITLED}" value={step.then} choices={ownThens} {readonly} route={routeKey(step.id, null)} repeat={repeatRoute ? { back: repeatRoute.first, name: repeatRoute.name } : undefined} onthen={onthen ? (t) => onthen(null, t) : undefined} />
+		</div>
+	{/if}
 </div>
 {#if showOutcomes}
-	<Outcomes {readonly} mode="answers" keepOne={false} stepTitle={step.title} outcomes={step.outcomes} onchange={(outcomes, unnamed) => onchange({ outcomes }, unnamed)} {thens} stepId={step.id} {onthen} />
-{/if}
-{#if ownThens && ownThens.length > 0}
-	<!-- IMM-3237: where the step's Any output goes: a called workflow finishing with no answer, Any or one not listed. -->
-	<OwnThen route={routeKey(step.id, null)} stepTitle={step.title} value={step.then} choices={ownThens} named={hasNamedOutcome(step)} {readonly} onthen={onthen ? (t) => onthen(null, t) : undefined} />
+	<!-- IMM-3237, IMM-3250: the step's own (Any) route beside the answers: a called workflow finishing with no answer, Any or one not listed. -->
+	<Outcomes {readonly} mode="answers" keepOne={false} stepTitle={step.title} outcomes={step.outcomes} onchange={(outcomes, unnamed) => onchange({ outcomes }, unnamed)} {thens} stepId={step.id} {onthen} own ownThen={step.then} {ownThens} {repeatRoute} />
 {/if}
 </div>
 
@@ -152,6 +159,16 @@
 
 	.body {
 		padding: 0 0.375rem;
+	}
+
+	/* IMM-3250: the implicit output's node, centred on the card's bottom edge, where the connector below starts. */
+	.own-port {
+		position: absolute;
+		left: 50%;
+		bottom: 0;
+		z-index: 2;
+		display: flex;
+		transform: translate(-50%, 50%);
 	}
 
 	.answers-note {

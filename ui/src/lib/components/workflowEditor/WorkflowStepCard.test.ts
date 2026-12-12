@@ -83,11 +83,11 @@ describe('WorkflowStepCard (IMM-3227)', () => {
 		});
 
 		it('makes a new workflow for this step through the page, saying why not when it can’t', async () => {
-			const c = calls({ create: vi.fn().mockResolvedValue('Name every outcome to save.') });
+			const c = calls({ create: vi.fn().mockResolvedValue('Name every output to save.') });
 			setup(node(), { calls: c });
 			await fireEvent.click(await screen.findByRole('button', { name: 'New workflow…' }));
 			expect(c.create).toHaveBeenCalledWith('s1');
-			expect((await screen.findByRole('alert')).textContent).toContain('Name every outcome to save.');
+			expect((await screen.findByRole('alert')).textContent).toContain('Name every output to save.');
 		});
 
 		it('changes the workflow, keeping the map', async () => {
@@ -269,7 +269,8 @@ describe('WorkflowStepCard (IMM-3227)', () => {
 			cleanup();
 			setup(node({ callWorkflowId: W1, inputMap: { issue: 'x' }, outcomes: [{ id: 'a1', label: 'Passed', fields: [], saved: true }] }));
 			const answers = screen.getByRole('region', { name: 'Answers of Call' });
-			expect(within(answers).getByRole('group', { name: 'Answer Passed' }).textContent).toContain('→');
+			// IMM-3250: each answer ends in its output node.
+			expect(within(within(answers).getByRole('group', { name: 'Answer Passed' })).getByTestId('output-node').getAttribute('aria-label')).toBe('Output Passed');
 			// A Workflow step may drop its last answer, unlike a gate.
 			expect(within(answers).getByRole('button', { name: 'Remove answer Passed' })).toBeTruthy();
 		});

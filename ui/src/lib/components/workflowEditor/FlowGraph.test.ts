@@ -221,9 +221,9 @@ describe('Repeat containers (IMM-3194)', () => {
 
 	it('asks for outcomes when the last step has none, and the button gives it Done and Try again with Done picked', async () => {
 		const p = setupR({ rows: [{ id: 'row-1', steps: [step('a')], repeat: { untilOutcomeId: null } }] });
-		const box = screen.getByRole('listitem', { name: 'Repeat of 1 step until an outcome is picked, then back to a' });
-		expect(box.textContent).toContain('give a outcomes');
-		await fireEvent.click(within(box).getByRole('button', { name: 'Give a the outcomes Done and Try again' }));
+		const box = screen.getByRole('listitem', { name: 'Repeat of 1 step until an output is picked, then back to a' });
+		expect(box.textContent).toContain('give a outputs');
+		await fireEvent.click(within(box).getByRole('button', { name: 'Give a the outputs Done and Try again' }));
 		// IMM-3194: one flow-level edit, not a step change and a row change.
 		expect(p.ongiveoutcomes).toHaveBeenCalledExactlyOnceWith('row-1');
 		expect(p.onchange).not.toHaveBeenCalled();

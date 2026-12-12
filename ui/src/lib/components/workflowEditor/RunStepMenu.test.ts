@@ -27,7 +27,7 @@ describe('RunStepMenu (IMM-3213)', () => {
 		const facts = [...menu.querySelectorAll('dt')].map((d) => `${d.textContent}=${d.nextElementSibling?.textContent}`);
 		expect(facts).toContain('Took=1m 05s');
 		expect(facts).toContain('Round=2');
-		expect(facts).toContain('Outcome=Done');
+		expect(facts).toContain('Output=Done');
 		expect(facts.some((f) => f.startsWith('Started='))).toBe(true);
 		expect(facts.some((f) => f.startsWith('Finished='))).toBe(true);
 		// The stored {answer, output} shows its output, not collapsed when short.

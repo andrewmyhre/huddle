@@ -718,7 +718,7 @@ export function forEachSource(flow: Flow, row: Row): { step: StepNode; field: Ou
 export function forEachWarning(flow: Flow, row: Row): string | null {
 	const source = forEachSource(flow, row);
 	if (!source || source.outcome.label === null) return null;
-	return `“${source.field.label.trim() || 'This list'}” only exists when “${source.outcome.label.trim() || 'an unnamed outcome'}” is chosen.`;
+	return `“${source.field.label.trim() || 'This list'}” only exists when “${source.outcome.label.trim() || 'an unnamed output'}” is chosen.`;
 }
 
 /** Whether a for-each may run over a step's field (IMM-3191): a list of the implicit outcome, there whatever happens. */
@@ -886,7 +886,8 @@ export function canRoute(flow: Flow, stepId: string): boolean {
 /** IMM-3237: whether a step's own (Any) output may lead somewhere other than next: only a plain row's step. */
 export function canRouteAny(flow: Flow, stepId: string): boolean {
 	const row = allRows(flow.rows).find((r) => r.steps.some((s) => s.id === stepId));
-	return !!row && routable(row) && row.steps.length === 1;
+	// IMM-3250: nor a gate's: the server offers no Any for a gate (every answer is listed), so it has no node to start from.
+	return !!row && routable(row) && row.steps.length === 1 && !row.steps.some((s) => s.id === stepId && isGate(s));
 }
 
 /** IMM-3237: one choice of a "then" select: its value as the select holds it, its words, and the target it is. */
@@ -896,6 +897,13 @@ export interface ThenChoice {
 	then: Then;
 	/** IMM-3238: the target's own words (a step's title, a for-each's name), for a step target. */
 	name?: string;
+}
+
+/** IMM-3250: a Repeat's last step's routing, which the Repeat owns: its first step (id and words) and the until answer. */
+export interface RepeatRoute {
+	first: string;
+	name: string;
+	until: string | null;
 }
 
 /** IMM-3237: a target as a select's value: next, end, or `to:<id>` (forward or back alike: the position decides). */
