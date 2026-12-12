@@ -3,9 +3,10 @@ import { outputsProblem, previewNames, toFields, type FieldRow, type OutputField
 import { workflowGroupErrorText, type WorkflowGroup, type WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
 import { workflowLinkErrorText, type WorkflowLinksRegistry, type WorkflowStepLink } from '$lib/api/workflowLinks';
 import { ANY_ANSWER, workflowStepErrorText, type AnswerInput, type StepFields, type WorkflowStep, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
-import { allRows, bodyOf, callKey, forEachSource, rowEntry, thenTarget, isWorkflowStep, forEachWarning, GATE_COMMENT, isGate, MAX_SHOW_OUTPUTS, modeOf, showOutputProblem, repeatLast, steps as flowSteps, UNTITLED, untilChoices, untilOf, type Flow, type ForEach, type GroupMode, type Outcome, type OutputType, type Row, type StepNode, type Then, type WaitFor, waitForOf } from './flow';
+import { allRows, bodyOf, callKey, forEachSource, rowEntry, thenTarget, isWorkflowStep, forEachWarning, GATE_COMMENT, isGate, MAX_SHOW_OUTPUTS, modeOf, NO_SETTINGS, settingsOf, showOutputProblem, repeatLast, steps as flowSteps, UNTITLED, untilChoices, untilOf, type Flow, type ForEach, type GroupMode, type Outcome, type OutputType, type Row, type StepNode, type StepSettings, type Then, type WaitFor, waitForOf } from './flow';
 import { templateProblem } from './prompts';
 import { inputMapProblem } from './inputMap';
+import { hasSettings, settingsProblem, trimSettings } from './settings';
 
 /**
  * Loading and saving the new editor's flow (IMM-3189). The server keeps steps
@@ -666,7 +667,9 @@ export function fromServer(
 			const output = drafts(fieldsOf(s));
 			outcomes = output.length > 0 ? [{ id: `saved-${s.id}-outcome`, label: null, fields: output }] : [];
 		}
-		return { id: s.id, title: s.name, prompt: s.prompt ?? '', outcomes };
+		// IMM-3243: its skill, profile and pod limits, when any is set, for its Settings panel.
+		const settings = settingsOfRecord(s);
+		return { id: s.id, title: s.name, prompt: s.prompt ?? '', outcomes, ...(hasSettings(settings) ? { settings } : {}) };
 	};
 	// IMM-3225: a call-form body's Workflow step takes a title no step has, as a new one would (Workflow step, 2, ...).
 	const titles = new Set(steps.map((s) => s.name.trim().toLowerCase()));
@@ -854,6 +857,32 @@ function hiddenOf(record: WorkflowStep): Body {
 	if (record.memory_request) body.memory_request = record.memory_request;
 	if (record.cpu_limit) body.cpu_limit = record.cpu_limit;
 	if ((record.show_outputs ?? []).length > 0) body.show_outputs = record.show_outputs!;
+	return body;
+}
+
+/** IMM-3243: a step record's settings, as the editor holds them. */
+const settingsOfRecord = (s: WorkflowStep): StepSettings => ({
+	skill: s.skill ?? '',
+	profile: s.profile ?? '',
+	memory_limit: s.memory_limit ?? '',
+	memory_request: s.memory_request ?? '',
+	cpu_limit: s.cpu_limit ?? ''
+});
+
+/**
+ * IMM-3243: a prompt step's settings in a save: on a create (`before` unset) each that is set, else each that differs
+ * from `before`, a cleared skill or profile as '' and a cleared limit as null (both clear on the server). A step whose
+ * settings were never loaded or edited (unset) writes none. A problem pauses saving, as the server would refuse it.
+ */
+function settingsBody(step: StepNode, before: WorkflowStep | undefined, name: string): Body | { problem: string } {
+	if (!step.settings) return {};
+	const want = trimSettings(settingsOf(step));
+	const why = settingsProblem(want);
+	if (why) return { problem: `“${name || UNTITLED}”: ${why}` };
+	const had = before ? settingsOfRecord(before) : NO_SETTINGS;
+	const body: Body = {};
+	for (const k of ['skill', 'profile'] as const) if (want[k] !== had[k]) body[k] = want[k];
+	for (const k of ['memory_limit', 'memory_request', 'cpu_limit'] as const) if (want[k] !== had[k]) body[k] = want[k] === '' ? null : want[k];
 	return body;
 }
 
@@ -1562,11 +1591,17 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 			// IMM-3201: a deleted step brought back by undo takes back its hidden settings and its answers' conditions.
 			const record = restore?.get(s.id);
 			const back = record && kindOf(record) === 'prompt' ? record : undefined;
+			const set = settingsBody(s, undefined, name);
+			if ('problem' in set) return set;
+			// IMM-3243: settings the step holds win over its deleted record's; a field it cleared is not sent.
+			const hidden: Body = back ? hiddenOf(back) : {};
+			if (s.settings) for (const k of ['skill', 'profile', 'memory_limit', 'memory_request', 'cpu_limit'] as const) delete hidden[k];
 			const body: Body & { name: string } = {
 				name,
 				kind: 'prompt',
 				prompt: s.prompt,
-				...(back ? hiddenOf(back) : {}),
+				...hidden,
+				...set,
 				...(wantYield(it) ? { yield: true } : {})
 			};
 			// A step is created with no answer ids (IMM-3195): with named outcomes, its answers and then its fields follow.
@@ -1581,7 +1616,9 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 			if (out.fields.length > 0) after.push({ op: 'patch', stepId: s.id, body: { output_fields: out.fields }, fieldNames: out.names, answerFor: out.pending });
 			continue;
 		}
-		const body: Body = {};
+		const set = settingsBody(s, before, name);
+		if ('problem' in set) return set;
+		const body: Body = { ...set };
 		if (name !== before.name) body.name = name;
 		if (s.prompt !== (before.prompt ?? '')) body.prompt = s.prompt;
 		const answersChange = !sameAnswers(out.answers, before.answers);

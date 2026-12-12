@@ -107,12 +107,31 @@ export interface StepNode {
 	 * target of its own on the server. Only a plain row's step takes one (see Then); unset is `next`.
 	 */
 	then?: Then;
+	/**
+	 * IMM-3243: a prompt step's skill, profile and pod limits (the server's `skill`, `profile`, `memory_limit`,
+	 * `memory_request`, `cpu_limit`), edited in its Settings panel. Unset is none of them; a field cleared is ''.
+	 */
+	settings?: StepSettings;
 }
+
+/** IMM-3243: a prompt step's settings; '' is unset (the project default, inherited limits). */
+export interface StepSettings {
+	skill: string;
+	profile: string;
+	memory_limit: string;
+	memory_request: string;
+	cpu_limit: string;
+}
+
+export const NO_SETTINGS: StepSettings = { skill: '', profile: '', memory_limit: '', memory_request: '', cpu_limit: '' };
+
+/** IMM-3243: a step's settings, every field present. */
+export const settingsOf = (step: StepNode): StepSettings => ({ ...NO_SETTINGS, ...(step.settings ?? {}) });
 
 /** IMM-3224: what a step is: unset a prompt step, an approval gate (IMM-3230), or a Workflow step (the server's sub_workflow). */
 export type StepKind = 'approval' | 'workflow';
 
-export type StepChange = Partial<Pick<StepNode, 'title' | 'prompt' | 'outcomes' | 'showOutputs' | 'gateFields' | 'callWorkflowId' | 'inputMap' | 'then'>>;
+export type StepChange = Partial<Pick<StepNode, 'title' | 'prompt' | 'outcomes' | 'showOutputs' | 'gateFields' | 'callWorkflowId' | 'inputMap' | 'then' | 'settings'>>;
 
 /** IMM-3230: whether a step is an approval gate. */
 export const isGate = (step: StepNode): boolean => step.kind === 'approval';

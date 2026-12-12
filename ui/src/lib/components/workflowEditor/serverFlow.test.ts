@@ -2047,8 +2047,10 @@ describe('undo of a delete (IMM-3201)', () => {
 		// Undo: the flow as it was, the step's record given back.
 		forgetGone(flow, ids);
 		const plain = opsOf(flow, saved, ids).find((o) => o.op === 'create');
-		expect(plain).toMatchObject({ body: { name: 'B', kind: 'prompt', prompt: 'do b' } });
-		expect(Object.keys((plain as Extract<Op, { op: 'create' }>).body)).not.toContain('skill');
+		// IMM-3243: the step now holds its skill, profile and limits itself, so they come back without the record too.
+		expect(plain).toMatchObject({ body: { name: 'B', kind: 'prompt', prompt: 'do b', ...hidden } });
+		const bare = opsOf(updateStep(flow, 'b', { settings: undefined }), saved, ids).find((o) => o.op === 'create');
+		expect(Object.keys((bare as Extract<Op, { op: 'create' }>).body)).not.toContain('skill');
 		const plan = planSave(flow, saved, ids, kept);
 		if ('problem' in plan) throw new Error(plan.problem);
 		expect(plan.ops.find((o) => o.op === 'create')).toMatchObject({ body: { name: 'B', ...hidden } });

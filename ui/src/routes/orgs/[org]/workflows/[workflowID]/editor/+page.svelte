@@ -2,7 +2,10 @@
 	import { flushSync, onMount, setContext, untrack } from 'svelte';
 	import { page } from '$app/state';
 	import { beforeNavigate, goto } from '$app/navigation';
-	import { getMe, listOrganizations, listProjects, projectAccess } from '$lib/api';
+	import { getMe, getResourceCeiling, isGlobalAdmin, listOrganizations, listProjects, projectAccess } from '$lib/api';
+	import type { ResourceLimits } from '$lib/api/resourceLimits';
+	import { stepNameLoaders, type StepNameList } from '$lib/workflowStepNames';
+	import { NO_NAMES, STEP_OPTIONS, type NameState, type StepOptions } from '$lib/components/workflowEditor/settings';
 	import { isUUID } from '$lib/activity';
 	import { workflowErrorText, workflowsRegistry, type Workflow, type WorkflowDeclaredInputIn, type WorkflowsRegistry } from '$lib/api/workflows';
 	import { narrow } from '$lib/narrow.svelte';
@@ -352,6 +355,39 @@
 		savedName: (fieldId) => ids.fields.get(fieldId),
 		// IMM-3227: a call-form for-each's mapping reads what its body reads.
 		bodyValues: (rowId) => bodyValues(flow, rowId, inputs, (fieldId) => ids.fields.get(fieldId))
+	});
+
+	// IMM-3243: the names a step's Settings panel offers and the install's resource ceiling, read once per organization
+	// when a panel first opens, with the classic editor's loaders.
+	let skillNames = $state<NameState>({ ...NO_NAMES, status: 'loading' });
+	let profileNames = $state<NameState>({ ...NO_NAMES, status: 'loading' });
+	let limitsCeiling = $state<ResourceLimits | null>(null);
+	let optionsFor = '';
+	const named = (list: StepNameList | null): NameState => (list ? { names: [...new Set(list.names)].sort(), complete: list.complete, status: 'ready' } : NO_NAMES);
+	async function loadStepOptions() {
+		const org = orgId;
+		if (!org || optionsFor === org) return;
+		optionsFor = org;
+		skillNames = profileNames = { ...NO_NAMES, status: 'loading' };
+		const me = await getMe().catch(() => null);
+		if (optionsFor !== org) return;
+		const { loadSkills, loadProfiles } = stepNameLoaders(me, org);
+		void loadSkills().then(
+			(l) => optionsFor === org && (skillNames = named(l)),
+			() => optionsFor === org && (skillNames = { ...NO_NAMES, status: 'error' })
+		);
+		void loadProfiles().then(
+			(l) => optionsFor === org && (profileNames = named(l)),
+			() => optionsFor === org && (profileNames = { ...NO_NAMES, status: 'error' })
+		);
+		// Only the global Admin may read the ceiling; anyone else gets the server's 422 for a value over it.
+		if (isGlobalAdmin(me)) getResourceCeiling().then((c) => optionsFor === org && (limitsCeiling = c), () => {});
+	}
+	setContext<StepOptions>(STEP_OPTIONS, {
+		skills: () => skillNames,
+		profiles: () => profileNames,
+		ceiling: () => limitsCeiling,
+		load: () => void loadStepOptions()
 	});
 
 	/** IMM-3199: an edit to the inputs; a rename rewrites {{old}} in the step prompts, saved together. */
