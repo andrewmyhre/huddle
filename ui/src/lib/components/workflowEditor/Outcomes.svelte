@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { getContext, onMount, tick } from 'svelte';
-	import { addField as withField, addOutcome as withOutcome, newField, newOutcome, OUTPUT_TYPES, tidyOutcomes, type Outcome, type OutputFieldDraft, type OutputType } from './flow';
+	import { addField as withField, addOutcome as withOutcome, newField, newOutcome, OUTPUT_TYPES, thenValue, tidyOutcomes, type Outcome, type OutputFieldDraft, type OutputType, type Then, type ThenChoice } from './flow';
 	import { NAMING, type Naming, type Unnamed } from './history';
 
 	/**
@@ -19,6 +19,9 @@
 	 * fields are shared; the server refuses one naming an answer), + Answer to add one, and no remove on the last one,
 	 * since a gate always has one. `mode` fields draws its shared fields as an implicit outcome, with no + Outcome, and
 	 * `reserved` refuses a name with a reason shown under it (a gate's comment).
+	 *
+	 * IMM-3237: with `thens`, each named outcome (or answer) has a minimal "then" select: Next, End, or a row entry of
+	 * the step's scope to go to or loop back to. IMM-3238 replaces it with drawn branches.
 	 */
 	let {
 		stepTitle,
@@ -28,7 +31,9 @@
 		readonly = false,
 		mode = 'outcomes',
 		reserved,
-		keepOne = true
+		keepOne = true,
+		thens,
+		onthen
 	}: {
 		stepTitle: string;
 		outcomes: Outcome[];
@@ -44,7 +49,17 @@
 		reserved?: (label: string, id: string) => string;
 		/** IMM-3227: in answers mode, whether the last answer stays (a gate's); a Workflow step may have none. */
 		keepOne?: boolean;
+		/** IMM-3237: where a named outcome may lead (flow.ts thenChoices); no select when unset or empty. */
+		thens?: ThenChoice[];
+		/** IMM-3237: a named outcome's target picked. */
+		onthen?: (outcomeId: string, then: Then) => void;
 	} = $props();
+
+	/** IMM-3237: the choice a select's value names. */
+	const pickThen = (id: string, value: string) => {
+		const c = thens?.find((x) => x.value === value);
+		if (c && onthen) onthen(id, c.then);
+	};
 
 	/** IMM-3230: what an outcome is called here. */
 	const noun = $derived(mode === 'answers' ? 'answer' : 'outcome');
@@ -267,6 +282,14 @@
 					{:else}
 						<button type="button" class="label editable" class:unset={!o.label} aria-label="Edit {noun}: {outcomeName(o)}" onclick={() => edit('outcome', o.id, o.label ?? '')}>{outcomeName(o)}</button>
 					{/if}
+					{#if thens && thens.length > 0 && (onthen || readonly)}
+						<!-- IMM-3237: where this outcome leads; a minimal select until IMM-3238 draws branches. -->
+						<select class="then" aria-label="Then, after {outcomeName(o)}" data-testid="outcome-then" value={thenValue(o.then)} disabled={readonly || !onthen} onchange={(e) => pickThen(o.id, e.currentTarget.value)}>
+							{#each thens as c (c.value)}
+								<option value={c.value}>{c.label}</option>
+							{/each}
+						</select>
+					{/if}
 					{#if !readonly && removable}
 						<span class="head-tools">
 							<button type="button" class="tool remove" onpointerdown={keepFocus} aria-label="Remove {noun} {outcomeName(o)}" onclick={() => remove('outcome', o.id)}>
@@ -380,6 +403,13 @@
 
 	.exit {
 		font-weight: var(--font-semibold);
+	}
+
+	/* IMM-3237: the then select, small beside the outcome's name. */
+	.then {
+		max-width: 10rem;
+		font-size: var(--text-s);
+		color: var(--ink-dim);
 	}
 
 	.head-tools {

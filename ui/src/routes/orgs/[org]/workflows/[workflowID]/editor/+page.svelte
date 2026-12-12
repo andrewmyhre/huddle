@@ -27,7 +27,7 @@
 	import { addRename, fromServerInputs, pendingRenames, placeholders, renameInFlow, toServerInputs, usedInputs, type InputDraft } from '$lib/components/workflowEditor/inputs';
 	import { bodyValues, PROMPT_HELP, stepValues, withPromptInputs, type PromptHelp } from '$lib/components/workflowEditor/prompts';
 	import type { ForEachCalls } from '$lib/components/workflowEditor/ForEachBody.svelte';
-	import { addApproval, addForEach, addRepeat, addStep, addWorkflowStep, allRows, deleteStep, emptyFlow, forEachSource, giveRepeatOutcomes, isWorkflowStep, ITEM, moveRow, moveStep, removeForEach, scopeOfStep, steps as flowSteps, UNTITLED, updateRow, updateStep, type Flow, type StepChange, type StepNode } from '$lib/components/workflowEditor/flow';
+	import { addApproval, addForEach, addRepeat, addStep, addWorkflowStep, allRows, deleteStep, emptyFlow, forEachSource, giveRepeatOutcomes, isWorkflowStep, ITEM, moveRow, moveStep, removeForEach, scopeOfStep, setThen, fixTargets, steps as flowSteps, UNTITLED, updateRow, updateStep, type Flow, type StepChange, type StepNode } from '$lib/components/workflowEditor/flow';
 	import { keepMap } from '$lib/components/workflowEditor/inputMap';
 	import { applyPlan, forgetGone, fromServer, goneRecords, markSaved, planSave, SaveFailed, storedJournal, storedRenames, type Ids, type Rename, type RenameJournal, type Saved, type SaveJournal } from '$lib/components/workflowEditor/serverFlow';
 
@@ -297,6 +297,8 @@
 	function edit(next: Flow, nextInputs: InputDraft[] = inputs, rename?: Rename, draft?: Unnamed) {
 		// IMM-3213: run mode takes no edit.
 		if (!api || runMode) return;
+		// IMM-3237: a target whose step has gone or moved out of reach falls back to next in the same edit (one undo entry).
+		next = fixTargets(next);
 		if (!rename && sameValue(next, flow) && sameValue(nextInputs, inputs)) return;
 		if (draft === 'drop' && unnamed) {
 			unnamed = null;
@@ -838,6 +840,7 @@
 					onremoveforeach={(id) => graphEdit(() => removeForEach(flow, id))}
 					onrepeat={(id) => graphEdit(() => addRepeat(flow, id))}
 					ongiveoutcomes={(id) => graphEdit(() => giveRepeatOutcomes(flow, id))}
+					onthen={view.editable ? (stepId, outcomeId, then) => graphEdit(() => setThen(flow, stepId, outcomeId, then)) : undefined}
 					{calls}
 				/>
 			{/if}

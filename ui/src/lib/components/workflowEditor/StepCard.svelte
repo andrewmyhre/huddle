@@ -4,8 +4,9 @@
 	import { elapsed, type CardRun } from './runGraph';
 	import { autosize } from './autosize';
 	import Outcomes from './Outcomes.svelte';
+	import OwnThen from './OwnThen.svelte';
 	import type { Unnamed } from './history';
-	import { addField as withField, addOutcome as withOutcome, GATE_COMMENT, isGate, MAX_SHOW_OUTPUTS, showOutputProblem, UNTITLED, type Outcome, type StepChange, type StepNode } from './flow';
+	import { addField as withField, addOutcome as withOutcome, GATE_COMMENT, hasNamedOutcome, isGate, MAX_SHOW_OUTPUTS, showOutputProblem, UNTITLED, type Outcome, type StepChange, type StepNode, type Then, type ThenChoice } from './flow';
 	import { previewNames } from '$lib/api/outputFields';
 	import { MAX_INPUTS } from './inputs';
 	import { classify, parsePrompt, PROMPT_HELP, replaceToken, slugName, type PlaceholderKind, type PromptHelp } from './prompts';
@@ -57,7 +58,10 @@
 		run,
 		now = 0,
 		runMenu,
-		streaming = false
+		streaming = false,
+		thens,
+		ownThens,
+		onthen
 	}: {
 		step: StepNode;
 		/** IMM-3201: `unnamed` marks an output added and not yet named, or its undoing (one undo entry with its name). */
@@ -81,6 +85,15 @@
 		runMenu?: Snippet<[StepNode, CardRun, () => void]>;
 		/** IMM-3214: this step's agent stream is open in the popout: the card is highlighted. */
 		streaming?: boolean;
+		/** IMM-3237: where each named outcome (or answer) may lead; no then selects when unset. */
+		thens?: ThenChoice[];
+		/**
+		 * IMM-3237: where the step's own (Any) output may lead, for a step that can route Any (canRouteAny), whatever its
+		 * outcomes. Shown as OwnThen: a select, or a small "Then: Next" link while it goes to Next.
+		 */
+		ownThens?: ThenChoice[];
+		/** IMM-3237: a target picked: an outcome's, or (null) the step's own. */
+		onthen?: (outcomeId: string | null, then: Then) => void;
 	} = $props();
 
 	let editing: 'title' | 'prompt' | null = $state(null);
@@ -637,13 +650,17 @@
 	{#if gateFieldOutcomes.length > 0}
 		<Outcomes bind:this={gateOutputs} {readonly} mode="fields" {reserved} stepTitle={step.title} outcomes={gateFieldOutcomes} onchange={gateFieldsChange} />
 	{/if}
-	<Outcomes bind:this={outputs} {readonly} mode="answers" stepTitle={step.title} outcomes={step.outcomes} onchange={(outcomes, unnamed) => onchange({ outcomes }, unnamed)} />
-	{#if !repeats}
-		<!-- IMM-3230: outside a Repeat's until the answer is recorded and the run goes on to the next step whatever it is. -->
+	<Outcomes bind:this={outputs} {readonly} mode="answers" stepTitle={step.title} outcomes={step.outcomes} onchange={(outcomes, unnamed) => onchange({ outcomes }, unnamed)} {thens} onthen={onthen ? (id, t) => onthen(id, t) : undefined} />
+	{#if !repeats && !thens?.length}
+		<!-- IMM-3230: outside a Repeat's until the answer is recorded and the run goes on to the next step whatever it is. IMM-3237: unless each answer says where it goes. -->
 		<p class="gate-note" data-testid="gate-continues">Every answer continues to the next step</p>
 	{/if}
 {:else if hasOutputs}
-	<Outcomes bind:this={outputs} {readonly} stepTitle={step.title} outcomes={step.outcomes} onchange={(outcomes, unnamed) => onchange({ outcomes }, unnamed)} {onforeach} />
+	<Outcomes bind:this={outputs} {readonly} stepTitle={step.title} outcomes={step.outcomes} onchange={(outcomes, unnamed) => onchange({ outcomes }, unnamed)} {onforeach} {thens} onthen={onthen ? (id, t) => onthen(id, t) : undefined} />
+{/if}
+{#if !gate && ownThens && ownThens.length > 0}
+	<!-- IMM-3237: where the step's Any output goes, whatever its named outcomes: Any, a missing or unknown answer, or a step with none. -->
+	<OwnThen stepTitle={step.title} value={step.then} choices={ownThens} named={hasNamedOutcome(step)} {readonly} onthen={onthen ? (t) => onthen(null, t) : undefined} />
 {/if}
 {#if showMenu && runMenu && run}
 	<!-- IMM-3213: the run menu hangs beside the card; a bridge of padding keeps the hover while the pointer crosses. -->

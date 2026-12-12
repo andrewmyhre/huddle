@@ -3,7 +3,7 @@ import { outputsProblem, previewNames, toFields, type FieldRow, type OutputField
 import { workflowGroupErrorText, type WorkflowGroup, type WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
 import { workflowLinkErrorText, type WorkflowLinksRegistry, type WorkflowStepLink } from '$lib/api/workflowLinks';
 import { ANY_ANSWER, workflowStepErrorText, type AnswerInput, type StepFields, type WorkflowStep, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
-import { allRows, bodyOf, forEachSource, isWorkflowStep, forEachWarning, GATE_COMMENT, isGate, MAX_SHOW_OUTPUTS, modeOf, showOutputProblem, repeatLast, steps as flowSteps, UNTITLED, untilChoices, untilOf, type Flow, type ForEach, type GroupMode, type Outcome, type OutputType, type Row, type StepNode, type WaitFor, waitForOf } from './flow';
+import { allRows, bodyOf, forEachSource, rowEntry, thenTarget, isWorkflowStep, forEachWarning, GATE_COMMENT, isGate, MAX_SHOW_OUTPUTS, modeOf, showOutputProblem, repeatLast, steps as flowSteps, UNTITLED, untilChoices, untilOf, type Flow, type ForEach, type GroupMode, type Outcome, type OutputType, type Row, type StepNode, type Then, type WaitFor, waitForOf } from './flow';
 import { templateProblem } from './prompts';
 import { inputMapProblem } from './inputMap';
 
@@ -286,7 +286,17 @@ export interface LoadedRow {
 	source?: { step: WorkflowStep; field: OutputField };
 	/** A Repeat's until (IMM-3194): the last step's answer whose own link leaves the loop. */
 	until?: string;
+	/**
+	 * IMM-3237: a plain row's Any when it does not go to the next row: End (unlinked or an End link, with rows after it)
+	 * or back to an earlier row's entry (a server step id).
+	 */
+	exit?: LoadedRoute;
+	/** IMM-3237: by step then answer (server ids), where each answer leads, for a step in a plain row or a sequential group. */
+	routes?: Record<string, Record<string, LoadedRoute>>;
 }
+
+/** IMM-3237: a target as loaded, by server step id (see flow.ts Then). */
+export type LoadedRoute = 'next' | 'end' | { step: string } | { loop: string };
 
 /**
  * The rows the new editor draws, or null when the graph is not one it builds. Every visible step is a prompt step
@@ -307,8 +317,27 @@ export interface LoadedRow {
  * IMM-3225: `steps` and `links` are one scope's (the top level, or one for-each's body: the links from its steps), and
  * the scope starts at its lowest-positioned step. A link to a step of another scope is read-only. `outer` are the steps
  * an outer scope shows before the for-each holding this body, whose lists a for-each here may run over too.
+ *
+ * IMM-3237 (per-answer targets, see flow.ts Then): the Any walk above still decides the rows. Then:
+ * - a plain row whose Any goes back to an earlier row's entry (or its own step) is a loop of that step's own output
+ *   (`exit`), and the walk goes on as if its Any ended;
+ * - when the walk ends with steps left, it goes on at the lowest-positioned step left, and the row before must be a
+ *   plain row, whose Any then ends the run (`exit` end) instead of going to the next row;
+ * - an answer of a step in a plain row or a sequential group may have links of its own (`routes`): one End link, one
+ *   link to a row entry of the scope (a plain row's step, a sequential group's or a Repeat's first step, a for-each),
+ *   or links to exactly the step's natural successors (next, even a split to a parallel group). Any other split of an
+ *   answer is read-only, with a reason in `notes`, as is an answer link from a parallel group's step or a Repeat's
+ *   (but its until). An answer with no links of its own follows its step's `exit`.
+ * Repeat comes first: a chain whose last step's Any goes back to its first, with exactly one answer leaving, is a Repeat.
  */
-export function rowsOf(steps: WorkflowStep[], links: WorkflowStepLink[], journal?: Journal, outer: WorkflowStep[] = [], all: WorkflowStep[] = steps): LoadedRow[] | null {
+export function rowsOf(
+	steps: WorkflowStep[],
+	links: WorkflowStepLink[],
+	journal?: Journal,
+	outer: WorkflowStep[] = [],
+	all: WorkflowStep[] = steps,
+	notes?: string[]
+): LoadedRow[] | null {
 	const ordered = [...steps].sort((a, b) => a.position - b.position);
 	// IMM-3230: an approval gate's fields never name an answer (the server refuses it), so its outputs always fit.
 	// IMM-3225: a Workflow step (sub_workflow) has answers to branch on but no fields of its own (the server refuses them).
@@ -375,6 +404,9 @@ export function rowsOf(steps: WorkflowStep[], links: WorkflowStepLink[], journal
 		seen.add(s.id);
 		return true;
 	};
+	// IMM-3237: the one server step a loaded row is entered by (flow.ts rowEntry), and whether it is a plain row.
+	const entryOf = (r: LoadedRow) => (r.mode === 'parallel' ? null : r.steps[0]);
+	const plain = (r: LoadedRow) => !r.source && !r.group && !r.until && r.steps.length === 1 && isCardKind(r.steps[0]);
 
 	const rows: LoadedRow[] = [];
 	const first = ordered[0];
@@ -389,6 +421,7 @@ export function rowsOf(steps: WorkflowStep[], links: WorkflowStepLink[], journal
 		entries = targets(first);
 		if (entries.length < 2) return null;
 	}
+	for (;;) {
 	while (entries.length > 0) {
 		const head = entries[0];
 		if (entries.length === 1 && !head.group_id) {
@@ -412,8 +445,15 @@ export function rowsOf(steps: WorkflowStep[], links: WorkflowStepLink[], journal
 				continue;
 			}
 			if (!visit(head)) return null;
-			rows.push({ steps: [head] });
+			const row: LoadedRow = { steps: [head] };
+			rows.push(row);
 			entries = targets(head);
+			// IMM-3237: Any back to an earlier row's entry (or the step itself) is a loop of the step's own output.
+			if (entries.length === 1 && seen.has(entries[0].id)) {
+				if (!rows.some((r) => entryOf(r) === entries[0])) return null;
+				row.exit = { loop: entries[0].id };
+				entries = [];
+			}
 			continue;
 		}
 		const g = head.group_id;
@@ -446,7 +486,61 @@ export function rowsOf(steps: WorkflowStep[], links: WorkflowStepLink[], journal
 		rows.push({ steps: group, group: g, mode: 'parallel', join, ...(start && rows.length === 0 ? { start } : {}) });
 		entries = targets(join);
 	}
-	return seen.size === ordered.length && [...own.keys()].every((id) => until.has(id)) ? rows : null;
+	// IMM-3237: steps left once the walk ends go on at the lowest-positioned one; the row before ends the run instead.
+	// It must come after every step placed so far, so the rows keep the server's order and a save moves nothing.
+	const rest = ordered.find((s) => !seen.has(s.id));
+	if (!rest) break;
+	const last = rows[rows.length - 1];
+	if (!last || !plain(last) || ordered.some((s) => seen.has(s.id) && s.position > rest.position)) return null;
+	last.exit ??= 'end';
+	entries = [rest];
+	}
+	if (seen.size !== ordered.length) return null;
+	// IMM-3237: every answer's own links (see above).
+	const place = new Map<string, [number, number]>();
+	rows.forEach((r, i) => r.steps.forEach((s, k) => place.set(s.id, [i, k])));
+	const entriesIn = (r: LoadedRow) => (r.mode === 'parallel' ? r.steps : [r.steps[0]]);
+	const natural = (row: number, k: number) => (k + 1 < rows[row].steps.length ? [rows[row].steps[k + 1]] : row + 1 < rows.length ? entriesIn(rows[row + 1]) : []);
+	for (const [id, answers] of own) {
+		const at = place.get(id);
+		if (!at) return null;
+		const r = rows[at[0]];
+		if (r.until) {
+			if (until.has(id)) continue;
+			return null;
+		}
+		const s = r.steps[at[1]];
+		if (r.source || r.mode === 'parallel') return null;
+		const routes: Record<string, LoadedRoute> = {};
+		for (const [answer, to] of answers) {
+			const label = answersOf(s).find((a) => a.id === answer)?.label;
+			if (label === undefined || (to.includes(null) && to.length > 1)) return null;
+			const nat = natural(at[0], at[1]);
+			if (to.length === 1 && to[0] === null) routes[answer] = 'end';
+			else if (to.length === nat.length && nat.every((n) => to.includes(n))) routes[answer] = 'next';
+			else if (to.length === 1 && rows.some((x) => entryOf(x) === to[0])) {
+				const t = to[0]!;
+				routes[answer] = place.get(t.id)![0] > at[0] ? { step: t.id } : { loop: t.id };
+			} else {
+				notes?.push(
+					to.length > 1
+						? `“${s.name}” sends its answer “${label}” to several steps at once, which the new editor can't show yet.`
+						: `“${s.name}” sends its answer “${label}” to a step it can't go to directly (inside a group or a Repeat), which the new editor can't show yet.`
+				);
+				return null;
+			}
+		}
+		r.routes = { ...r.routes, [id]: routes };
+	}
+	// IMM-3237: an answer with no links of its own follows its step's Any, so it leads where the step's exit does.
+	for (const r of rows) {
+		if (!r.exit) continue;
+		const s = r.steps[0];
+		const routes = { ...(r.routes?.[s.id] ?? {}) };
+		for (const a of answersOf(s)) routes[a.id] ??= r.exit;
+		r.routes = { ...r.routes, [s.id]: routes };
+	}
+	return rows;
 }
 
 /** The visible steps in the order the new editor draws them, or null when it cannot draw them (see rowsOf). */
@@ -498,8 +592,10 @@ export function fromServer(
 	const load = (parent: WorkflowStep | null, outer: WorkflowStep[]): LoadedScope | null => {
 		const mine = inScope.get(parent?.id ?? null) ?? [];
 		for (const s of mine) placed.add(s.id);
-		const rows = rowsOf(mine, linksOf.get(parent?.id ?? null) ?? [], journal, outer, steps);
-		if (!rows) reason(parent ? `The body of “${parent.name}” has parts the new editor can't show yet.` : TOP_REASON);
+		// IMM-3237: a scope that does not load for a reason rowsOf can name (an answer split) says so.
+		const notes: string[] = [];
+		const rows = rowsOf(mine, linksOf.get(parent?.id ?? null) ?? [], journal, outer, steps, notes);
+		if (!rows) reason(notes[0] ?? (parent ? `The body of “${parent.name}” has parts the new editor can't show yet.` : TOP_REASON));
 		// Each for-each's body, with the steps shown before the for-each; in a scope that does not load, for its reasons only.
 		const forEaches: [WorkflowStep, WorkflowStep[]][] = rows
 			? rows.flatMap((r, i) => (r.source ? [[r.steps[0], [...outer, ...rows.slice(0, i).flatMap((x) => x.steps)]] as [WorkflowStep, WorkflowStep[]]] : []))
@@ -582,6 +678,25 @@ export function fromServer(
 	let rowCount = 0;
 	// IMM-3225: bodies are built after the scope holding them, so the top level keeps row-1 to row-n.
 	const later: (() => void)[] = [];
+	// IMM-3237: each for-each's row id by its server step id, and a loaded target as the editor's.
+	const feRows = new Map<string, string>();
+	const thenOf = (t: LoadedRoute): Then | undefined => {
+		if (t === 'next') return undefined;
+		if (t === 'end') return 'end';
+		return 'step' in t ? { step: feRows.get(t.step) ?? t.step } : { loop: feRows.get(t.loop) ?? t.loop };
+	};
+	const routeSteps = (made: StepNode[], r: LoadedRow) =>
+		made.forEach((n, k) => {
+			const s = r.steps[k];
+			const own = k === 0 && r.exit ? thenOf(r.exit) : undefined;
+			if (own) n.then = own;
+			const routes = r.routes?.[s.id] ?? {};
+			n.outcomes = n.outcomes.map((o) => {
+				const answer = ids.answers.get(o.id);
+				const then = answer === undefined || !routes[answer] ? undefined : thenOf(routes[answer]);
+				return then ? { ...o, then } : o;
+			});
+		});
 	const rowOf = (r: LoadedRow, bodies: Map<string, LoadedScope>): Row => {
 		const id = `row-${++rowCount}`;
 		if (r.source) {
@@ -596,6 +711,7 @@ export function fromServer(
 				inputMap: { ...(s.input_map ?? {}) },
 				name: s.name
 			};
+			feRows.set(s.id, id);
 			const body = bodies.get(s.id);
 			if (body) later.push(() => (forEach.body = body.rows.map((b) => rowOf(b, body.bodies))));
 			else if (s.call_workflow_id) {
@@ -616,7 +732,10 @@ export function fromServer(
 		// IMM-3193: a parallel group's rule is its join's; all_succeed (or none, as stored before rules) is the default.
 		const rule = r.join?.join_rule;
 		const waitFor: { waitFor?: WaitFor } = rule && rule !== 'all_succeed' ? { waitFor: rule } : {};
-		return { id, steps: r.steps.map(node), ...(r.mode ? { mode: r.mode } : {}), ...waitFor };
+		const made = r.steps.map(node);
+		// IMM-3237: targets, once every row has its id (a for-each target is its row id); `next` stays unset.
+		if (r.exit || r.routes) later.push(() => routeSteps(made, r));
+		return { id, steps: made, ...(r.mode ? { mode: r.mode } : {}), ...waitFor };
 	};
 	// Read-only: every step in position order, one to a row, body steps included (positions are depth first).
 	const scope: LoadedScope = drawn ? top! : { rows: [...steps].sort((a, b) => a.position - b.position).map((s) => ({ steps: [s] })), bodies: new Map() };
@@ -1083,6 +1202,14 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 		if (untilChoices(r).length === 0) return { problem: `Give “${title}” ${noun}s, so its Repeat knows when to stop, to save.` };
 		return { problem: `Pick the ${noun} of “${title}” its Repeat stops on to save.` };
 	}
+	// IMM-3237: every target is a row entry of its step's own scope (fixTargets keeps them so; this is the last check).
+	for (const { rows } of scopes) {
+		const entries = new Set(rows.flatMap((r) => (rowEntry(r) === null ? [] : [rowEntry(r)!])));
+		for (const s of rows.flatMap((r) => r.steps)) {
+			const bad = [s.then, ...s.outcomes.map((o) => o.then)].some((t) => thenTarget(t) !== null && !entries.has(thenTarget(t)!));
+			if (bad) return { problem: `“${s.title.trim() || UNTITLED}” leads to a step that is not in its part of the workflow. Pick another target to save.` };
+		}
+	}
 
 	const byServerId = new Map(saved.steps.map((s) => [s.id, s]));
 
@@ -1453,6 +1580,9 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 	const want = new Map<string, string[]>();
 	// IMM-3194: a Repeat's last step's until answer to the next row's entries (none: End), by the step's editor id.
 	const untilWant = new Map<string, { outcome: string; to: string[] }>();
+	// IMM-3237: a step's natural successor, and a target as the editor ids it links to (next: the natural one; End: none).
+	const natural = new Map<string, string[]>();
+	const toOf = (t: Then | undefined, stepId: string): string[] => (t === undefined || t === 'next' ? (natural.get(stepId) ?? []) : t === 'end' ? [] : [thenTarget(t)!]);
 	for (const { rows } of scopes)
 		rows.forEach((r, i) => {
 			if (r.repeat) {
@@ -1466,6 +1596,10 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 				for (const s of r.steps) want.set(s.id, [joinKey(r.id)]);
 			} else r.steps.slice(0, -1).forEach((s, k) => want.set(s.id, [r.steps[k + 1].id]));
 			want.set(exitOf(r), i + 1 < rows.length ? entriesOf(rows[i + 1]) : []);
+			// IMM-3237: a step's natural successor (its outcomes' `next`), and a plain row's own target for its Any.
+			if (r.forEach || isParallel(r)) return;
+			r.steps.forEach((s) => natural.set(s.id, want.get(s.id)!));
+			if (r.steps.length === 1 && r.steps[0].then) want.set(r.steps[0].id, toOf(r.steps[0].then, r.steps[0].id));
 		});
 
 	// Each output changes only where it differs: an unlinked last exit (an End link there stays: it means the same),
@@ -1498,23 +1632,51 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 		for (const id of missing) links.push({ op: 'link', stepId: it.id, to: id, add: true });
 	}
 
-	// Answer links (IMM-3194): only a Repeat's until has any. Others go; the until's are set whole when they differ.
+	// Answer links. A Repeat's until (IMM-3194) always has its own; elsewhere (IMM-3237) an answer has its own links only
+	// when it leads somewhere other than its step's Any. One already where it should be stays, even one that only says
+	// what Any does (a classic workflow's), so a save with no edit writes nothing; one that differs is replaced whole (a
+	// set replaces an output's links in one request); one no longer wanted goes. Answers of a parallel group's step or
+	// a Repeat's (but the until) have none.
 	const answerLinks = saved.links.filter((l) => l.answer_id !== null && live(l));
+	const sameTo = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
+	const holds = (have: WorkflowStepLink[], to: string[]) =>
+		to.length === 0 ? have.length === 1 && have[0].to_step_id === null : have.length === to.length && to.every((id) => have.some((l) => l.to_step_id !== null && l.to_step_id === keptId(id)));
+	const routing = new Set(everyRow.filter((r) => !r.forEach && !r.repeat && !isParallel(r)).flatMap((r) => r.steps.map((s) => s.id)));
 	for (const it of items) {
 		const serverId = keptId(it.id);
 		const mine = serverId ? answerLinks.filter((l) => l.from_step_id === serverId) : [];
+		// Outcome id to the editor ids its own links go to ([]: End).
+		const own = new Map<string, string[]>();
 		const u = untilWant.get(it.id);
-		const answer = u ? ids.answers.get(u.outcome) : undefined;
-		const ofUntil = answer ? mine.filter((l) => l.answer_id === answer) : [];
-		for (const l of mine) if (!ofUntil.includes(l)) links.push({ op: 'unlink', linkId: l.id });
-		if (!u) continue;
-		const same =
-			u.to.length === 0
-				? ofUntil.length === 1 && ofUntil[0].to_step_id === null
-				: ofUntil.length === u.to.length && u.to.every((id) => ofUntil.some((l) => l.to_step_id !== null && l.to_step_id === keptId(id)));
-		if (same) continue;
-		if (u.to.length === 0) links.push({ op: 'link', stepId: it.id, to: null, answer: u.outcome });
-		else u.to.forEach((id, k) => links.push(k === 0 ? { op: 'link', stepId: it.id, to: id, answer: u.outcome } : { op: 'link', stepId: it.id, to: id, add: true, answer: u.outcome }));
+		if (u) own.set(u.outcome, u.to);
+		else if (it.node && routing.has(it.id)) {
+			const any = want.get(it.id) ?? [];
+			for (const o of it.node.outcomes) {
+				if (o.label === null) continue;
+				const to = toOf(o.then, it.id);
+				const answer = ids.answers.get(o.id);
+				const have = answer === undefined ? [] : mine.filter((l) => l.answer_id === answer);
+				// Where Any goes already: no link of its own, though one saying the same stays.
+				if (sameTo(to, any)) {
+					if (have.length > 0 && holds(have, to)) own.set(o.id, to);
+					continue;
+				}
+				own.set(o.id, to);
+			}
+		}
+		const keep = new Set<string>();
+		const writes: Op[] = [];
+		for (const [outcome, to] of own) {
+			const answer = ids.answers.get(outcome);
+			const have = answer === undefined ? [] : mine.filter((l) => l.answer_id === answer);
+			// Replaced by the first set below, or kept as they are: not unlinked first either way.
+			for (const l of have) keep.add(l.id);
+			if (holds(have, to)) continue;
+			if (to.length === 0) writes.push({ op: 'link', stepId: it.id, to: null, answer: outcome });
+			else to.forEach((id, k) => writes.push(k === 0 ? { op: 'link', stepId: it.id, to: id, answer: outcome } : { op: 'link', stepId: it.id, to: id, add: true, answer: outcome }));
+		}
+		for (const l of mine) if (!keep.has(l.id)) links.push({ op: 'unlink', linkId: l.id });
+		links.push(...writes);
 	}
 
 	return {

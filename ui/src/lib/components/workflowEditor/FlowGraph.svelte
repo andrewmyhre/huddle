@@ -26,6 +26,9 @@
 		bodyOf,
 		canAddForEach,
 		canRepeat,
+		canRouteAny,
+		thenChoices,
+		type Then,
 		isWorkflowStep,
 		moveProblem,
 		moveRow,
@@ -103,6 +106,7 @@
 		onremoveforeach,
 		onrepeat,
 		ongiveoutcomes,
+		onthen,
 		calls,
 		readonly = false,
 		run
@@ -128,6 +132,11 @@
 		onrepeat?: (stepId: string) => void;
 		/** Give a Repeat's last step the outcomes Done and Try again and pick Done, as one edit (IMM-3194, giveRepeatOutcomes). */
 		ongiveoutcomes: (rowId: string) => void;
+		/**
+		 * IMM-3237: a target picked for a step's named outcome, or (null) its own output. With it each card shows its then
+		 * selects (disabled while `readonly`); unset (a flow the editor can't build), none: they would say Next untruly.
+		 */
+		onthen?: (stepId: string, outcomeId: string | null, then: Then) => void;
 		/** What a for-each body needs from the page (IMM-3191): workflows to pick, previews, and leaving to edit one. */
 		calls?: ForEachCalls;
 		/** Shown for reading only (IMM-3189): no editing, dragging or adding. */
@@ -456,9 +465,9 @@
 						<div class="card-wrap" class:lifted>
 							{#if isWorkflowStep(step)}
 								<!-- IMM-3227: a Workflow step: picker, preview, input mapping and answers. -->
-								<WorkflowStepCard {step} {readonly} {calls} inBody={scope !== null} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} />
+								<WorkflowStepCard {step} {readonly} {calls} inBody={scope !== null} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} thens={onthen ? thenChoices(flow, step.id) : undefined} ownThens={onthen && canRouteAny(flow, step.id) ? thenChoices(flow, step.id) : undefined} onthen={onthen ? (o, t) => onthen(step.id, o, t) : undefined} />
 							{:else}
-							<StepCard {step} {readonly} run={run?.graph.cards[step.id]} now={run?.now} runMenu={run?.menu} streaming={run?.streaming !== undefined && run.streaming === step.id} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} onforeach={canAddForEach(flow, step.id) ? (fieldId) => onforeach(step.id, fieldId) : undefined} onrepeat={onrepeat && canRepeat(flow, step.id) ? () => onrepeat(step.id) : undefined} repeats={rp !== undefined && repeatLast(row)?.id === step.id} />
+							<StepCard {step} {readonly} run={run?.graph.cards[step.id]} now={run?.now} runMenu={run?.menu} streaming={run?.streaming !== undefined && run.streaming === step.id} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} onforeach={canAddForEach(flow, step.id) ? (fieldId) => onforeach(step.id, fieldId) : undefined} onrepeat={onrepeat && canRepeat(flow, step.id) ? () => onrepeat(step.id) : undefined} repeats={rp !== undefined && repeatLast(row)?.id === step.id} thens={onthen ? thenChoices(flow, step.id) : undefined} ownThens={onthen && canRouteAny(flow, step.id) ? thenChoices(flow, step.id) : undefined} onthen={onthen ? (o, t) => onthen(step.id, o, t) : undefined} />
 							{/if}
 						</div>
 					{/if}

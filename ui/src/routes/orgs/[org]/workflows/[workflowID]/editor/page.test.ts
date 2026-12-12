@@ -3325,3 +3325,157 @@ describe('workflow editor page: approval steps (IMM-3230)', () => {
 		expect(screen.getByTestId('editor-run-bar').textContent).toContain('Run running');
 	}, 15000);
 });
+
+describe('workflow editor page: route by answer (IMM-3237)', () => {
+	const APPROVE = 'aaaaaaaa-0000-4000-8000-000000000001';
+	const CHANGES = 'aaaaaaaa-0000-4000-8000-000000000002';
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		orgsMock.mockResolvedValue([acme]);
+		localStorage.clear();
+		registry(vi.fn().mockResolvedValue(flow));
+	});
+
+	/** Plan, then a classic gate: Approve on to Ship (by Any), Request changes back to Plan, on the fake server. */
+	function setup() {
+		const gate = step('g', 'Sign off', 1, {
+			kind: 'approval',
+			prompt: 'Ship it?',
+			answers: [
+				{ id: APPROVE, label: 'Approve', condition: '' },
+				{ id: CHANGES, label: 'Request changes', condition: '' }
+			]
+		} as Partial<WorkflowStep>);
+		const server = workflowStepsServer(
+			[step('plan', 'Plan', 0, { prompt: 'Plan it' }), gate, step('ship', 'Ship', 2, { prompt: 'Ship it' })],
+			[link('l1', 'plan', 'g'), link('l2', 'g', 'ship'), { ...link('l3', 'g', 'plan'), answer_id: CHANGES }]
+		);
+		stepsMock.mockReturnValue(server.steps);
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		return server;
+	}
+
+	const then = (label: string) => screen.findByRole('combobox', { name: `Then, after ${label}` }) as Promise<HTMLSelectElement>;
+
+	it('loads a classic gate editable, saves a changed target as one link, and a reload then a save with no edit writes nothing', async () => {
+		const server = setup();
+		const { unmount } = render(Page);
+		const approve = await then('Approve');
+		expect(screen.queryByRole('note')).toBeNull();
+		expect(approve.value).toBe('next');
+		expect((await then('Request changes')).value).toBe('to:plan');
+		// Each answer says where it goes, so the gate does not claim every answer continues.
+		expect(screen.queryByTestId('gate-continues')).toBeNull();
+
+		await fireEvent.change(approve, { target: { value: 'end' } });
+		await waitFor(() => expect(server.calls).toEqual([['link', 'g', APPROVE, null]]));
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+		unmount();
+
+		const writes = server.calls.length;
+		render(Page);
+		expect((await then('Approve')).value).toBe('end');
+		expect((await then('Request changes')).value).toBe('to:plan');
+		await fireEvent.blur(window);
+		await new Promise((r) => setTimeout(r, 50));
+		expect(server.calls.length).toBe(writes);
+	});
+
+	it('undoes and redoes a target change, saving each', async () => {
+		const server = setup();
+		render(Page);
+		const changes = await then('Request changes');
+		await fireEvent.change(changes, { target: { value: 'next' } });
+		await waitFor(() => expect(server.state().links.some((l) => l.answer_id === CHANGES)).toBe(false));
+		const tools = within(screen.getByRole('group', { name: 'Editor' }));
+		await fireEvent.click(tools.getByRole('button', { name: 'Undo' }));
+		await waitFor(() => expect(server.state().links.find((l) => l.answer_id === CHANGES)?.to_step_id).toBe('plan'));
+		expect((await then('Request changes')).value).toBe('to:plan');
+		await fireEvent.click(tools.getByRole('button', { name: 'Redo' }));
+		await waitFor(() => expect(server.state().links.some((l) => l.answer_id === CHANGES)).toBe(false));
+	});
+});
+
+describe('workflow editor page: a step’s own route, its Any (IMM-3237 review)', () => {
+	const DONE = 'aaaaaaaa-0000-4000-8000-000000000011';
+	const AGAIN = 'aaaaaaaa-0000-4000-8000-000000000012';
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		orgsMock.mockResolvedValue([acme]);
+		localStorage.clear();
+		registry(vi.fn().mockResolvedValue(flow));
+	});
+
+	function serve(steps: WorkflowStep[], links: WorkflowStepLink[]) {
+		const server = workflowStepsServer(steps, links);
+		stepsMock.mockReturnValue(server.steps);
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		return server;
+	}
+
+	const own = (name: string) => screen.findByRole('combobox', { name }) as Promise<HTMLSelectElement>;
+	const anyOf = (server: ReturnType<typeof serve>, from: string) => server.state().links.filter((l) => l.from_step_id === from && l.answer_id === null).map((l) => l.to_step_id);
+
+	it('loads two answers and an Any loop back with the Any route shown beside the answers', async () => {
+		// Review: Done on to Ship (its own link), Again ends, and Any (or a missing or unknown answer) back to Plan.
+		const review = step('review', 'Review', 1, {
+			prompt: 'Review it',
+			answers: [
+				{ id: DONE, label: 'Done', condition: '' },
+				{ id: AGAIN, label: 'Again', condition: '' }
+			]
+		} as Partial<WorkflowStep>);
+		serve(
+			[step('plan', 'Plan', 0, { prompt: 'Plan it' }), review, step('ship', 'Ship', 2, { prompt: 'Ship it' })],
+			[link('l1', 'plan', 'review'), link('l2', 'review', 'plan'), { ...link('l3', 'review', 'ship'), answer_id: DONE }, { ...link('l4', 'review', null), answer_id: AGAIN }, link('l5', 'ship', null)]
+		);
+		render(Page);
+		expect((await own('Then, after Done')).value).toBe('next');
+		expect((await own('Then, after Again')).value).toBe('end');
+		expect((await own('Any other answer, after Review')).value).toBe('to:plan');
+	});
+
+	it('keeps a step’s own loop back shown and saved when it is given an outcome', async () => {
+		const server = serve([step('plan', 'Plan', 0, { prompt: 'Plan it' }), step('review', 'Review', 1, { prompt: 'Review it', output_fields: [{ name: 'summary', label: 'Summary', type: 'text', description: '' }] }), step('ship', 'Ship', 2, { prompt: 'Ship it' })], [link('l1', 'plan', 'review'), link('l2', 'review', 'plan')]);
+		render(Page);
+		expect((await own('Then, after Review')).value).toBe('to:plan');
+
+		await fireEvent.click(await screen.findByRole('button', { name: 'Add an outcome to Review' }));
+		const name = await screen.findByRole('textbox', { name: 'Outcome name' });
+		await fireEvent.input(name, { target: { value: 'Approved' } });
+		await fireEvent.keyDown(name, { key: 'Enter' });
+		await waitFor(() => expect(server.state().steps.find((s) => s.id === 'review')?.answers?.map((a) => a.label)).toContain('Approved'));
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+
+		expect((await own('Any other answer, after Review')).value).toBe('to:plan');
+		expect(screen.queryByRole('combobox', { name: 'Then, after Review' })).toBeNull();
+		// Any still loops back; each named outcome goes on to Ship by a link of its own.
+		expect(anyOf(server, 'review')).toEqual(['plan']);
+		const answers = server.state().steps.find((s) => s.id === 'review')!.answers!;
+		for (const a of answers) expect(server.state().links.filter((l) => l.answer_id === a.id).map((l) => l.to_step_id)).toEqual(['ship']);
+	});
+
+	it('shows a plain step’s Next as a small link, and keeps the select once picked so End can be picked again after Next', async () => {
+		const server = serve([step('plan', 'Plan', 0, { prompt: 'Plan it' }), step('ship', 'Ship', 1, { prompt: 'Ship it' })], [link('l1', 'plan', 'ship')]);
+		render(Page);
+		const open = await screen.findByRole('button', { name: 'Then, after Plan: Next. Change' });
+		expect(open.textContent).toBe('Then: Next');
+		expect(screen.queryByRole('combobox', { name: 'Then, after Plan' })).toBeNull();
+
+		await fireEvent.click(open);
+		const select = await own('Then, after Plan');
+		await fireEvent.change(select, { target: { value: 'end' } });
+		// End: no Any link (an unlinked exit ends the run).
+		await waitFor(() => expect(anyOf(server, 'plan')).toEqual([]));
+		await fireEvent.change(await own('Then, after Plan'), { target: { value: 'next' } });
+		await waitFor(() => expect(anyOf(server, 'plan')).toEqual(['ship']));
+		const again = await own('Then, after Plan');
+		expect(again.value).toBe('next');
+		await fireEvent.change(again, { target: { value: 'end' } });
+		await waitFor(() => expect(anyOf(server, 'plan')).toEqual([]));
+	});
+});
