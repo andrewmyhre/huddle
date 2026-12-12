@@ -876,3 +876,42 @@ describe('branch geometry (IMM-3238)', () => {
 		expect(room('row-1')).toBe('');
 	});
 });
+
+describe('the line into the next item (IMM-3278)', () => {
+	afterEach(cleanup);
+
+	const rowEl = (id: string) => document.querySelector<HTMLElement>(`[data-row-id="${id}"]`)!;
+
+	it('is not drawn when the step above only leads to End, and is when it goes Next', () => {
+		graph({ rows: [{ id: 'row-1', steps: [node('plan', [], 'end')] }, { id: 'row-2', steps: [node('docs')] }, { id: 'row-3', steps: [node('ship')] }] });
+		expect(rowEl('row-2').classList.contains('no-entry')).toBe(true);
+		expect(rowEl('row-3').classList.contains('no-entry')).toBe(false);
+		expect(rowEl('row-1').classList.contains('no-entry')).toBe(false);
+	});
+
+	it('is not drawn when the only output jumps to a later step', () => {
+		graph({ rows: [{ id: 'row-1', steps: [node('plan', [], { step: 'ship' })] }, { id: 'row-2', steps: [node('docs')] }, { id: 'row-3', steps: [node('ship')] }] });
+		expect(rowEl('row-2').classList.contains('no-entry')).toBe(true);
+	});
+
+	it('is drawn while any named output goes Next', () => {
+		graph(flow());
+		expect(rowEl('row-3').classList.contains('no-entry')).toBe(false);
+	});
+
+	it("is drawn while the step's own (Other) route is Next, even with every named output elsewhere", () => {
+		graph({ rows: [{ id: 'row-1', steps: [node('plan', [out('a', 'Ship it', { step: 'ship' }), out('b', 'Stop', 'end')])] }, { id: 'row-2', steps: [node('docs')] }, { id: 'row-3', steps: [node('ship')] }] });
+		expect(rowEl('row-2').classList.contains('no-entry')).toBe(false);
+	});
+
+	it("is not drawn when every named output and the step's own route lead elsewhere", () => {
+		graph({ rows: [{ id: 'row-1', steps: [node('plan', [out('a', 'Ship it', { step: 'ship' }), out('b', 'Stop', 'end')], 'end')] }, { id: 'row-2', steps: [node('docs')] }, { id: 'row-3', steps: [node('ship')] }] });
+		expect(rowEl('row-2').classList.contains('no-entry')).toBe(true);
+	});
+
+	it('is not drawn into End (or the add button) when the last step ends by a jump elsewhere', () => {
+		graph({ rows: [{ id: 'row-1', steps: [node('plan')] }, { id: 'row-2', steps: [node('docs', [], { loop: 'plan' })] }] });
+		expect(screen.getByTestId('flow-end').classList.contains('no-entry')).toBe(true);
+		expect(document.querySelector('.add-item')!.classList.contains('no-entry')).toBe(true);
+	});
+});

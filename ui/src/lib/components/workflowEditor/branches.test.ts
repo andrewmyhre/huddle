@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { WorkflowRunStep } from '$lib/api/workflowRuns';
-import { assignLanes, branches, parseRoute, routeKey, takenRoute, takenRoutes, thenKind, type Branch } from './branches';
+import { assignLanes, branches, fallsThrough, parseRoute, routeKey, takenRoute, takenRoutes, thenKind, type Branch } from './branches';
 import type { CardRun } from './runGraph';
 import type { Flow, Outcome, StepNode, Then } from './flow';
 
@@ -111,5 +111,28 @@ describe('branches (IMM-3238)', () => {
 		expect(takenRoute(step, card('Stop', 'a-gone'), answerOf)).toBe('o-stop');
 		expect(takenRoute(step, card('Approve', 'a-again'))).toBe('o-ok');
 		expect([...takenRoutes(flow(), { review: card('Old name', 'a-ok') }, answerOf)]).toEqual([routeKey('review', 'o-ok')]);
+	});
+});
+
+describe('fallsThrough (IMM-3278)', () => {
+	const st = (id: string, outcomes: { id: string; label: string | null; fields: never[]; then?: Then }[] = [], then?: Then) => ({ id, title: id, prompt: '', outcomes, ...(then ? { then } : {}) });
+	it('follows a plain step: its own route without named outputs, any named output going Next with them', () => {
+		expect(fallsThrough({ id: 'r', steps: [st('a')] })).toBe(true);
+		expect(fallsThrough({ id: 'r', steps: [st('a', [], 'end')] })).toBe(false);
+		expect(fallsThrough({ id: 'r', steps: [st('a', [], { step: 'x' })] })).toBe(false);
+		expect(fallsThrough({ id: 'r', steps: [st('a', [{ id: 'o', label: 'Yes', fields: [], then: 'end' }, { id: 'p', label: 'No', fields: [] }])] })).toBe(true);
+		// Any (the step's own route) is still Next, and the agent may answer Any: the line stays.
+		expect(fallsThrough({ id: 'r', steps: [st('a', [{ id: 'o', label: 'Yes', fields: [], then: 'end' }, { id: 'p', label: 'No', fields: [], then: { loop: 'a' } }])] })).toBe(true);
+		expect(fallsThrough({ id: 'r', steps: [st('a', [{ id: 'o', label: 'Yes', fields: [], then: 'end' }, { id: 'p', label: 'No', fields: [], then: { loop: 'a' } }], 'end')] })).toBe(false);
+	});
+	it('counts only a gate\'s answers, which have no Any', () => {
+		const gate = (then: Then) => ({ ...st('g', [{ id: 'o', label: 'Approve', fields: [], then }, { id: 'p', label: 'Request changes', fields: [], then: 'end' as Then }]), kind: 'approval' as const });
+		expect(fallsThrough({ id: 'r', steps: [gate('end')] })).toBe(false);
+		expect(fallsThrough({ id: 'r', steps: [gate('next')] })).toBe(true);
+	});
+	it('always holds for containers and groups', () => {
+		expect(fallsThrough({ id: 'r', steps: [st('a', [], 'end'), st('b', [], 'end')], mode: 'parallel' })).toBe(true);
+		expect(fallsThrough({ id: 'r', steps: [st('a'), st('b', [{ id: 'o', label: 'Stop', fields: [], then: 'end' }])], mode: 'sequential' })).toBe(true);
+		expect(fallsThrough({ id: 'r', steps: [], forEach: { stepId: 'a', fieldId: 'f', concurrency: 1, workflowId: null, inputMap: {}, name: 'E' } })).toBe(true);
 	});
 });
