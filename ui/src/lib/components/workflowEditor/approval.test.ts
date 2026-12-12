@@ -86,7 +86,10 @@ describe('the gate in the model (IMM-3230)', () => {
 		expect(showOutputProblem([], '')).toMatch(/Pick or type/);
 		expect(showOutputProblem([], 'steps.build.answer')).toMatch(/earlier output/);
 		expect(showOutputProblem([], '{{steps.build.output}}')).toMatch(/earlier output/);
-		expect(showOutputProblem([], 'issue')).toMatch(/earlier output/);
+		// IMM-3234: a variable's bare name is one too (IMM-3233, cleanShowOutputs); a reserved name is not.
+		expect(showOutputProblem([], 'issue')).toBeNull();
+		expect(showOutputProblem([], 'item')).toMatch(/earlier output/);
+		expect(showOutputProblem([], 'Issue')).toMatch(/earlier output/);
 		expect(showOutputProblem(['steps.build.output'], 'steps.build.output')).toMatch(/already/);
 		const ten = Array.from({ length: 10 }, (_, i) => `steps.s${i}.output`);
 		expect(showOutputProblem(ten, 'steps.x.output')).toMatch(/at most 10/);

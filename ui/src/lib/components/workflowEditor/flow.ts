@@ -17,6 +17,16 @@ export interface OutputFieldDraft {
 	id: string;
 	label: string;
 	type: OutputType;
+	/**
+	 * IMM-3234: promoted to a workflow variable (the server's `variable: true`, IMM-3233): later steps read it as
+	 * `{{name}}`. A step that yields promotes nothing (setYield and the toggle refuse the pair).
+	 */
+	variable?: boolean;
+	/**
+	 * IMM-3234: the name it saves under, pinned once it is a variable (on load, on promote and on a rename), so the
+	 * variable's name follows its label and undo brings an old name back. Unset: the saved name, else one from the label.
+	 */
+	name?: string;
 }
 
 export const OUTPUT_TYPES: { value: OutputType; label: string; mark: string }[] = [
@@ -199,6 +209,11 @@ export interface ForEach {
 	 * output joins the outer for-each's `yields`. Never set at the top level.
 	 */
 	yield?: boolean;
+	/**
+	 * IMM-3234: its list is read by the variable's bare name (`list_path: name`, IMM-3233) rather than as
+	 * steps.<step>.output.<field>; kept as loaded while the field stays a variable.
+	 */
+	byVariable?: boolean;
 }
 
 /** IMM-3224: a for-each's body rows; unset is empty. */
@@ -539,9 +554,16 @@ export const canYield = (flow: Flow, stepId: string): boolean => {
 	return scope !== undefined && scope !== null;
 };
 
-/** IMM-3224: the flow with a step's yield flag set or cleared; setting it outside a body changes nothing. */
+/** IMM-3234: whether a step promotes one of its fields to a variable. */
+export const promotes = (step: StepNode): boolean => fieldsOf(step).some((f) => f.variable === true);
+
+/**
+ * IMM-3224: the flow with a step's yield flag set or cleared; setting it outside a body changes nothing. IMM-3234: nor
+ * on a step that promotes a variable (the server refuses the pair).
+ */
 export function setYield(flow: Flow, stepId: string, on: boolean): Flow {
 	if (on && !canYield(flow, stepId)) return flow;
+	if (on && steps(flow).some((s) => s.id === stepId && promotes(s))) return flow;
 	return { rows: mapRows(flow.rows, (r) => ({ ...r, steps: r.steps.map((s) => (s.id !== stepId ? s : on ? { ...s, yield: true } : dropYield(s))) })) };
 }
 
@@ -800,6 +822,9 @@ export function giveRepeatOutcomes(flow: Flow, rowId: string): Flow {
 
 /** IMM-3230: a shown output as the server takes it (cleanShowOutputs): steps.<step>.output, or a field of it. */
 const SHOW_OUTPUT = /^steps\.[a-z0-9_]+\.output(\.([A-Za-z_][A-Za-z0-9_-]*|[0-9]+))*$/;
+/** IMM-3234: or a variable's bare name (IMM-3233): an input-style name that is not reserved. */
+const SHOW_VARIABLE = /^[a-z][a-z0-9_]{0,39}$/;
+const RESERVED_NAMES = ['item', 'item_index', 'steps'];
 
 /**
  * IMM-3230: why a path may not be added to a gate's shown outputs, in the person's words, or null. As the server: at
@@ -809,7 +834,8 @@ export function showOutputProblem(shown: string[], path: string): string | null 
 	const p = path.trim();
 	if (p === '') return 'Pick or type an output to show.';
 	if (shown.length >= MAX_SHOW_OUTPUTS) return `A gate shows at most ${MAX_SHOW_OUTPUTS} outputs.`;
-	if (Array.from(p).length > 500 || !SHOW_OUTPUT.test(p)) return 'Use an earlier output, such as steps.build.output or steps.build.output.url.';
+	const variable = SHOW_VARIABLE.test(p) && !RESERVED_NAMES.includes(p);
+	if (Array.from(p).length > 500 || (!SHOW_OUTPUT.test(p) && !variable)) return 'Use an earlier output, such as steps.build.output or steps.build.output.url.';
 	if (shown.includes(p)) return 'That output is shown already.';
 	return null;
 }

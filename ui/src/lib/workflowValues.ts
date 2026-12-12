@@ -28,8 +28,8 @@ export interface ValueOption {
 	group: string;
 	label: string;
 	type: ValueType;
-	/** Where it comes from: an input of this workflow, a step, or the current for-each item. */
-	source: 'input' | 'step' | 'item';
+	/** Where it comes from: an input of this workflow, a step, the current for-each item, or (IMM-3234) a workflow variable. */
+	source: 'input' | 'step' | 'item' | 'variable';
 	/** For a list of objects: the fields each item has, which the for-each's item offers. */
 	itemFields?: { name: string; label: string; type: ValueType }[];
 	/** True for a step's whole output, which is only offered where a field is not required. */
@@ -153,7 +153,7 @@ export function suggestionsOf(options: ValueOption[]): PromptSuggestion[] {
 	return options.map((o) => ({
 		name: o.path,
 		label: o.source === 'step' ? `${o.group}: ${o.label}` : o.label,
-		kind: o.source === 'input' ? 'input' : typeWords(o.type)
+		kind: o.source === 'input' ? 'input' : o.source === 'variable' ? 'variable' : typeWords(o.type)
 	}));
 }
 

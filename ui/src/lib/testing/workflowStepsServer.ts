@@ -77,6 +77,10 @@ type Body = Partial<StepFields> & { position?: number; group_id?: string | null;
  * IMM-3222: `yield` as the server holds it (checkStepScope): only a step in a for-each body may yield, of any kind; on
  * create and patch a step that would be at the top level with yield true is a 422 in the server's words, so a move to
  * the top level must send yield false with it. Omitted keeps (false on create); null is a 422 on a patch.
+ * IMM-3234: variables as server/workflow_variables.go holds them (IMM-3233), each a 422 in its words: a promoted field
+ * (`variable: true`) is not item, item_index or steps, not the name of an input, and not promoted by another step
+ * (bodies included); a yielding step promotes nothing, on create and patch alike. A workflow PATCH adding an input with
+ * a variable's name is a 422. A gate's shown output and a for-each's list path may be a variable's bare name.
  * IMM-3239: `replace_body` on a for_each's patch with a non-null `call_workflow_id` deletes its body (at any depth, with
  * their links) and then makes the rest of the change, all or nothing; the server's 422s without a callee or on another
  * kind. A position is then a place in the list without the body. It needs `expect_body` (422 without), and is a 409
@@ -159,6 +163,22 @@ export function workflowStepsServer(
 		for (const g of gone) steps.delete(g);
 		links = links.filter((l) => !gone.has(l.from_step_id) && (l.to_step_id === null || !gone.has(l.to_step_id)));
 		renumber(ordered());
+	}
+
+	/** IMM-3234: the server's checkStepVariables, for step `id` about to have `fields` and `yields`. */
+	function checkVariables(id: string, fields: OutputField[], yields: boolean) {
+		const names = fields.filter((f) => f.variable).map((f) => f.name);
+		for (const n of names) {
+			if (yields) throw refuse(`output field "${n}" cannot be a variable: a step that yields cannot promote its output fields (turn yield off, or the variable)`);
+			if (RESERVED_VARIABLES.includes(n)) throw refuse(`output field "${n}" cannot be a variable: item, item_index and steps are reserved names`);
+		}
+		const inputs = new Set((workflow?.inputs ?? []).map((i) => i.name));
+		const other = new Map<string, string>();
+		for (const s of steps.values()) if (s.id !== id) for (const f of s.output_fields ?? []) if (f.variable) other.set(f.name, s.name);
+		for (const n of names) {
+			if (inputs.has(n)) throw refuse(`output field "${n}" cannot be a variable: the workflow has an input named "${n}"`);
+			if (other.has(n)) throw refuse(`output field "${n}" cannot be a variable: step "${other.get(n)}" already promotes a variable named "${n}"`);
+		}
 	}
 
 	function settle(cur: WorkflowStep, body: Body, creating = false): WorkflowStep {
@@ -280,6 +300,7 @@ export function workflowStepsServer(
 		if ((body.yield as boolean | null | undefined) === null) throw refuse('yield may be left out but not null');
 		const yields = body.yield ?? cur.yield ?? false;
 		checkScope(id, cur.kind ?? 'prompt', step.call_workflow_id ?? null, parent, step.group_id ?? null, yields);
+		checkVariables(id, step.output_fields ?? [], yields);
 		step.parent_step_id = parent;
 		step.yield = yields;
 		steps.set(id, step);
@@ -327,6 +348,7 @@ export function workflowStepsServer(
 			if (parent !== null || yields) checkScope(step.id, kind, step.call_workflow_id ?? null, parent, null, yields);
 			step.parent_step_id = parent;
 			step.yield = yields;
+			checkVariables(step.id, step.output_fields ?? [], yields);
 			steps.set(step.id, step);
 			return clone(step);
 		},
@@ -510,6 +532,11 @@ export function workflowStepsServer(
 			if (!workflow || workflow.id !== id) throw new ApiError(404, 'PATCH');
 			if (body.inputs === null) throw refuse('inputs may be left out but not null');
 			const next = { ...workflow, ...(body.inputs !== undefined ? { inputs: cleanInputs(body.inputs) } : {}) };
+			// IMM-3234: the server's checkInputVariables, under the workflow's lock.
+			for (const i of next.inputs ?? []) {
+				const owner = [...steps.values()].find((s) => (s.output_fields ?? []).some((f) => f.variable && f.name === i.name));
+				if (owner) throw refuse(`input "${i.name}" has the name of a variable that step "${owner.name}" promotes: rename one of them`);
+			}
 			workflow = next;
 			return clone(next);
 		}
@@ -743,6 +770,8 @@ function cleanListPath(raw: string, refuse: (d: string) => ApiError): string {
 	const p = raw.trim();
 	if (Array.from(p).length > 500 || p.includes('\u0000')) throw refuse('list_path');
 	if (p === '') return '';
+	// IMM-3234: a variable's bare name.
+	if (isVariableName(p)) return p;
 	if (!p.startsWith('steps.') || !expressionOk(p)) throw refuse('list_path: the list path must look like steps.<step>.output.<field>, without braces');
 	return p;
 }
@@ -786,12 +815,23 @@ function cleanShowOutputs(raw: string[] | null, refuse: (d: string) => ApiError)
 		const p = r.trim();
 		if (p.includes('\u0000') || Array.from(p).length > 500) throw refuse('show_outputs: a path');
 		if (out.includes(p)) throw refuse(`show_outputs: "${p}" is listed twice`);
+		// IMM-3234: a variable's bare name.
+		if (isVariableName(p)) {
+			out.push(p);
+			continue;
+		}
 		const m = /^steps\.[a-z0-9_]+\.(.+)$/.exec(p);
 		if (!m || !pathOk(m[1]) || m[1].split('.')[0] !== 'output') throw refuse(`show_outputs: "${p}" must be steps.<step>.output or a field of it`);
 		out.push(p);
 	}
 	return out;
 }
+
+/** IMM-3234: the server's reservedVariableNames. */
+const RESERVED_VARIABLES = ['item', 'item_index', 'steps'];
+
+/** IMM-3234: the server's variableNameRef: an input-style name that is not reserved. */
+const isVariableName = (p: string) => p.length <= 40 && /^[a-z][a-z0-9_]*$/.test(p) && !RESERVED_VARIABLES.includes(p);
 
 /** A join's fan-in rules (IMM-3193, server joinRules). */
 const JOIN_RULES = ['all_succeed', 'all_finish', 'first'];

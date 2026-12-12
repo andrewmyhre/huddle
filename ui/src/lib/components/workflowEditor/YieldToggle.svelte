@@ -10,6 +10,7 @@
 		on,
 		name,
 		what = 'step',
+		blocked = '',
 		ontoggle
 	}: {
 		on: boolean;
@@ -17,6 +18,8 @@
 		name: string;
 		/** Whose output it is, for the tooltip: a step, a for-each or a join. */
 		what?: 'step' | 'for-each' | 'join';
+		/** IMM-3234: why it can't yield now (a step promoting a variable), or '': the toggle is disabled, saying why. */
+		blocked?: string;
 		ontoggle: (on: boolean) => void;
 	} = $props();
 
@@ -24,7 +27,7 @@
 	const keepFocus = (e: PointerEvent) => e.preventDefault();
 </script>
 
-<button type="button" class="yield-toggle" class:on aria-pressed={on} aria-label="Yield {name}" title={on ? `Yields. ${hint}` : `Yield: ${hint.charAt(0).toLowerCase()}${hint.slice(1)}`} onpointerdown={keepFocus} onclick={() => ontoggle(!on)}>
+<button type="button" class="yield-toggle" class:on aria-pressed={on} aria-label="Yield {name}" aria-disabled={blocked !== '' || undefined} title={blocked || (on ? `Yields. ${hint}` : `Yield: ${hint.charAt(0).toLowerCase()}${hint.slice(1)}`)} onpointerdown={keepFocus} onclick={() => blocked === '' && ontoggle(!on)}>
 	<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 2.5v7M5 6.5l3 3 3-3M3 11v2.5h10V11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
 </button>
 
@@ -42,9 +45,15 @@
 		cursor: pointer;
 	}
 
-	.yield-toggle:hover,
+	.yield-toggle:hover:not([aria-disabled='true']),
 	.yield-toggle:focus-visible {
 		background: var(--hover);
+	}
+
+	/* IMM-3234: blocked (the step promotes a variable): dimmed, still focusable, the reason in its tooltip. */
+	.yield-toggle[aria-disabled='true'] {
+		cursor: not-allowed;
+		opacity: 0.45;
 	}
 
 	.yield-toggle.on {
