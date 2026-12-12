@@ -12,7 +12,7 @@
 	/**
 	 * IMM-3246: the workflow's declared outputs (IMM-3177), in the floating panel under the inputs and variables. As an
 	 * input, each shows its name and description, edited in place on a click (Enter or leaving saves, Escape cancels;
-	 * a description saves on Ctrl or Cmd+Enter), and a small remove; under them, where it is taken from, chosen from
+	 * a description saves on Enter too, Shift+Enter adds a line), and a small remove; under them, where it is taken from, chosen from
 	 * the top-level steps' answers and fields (never typed), with its type. A name is sanitized as it is committed and
 	 * one another output has turns red and stays. What stops an output saving is said under it in the shared rules'
 	 * words, and the server's `missing_output_source` warning while it still applies. "+ Output" adds one (at most 20)
@@ -127,7 +127,7 @@
 	}
 
 	function descriptionKey(e: KeyboardEvent) {
-		if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+		if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
 			e.preventDefault();
 			commit();
 		} else if (e.key === 'Escape') {

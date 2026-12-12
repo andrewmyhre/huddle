@@ -71,6 +71,17 @@ describe('the outputs list of the new editor (IMM-3246)', () => {
 		expect(onchange.mock.lastCall![0][0].description).toBe('The PRs merged');
 	});
 
+	it('saves a description on Enter, and Shift+Enter does not (IMM-3275)', async () => {
+		const onchange = live([out('a')]);
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit description of output a' }));
+		const box = screen.getByRole('textbox', { name: 'Output description' });
+		await fireEvent.input(box, { target: { value: 'One\ntwo' } });
+		await fireEvent.keyDown(box, { key: 'Enter', shiftKey: true });
+		expect(onchange).not.toHaveBeenCalled();
+		await fireEvent.keyDown(box, { key: 'Enter' });
+		expect(onchange.mock.lastCall![0][0].description).toBe('One\ntwo');
+	});
+
 	it('picks a source from the top-level steps’ values, showing its type', async () => {
 		const onchange = live([out('a', '')]);
 		const picker = screen.getByRole('combobox', { name: 'Source of output a' }) as HTMLSelectElement;

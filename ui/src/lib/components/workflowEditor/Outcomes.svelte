@@ -43,7 +43,7 @@
 	 * objects have ("3 fields"); pressing it expands them in place under the field, where each is named in place, given a
 	 * type from a small menu and removed, and "+ field" adds one up to the server's 20. A field's description is what
 	 * the agent reads: Describe in its toolbar, or a press on the description shown under it, edits it in place (Enter
-	 * adds a line, Ctrl or Cmd+Enter or leaving saves, Escape cancels), as an input's description is edited.
+	 * or leaving saves, Shift+Enter adds a line, Escape cancels), as an input's description is edited.
 	 *
 	 * IMM-3244: on a prompt step (`mode` outcomes) a named output's condition, the text telling the agent when to pick it,
 	 * shows as a small "if ..." line under its label. A press on it edits it in place, as a description is (emptied, it is
@@ -432,9 +432,9 @@
 		}
 	}
 
-	/** IMM-3245: in a description Enter adds a line, as in an input's; Ctrl or Cmd with Enter saves, as leaving does. */
+	/** IMM-3275: in a description Enter saves, as leaving does (Ctrl or Cmd with it too); Shift+Enter adds a line. */
 	function descriptionKey(e: KeyboardEvent) {
-		if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+		if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
 			e.preventDefault();
 			commit();
 		} else if (e.key === 'Escape') {
