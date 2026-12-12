@@ -632,9 +632,9 @@
 															{:else}
 																<button type="button" class="sub-name editable" class:unset={!x.label} aria-label="Edit field of each {nameOf(f)} item: {subName(x)}" title={subName(x)} onclick={() => edit('sub', x.id, x.label)}>{subName(x)}</button>
 															{/if}
-															<select class="sub-type" aria-label="Type of {subName(x)}" disabled={readonly} onchange={(e) => retypeSub(x.id, e.currentTarget.value as SubFieldType)}>
+															<select class="sub-type" aria-label="Type of {subName(x)}" value={x.type} disabled={readonly} onchange={(e) => retypeSub(x.id, e.currentTarget.value as SubFieldType)}>
 																{#each SUB_FIELD_TYPES as t (t.value)}
-																	<option value={t.value} selected={x.type === t.value}>{t.mark} {t.label}</option>
+																	<option value={t.value}>{t.mark} {t.label}</option>
 																{/each}
 															</select>
 															{#if !readonly}

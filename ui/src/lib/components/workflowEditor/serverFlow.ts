@@ -706,7 +706,14 @@ export function fromServer(
 						type: FROM_SERVER[f.type]!,
 						...(f.variable ? { variable: true, name: f.name } : {}),
 						...(f.description ? { description: f.description } : {}),
-						...(f.type === 'object_list' ? { fields: (f.fields ?? []).map((x) => ({ id: `${id}-${x.name}`, label: x.label, type: FROM_SERVER[x.type] as SubFieldType, name: x.name, ...(x.description ? { description: x.description } : {}) })) } : {})
+						...(f.type === 'object_list'
+							? {
+									fields: (f.fields ?? []).map((x) => {
+										ids.fields.set(`${id}-${x.name}`, x.name);
+										return { id: `${id}-${x.name}`, label: x.label, type: FROM_SERVER[x.type] as SubFieldType, name: x.name, ...(x.description ? { description: x.description } : {}) };
+									})
+								}
+							: {})
 					};
 				});
 		// IMM-3230: answers as named outcomes with no fields (IMM-3225: a Workflow step's too, the callee answers it branches on).
@@ -1108,23 +1115,25 @@ function outputOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids, nou
 	}
 	const named = outcomes.filter((o) => o.label !== null);
 	const drafts = outcomes.flatMap((o) => o.fields.map((d) => ({ d, o })));
-	const savedFields = fieldsOf(saved);
 	const rows: FieldRow[] = drafts.map(({ d, o }, key) => {
-		// IMM-3234: a pinned name (a variable's) wins; the description stays the saved field's.
+		// IMM-3234: a pinned name (a variable's) wins.
 		const stored = ids.fields.get(d.id);
 		const name = d.name ?? stored;
-		const kept = stored === undefined ? undefined : savedFields.find((f) => f.name === stored);
 		const answer = o.label === null ? undefined : answerId(o);
-		// A saved field keeps its description unless it was edited (IMM-3245); its answer is the outcome it sits in now.
+		// IMM-3245: its description is the draft's (loaded with it, so unset is none: an undo back to none clears it); its
+		// answer is the outcome it sits in now.
 		return {
 			key,
 			name: name ?? '',
 			saved: name !== undefined,
 			label: d.label,
 			type: TO_SERVER[d.type],
-			description: d.description ?? kept?.description ?? '',
-			// IMM-3245: a list of objects' fields, a saved one under its saved name.
-			fields: (d.fields ?? []).map((x, j) => ({ key: j, name: x.name ?? '', saved: x.name !== undefined, label: x.label, type: TO_SERVER[x.type], description: x.description ?? '' })),
+			description: d.description ?? '',
+			// IMM-3245: a list of objects' fields, a saved one under its saved name (as loaded, or as a save named it).
+			fields: (d.fields ?? []).map((x, j) => {
+				const sub = x.name ?? ids.fields.get(x.id);
+				return { key: j, name: sub ?? '', saved: sub !== undefined, label: x.label, type: TO_SERVER[x.type], description: x.description ?? '' };
+			}),
 			...(answer ? { answer_id: answer } : {})
 		};
 	});
@@ -1134,12 +1143,18 @@ function outputOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids, nou
 	const names = previewNames(rows);
 	const pending: [number, string][] = [];
 	const fields = toFields(rows);
+	const subNames: [string, string][] = [];
 	let at = 0;
 	drafts.forEach(({ d, o }, i) => {
 		if (!names[i]) return;
 		if (o.label !== null && !answerId(o)) pending.push([at, o.id]);
 		// IMM-3234: a promoted field saves as a variable.
 		if (d.variable) fields[at].variable = true;
+		// IMM-3245: each written field of a list of objects, by id, to the name it is written under, kept once saved.
+		if (d.type === 'object_list') {
+			const written = (d.fields ?? []).filter((x) => x.name !== undefined || ids.fields.has(x.id) || x.label.trim() !== '');
+			written.forEach((x, j) => fields[at].fields?.[j] && subNames.push([x.id, fields[at].fields![j].name]));
+		}
 		at++;
 	});
 	return {
@@ -1151,7 +1166,7 @@ function outputOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids, nou
 		answerKeys: named.map((o) => o.id),
 		fields,
 		labels: drafts.flatMap(({ o }, i) => (names[i] ? [o.label === null ? null : o.label.trim()] : [])),
-		names: drafts.flatMap(({ d }, i): [string, string][] => (names[i] ? [[d.id, names[i]]] : [])),
+		names: [...drafts.flatMap(({ d }, i): [string, string][] => (names[i] ? [[d.id, names[i]]] : [])), ...subNames],
 		pending
 	};
 }

@@ -160,10 +160,15 @@ const SERVER_TYPE = { text: 'text', number: 'number', yes_no: 'yes_no', list: 't
  * IMM-3245: a list of objects' fields as the server will hold them, for `item.<field>` in a for-each over it: a saved
  * field by its saved name, a new one by the name its label makes (as the save names it), unlabelled new ones left out.
  */
-function subFieldsOf(f: OutputFieldDraft): { name: string; label: string; type: (typeof SERVER_TYPE)[SubFieldType] }[] | undefined {
+function subFieldsOf(f: OutputFieldDraft, savedName: (id: string) => string | undefined): { name: string; label: string; type: (typeof SERVER_TYPE)[SubFieldType] }[] | undefined {
 	if (f.type !== 'object_list') return undefined;
 	const subs = f.fields ?? [];
-	const names = previewNames(subs.map((x, key) => ({ key, name: x.name ?? '', saved: x.name !== undefined, label: x.label, type: SERVER_TYPE[x.type], description: '' })));
+	const names = previewNames(
+		subs.map((x, key) => {
+			const name = x.name ?? savedName(x.id);
+			return { key, name: name ?? '', saved: name !== undefined, label: x.label, type: SERVER_TYPE[x.type], description: '' };
+		})
+	);
 	return subs.flatMap((x, i) => (names[i] ? [{ name: names[i], label: x.label.trim() || names[i], type: SERVER_TYPE[x.type] }] : []));
 }
 
@@ -219,7 +224,7 @@ export function stepValues(flow: Flow, stepId: string, inputs: InputDraft[], sav
 						const name = pinned.get(f.id) || names[i];
 						if (name) fieldNames.set(f.id, name);
 						// IMM-3245: a list of objects' fields, so a for-each over it offers item.<field>.
-						return name ? [{ name, label: f.label.trim() || name, type: SERVER_TYPE[f.type], fields: subFieldsOf(f) }] : [];
+						return name ? [{ name, label: f.label.trim() || name, type: SERVER_TYPE[f.type], fields: subFieldsOf(f, savedName) }] : [];
 					})
 				});
 			}
