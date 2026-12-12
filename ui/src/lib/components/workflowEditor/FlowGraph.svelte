@@ -2105,6 +2105,12 @@
 		white-space: nowrap;
 	}
 
+	/* IMM-3276: a for-each's exit pip sits where this rule would, centred on the bottom border, so the rule hangs just
+	   below the frame, beside the line that goes on (clear of the pip and of the lanes inside the frame). */
+	.row.foreach > .join-label {
+		transform: translate(0.5rem, calc(100% + 0.25rem));
+	}
+
 	/* Parallel: every step hangs from the top edge (fork) and drops to the bottom edge (join). */
 	.row.parallel {
 		align-items: stretch;
