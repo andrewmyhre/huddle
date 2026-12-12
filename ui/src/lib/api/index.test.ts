@@ -1571,6 +1571,8 @@ describe('role lists mirror the role table (role-permissions.json, from db/uirol
 		PROJECT_FILES_READ_ROLES,
 		PROJECT_WORKFLOW_RUN_ROLES,
 		PROJECT_WORKFLOW_RUNS_READ_ROLES,
+		PROJECT_PERMISSION_RULES_READ_ROLES,
+		PROJECT_PERMISSION_RULES_CREATE_ROLES,
 		PROJECT_PROFILES_WRITE_ROLES,
 		ORGANIZATION_PROFILES_ROLES,
 		ORGANIZATION_INTEGRATIONS_ROLES,
@@ -1675,6 +1677,11 @@ describe('role lists mirror the role table (role-permissions.json, from db/uirol
 	it('PROJECT_WORKFLOW_RUN_ROLES and PROJECT_WORKFLOW_RUNS_READ_ROLES are every user role with Workflows: Run, and with WorkflowRuns: Read (IMM-3036)', () => {
 		expect(sorted(PROJECT_WORKFLOW_RUN_ROLES)).toEqual(sorted(table['Workflows: Run']));
 		expect(sorted(PROJECT_WORKFLOW_RUNS_READ_ROLES)).toEqual(sorted(table['WorkflowRuns: Read']));
+	});
+
+	it('PROJECT_PERMISSION_RULES_READ_ROLES and PROJECT_PERMISSION_RULES_CREATE_ROLES are every user role with PermissionRules: Read, and with Create (IMM-3236)', () => {
+		expect(sorted(PROJECT_PERMISSION_RULES_READ_ROLES)).toEqual(sorted(table['PermissionRules: Read']));
+		expect(sorted(PROJECT_PERMISSION_RULES_CREATE_ROLES)).toEqual(sorted(table['PermissionRules: Create']));
 	});
 
 	it('PROJECT_FILES_READ_ROLES is every user role with ProjectFiles: Read (IMM-2760)', () => {

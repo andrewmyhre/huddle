@@ -1,4 +1,4 @@
-import { ApiError, createApiClient, problemText, type ApiClient } from './index';
+import { ApiError, createApiClient, problemText, type ApiClient, type PermissionMode } from './index';
 import type { components, paths } from './openapi';
 
 /**
@@ -37,8 +37,12 @@ export interface WorkflowRunsRegistry {
 	/** One page and the cursor of the next (absent on the last page); pass it back as `before`. */
 	page(opts?: { workflowID?: string; status?: WorkflowRun['status']; limit?: number; before?: string }): Promise<{ runs: WorkflowRun[]; nextBefore?: string }>;
 	get(runID: string): Promise<WorkflowRunDetail>;
-	/** `inputs` is a value for each declared input, by name. */
-	start(workflowID: string, inputs?: Record<string, string>): Promise<WorkflowRunDetail>;
+	/**
+	 * `inputs` is a value for each declared input, by name. IMM-3236: `opts.permissionMode` is the mode every step
+	 * session starts in, sent only when given (absent is the project's default); accept_edits and auto need
+	 * PermissionRules: Create (403 otherwise).
+	 */
+	start(workflowID: string, inputs?: Record<string, string>, opts?: { permissionMode?: PermissionMode }): Promise<WorkflowRunDetail>;
 	cancel(runID: string): Promise<WorkflowRunDetail>;
 	/** Answers a waiting approval gate (IMM-3179): `answerID` is one of the gate's answers; `output` holds a value for each field it declares. The first answer wins (a second is a 409). */
 	answerGate(runID: string, executionID: string, body: { answer_id: string; comment?: string; output?: Record<string, unknown> }): Promise<WorkflowRunDetail>;
@@ -76,8 +80,8 @@ export function workflowRunsRegistry(projectID: string, client?: ApiClient): Wor
 			if (!response.ok || !data) throw fail('GET', response, error);
 			return data.run as WorkflowRunDetail;
 		},
-		async start(workflowID, inputs) {
-			const body = { workflow_id: workflowID, ...(inputs ? { inputs } : {}) };
+		async start(workflowID, inputs, opts = {}) {
+			const body = { workflow_id: workflowID, ...(inputs ? { inputs } : {}), ...(opts.permissionMode ? { permission_mode: opts.permissionMode } : {}) };
 			const { data, error, response } = await c.POST(WORKFLOW_RUNS_PATH, { params: ids(), body });
 			if (!response.ok || !data) throw fail('POST', response, error);
 			return data.run as WorkflowRunDetail;

@@ -45,7 +45,9 @@ var updateUIRoles = flag.Bool("update-ui-roles", false, "rewrite ui/src/lib/api/
 // OrganizationIntegrations: Read and Patch (the organization Integrations tab,
 // ORGANIZATION_INTEGRATIONS_ROLES) and ProjectIntegrations: Read and Create (the
 // project Integrations tab and its controls, PROJECT_INTEGRATIONS_READ_ROLES and
-// PROJECT_INTEGRATIONS_WRITE_ROLES).
+// PROJECT_INTEGRATIONS_WRITE_ROLES). IMM-3236 added PermissionRules: Read and Create
+// (a workflow run's permission mode choice, PROJECT_PERMISSION_RULES_READ_ROLES and
+// PROJECT_PERMISSION_RULES_CREATE_ROLES).
 var uiRolePermissions = []string{
 	"ActivityCounts: Read", "AgentConversations: Read", "AgentMessages: Create", "Requests: Read",
 	"Projects: Create", "Providers: Read", "Providers: Create", "Organizations: Patch",
@@ -58,6 +60,7 @@ var uiRolePermissions = []string{
 	"Workflows: Read", "Workflows: Patch", "Workflows: Run", "WorkflowRuns: Read",
 	"OrganizationIntegrations: Read", "OrganizationIntegrations: Patch",
 	"ProjectIntegrations: Read", "ProjectIntegrations: Create",
+	"PermissionRules: Read", "PermissionRules: Create",
 }
 
 // uiScopeKey is the fixture key listing the user roles of organization

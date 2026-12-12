@@ -200,7 +200,12 @@
 		return !!p && projectAccess(me).canEdit(p.id, p.organization_id);
 	};
 	/** Projects where the caller holds Workflows: Run, for the + menu's Run workflow (IMM-3172). */
-	const runnable = $derived((projects ?? []).filter((p) => projectAccess(me).canRunWorkflows(p.id, p.organization_id)));
+	// IMM-3236: with the rights the run form's Permission mode choice reads.
+	const runnable = $derived(
+		(projects ?? [])
+			.filter((p) => projectAccess(me).canRunWorkflows(p.id, p.organization_id))
+			.map((p) => ({ ...p, canReadMode: projectAccess(me).canReadPermissionRules(p.id, p.organization_id), canChooseMode: projectAccess(me).canCreatePermissionRules(p.id, p.organization_id) }))
+	);
 	const eligible = $derived((projects ?? []).filter((p) => canCreateSession(me, p.id, p.organization_id)));
 
 	// ---- Selection: the URL leads. ----

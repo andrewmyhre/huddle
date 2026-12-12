@@ -19,10 +19,22 @@ export const isLive = (status: RunStatus | undefined): boolean => status !== und
  * IMM-3212: the projects the editor's Run offers: those of the workflow's organization where the person may run
  * workflows (as the home page's Run workflow, IMM-3172) and read runs (WorkflowRuns: Read), so the run can be followed.
  */
-export function runnableProjects(projects: readonly Project[], organizationID: string, access: Pick<ProjectAccess, 'canRunWorkflows' | 'canReadWorkflowRuns'>): RunnableProject[] {
+export function runnableProjects(
+	projects: readonly Project[],
+	organizationID: string,
+	access: Pick<ProjectAccess, 'canRunWorkflows' | 'canReadWorkflowRuns' | 'canReadPermissionRules' | 'canCreatePermissionRules'>
+): RunnableProject[] {
+	// IMM-3236: each with the rights the run form's Permission mode choice reads.
 	return projects
 		.filter((p) => p.organization_id === organizationID && access.canRunWorkflows(p.id, p.organization_id) && access.canReadWorkflowRuns(p.id, p.organization_id))
-		.map((p) => ({ id: p.id, name: p.name, slug: p.slug, organization_slug: p.organization_slug }));
+		.map((p) => ({
+			id: p.id,
+			name: p.name,
+			slug: p.slug,
+			organization_slug: p.organization_slug,
+			canReadMode: access.canReadPermissionRules(p.id, p.organization_id),
+			canChooseMode: access.canCreatePermissionRules(p.id, p.organization_id)
+		}));
 }
 
 /**
