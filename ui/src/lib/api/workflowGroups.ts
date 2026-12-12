@@ -11,7 +11,7 @@ import type { components, paths } from './openapi';
  *
  * No geometry is stored (the box is drawn around its members), and collapsed or expanded is kept in the browser.
  */
-/** The colour names the server accepts (see `GROUP_COLORS` in `$lib/workflowGroups`). */
+/** The colour names the server accepts. */
 export type GroupColor = 'gray' | 'blue' | 'green' | 'amber' | 'red' | 'purple' | 'teal' | 'pink';
 export type WorkflowGroup = Omit<components['schemas']['WorkflowGroup'], 'color'> & { color: GroupColor };
 

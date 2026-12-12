@@ -21,6 +21,6 @@
 	<p role="alert">Seeing an organization’s workflows needs a Workflow Manager, Organization Manager, Organization Admin or Owner.</p>
 {:else}
 	{#key org.id}
-		<OrgWorkflows orgID={org.id} hrefFor={(id) => `${organizationHref(org)}/workflows/${id}`} {canManage} />
+		<OrgWorkflows orgID={org.id} hrefFor={(id) => `${organizationHref(org)}/workflows/${id}/editor`} {canManage} />
 	{/key}
 {/if}

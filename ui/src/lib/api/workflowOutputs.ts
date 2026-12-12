@@ -34,8 +34,7 @@ export function outputName(label: string, taken: Set<string>): string {
 }
 
 /**
- * IMM-3246: the rules both Outputs forms share (the classic page's `WorkflowOutputs` and the new editor's panel) until
- * the classic page is deleted: the server's limits (server/workflow_outputs.go cleanWorkflowOutputs), why one output
+ * IMM-3246: the rules the Outputs panel uses: the server's limits (server/workflow_outputs.go cleanWorkflowOutputs), why one output
  * may not be saved, and the PATCH body.
  */
 export const MAX_WORKFLOW_OUTPUTS = 20;

@@ -48,7 +48,7 @@ describe('organization Workflows tab (IMM-2028)', () => {
 		expect(registryMock).toHaveBeenCalledWith(acme.id);
 		expect(reg.list).toHaveBeenCalled();
 		const link = within(list).getByRole('link', { name: 'Issue flow' });
-		expect(link.getAttribute('href')).toBe(`/orgs/acme/workflows/${flow.id}`);
+		expect(link.getAttribute('href')).toBe(`/orgs/acme/workflows/${flow.id}/editor`);
 		expect(screen.getByRole('button', { name: 'Add a workflow' })).toBeTruthy();
 		expect(within(list).getByRole('button', { name: /Delete/ })).toBeTruthy();
 		expect(within(list).getByRole('button', { name: /Edit/ })).toBeTruthy();
