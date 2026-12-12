@@ -1225,6 +1225,13 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 	const after: Patch[] = [];
 	// IMM-3226: a for-each's call set while it still has body steps on the server, written once they are gone.
 	const calls: Patch[] = [];
+	// IMM-3226 (ADR 0006 3.6): to the body form, the call step is made at the top level carrying the call, then the
+	// for-each's call is cleared, then the step moves into its scope: some step holds the call after every write.
+	const callCreates: Op[] = [];
+	const clears: Patch[] = [];
+	const callParents: Op[] = [];
+	const converting = new Set(items.filter((it) => it.kind === 'forEach' && it.row.forEach!.workflowId === null && serverOf(it.id)?.call_workflow_id).map((it) => it.id));
+	const isCallStep = (id: string) => [...converting].some((r) => callKey(r) === id);
 	// Each field's name as this plan saves it, for the list paths of the for-eaches after it (IMM-3191).
 	const fieldNames = new Map<string, string>();
 	const visible = visibleTo(flow.rows);
@@ -1256,7 +1263,10 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 			if (!sameMap(fe.inputMap, before.input_map ?? {})) call.input_map = fe.inputMap;
 			// IMM-3226 (ADR 0006 3.6): back to the call form, the call waits for the body steps to go (the server refuses both).
 			if (fe.workflowId !== null && Object.keys(call).length > 0 && saved.steps.some((s) => s.parent_step_id === before.id)) calls.push({ op: 'patch', stepId: it.id, body: call, fieldNames: [] });
-			else Object.assign(body, call);
+			else if (fe.workflowId === null && before.call_workflow_id) {
+				// To the body form: the call is cleared on its own, after the call step is made and before the body's creates.
+				clears.push({ op: 'patch', stepId: it.id, body: call, fieldNames: [] });
+			} else Object.assign(body, call);
 			if (Object.keys(body).length > 0) patches.push({ op: 'patch', stepId: it.id, body, fieldNames: [] });
 			continue;
 		}
@@ -1295,7 +1305,11 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 					...(Object.keys(map).length > 0 ? { input_map: map } : {}),
 					...(out.answers.length > 0 ? { answers: back ? withConditions(out.answers, out.answerKeys, back, ids) : out.answers } : {})
 				};
-				creates.push({ op: 'create', stepId: s.id, body, fieldNames: [], ...(out.answers.length > 0 ? { answerKeys: out.answerKeys } : {}), ...parentOfItem(it) });
+				const made: Op = { op: 'create', stepId: s.id, body, fieldNames: [], ...(out.answers.length > 0 ? { answerKeys: out.answerKeys } : {}) };
+				if (isCallStep(s.id)) {
+					callCreates.push(made);
+					if (it.scope !== null) callParents.push({ op: 'parent', stepId: s.id, parent: it.scope });
+				} else creates.push({ ...made, ...parentOfItem(it) });
 				continue;
 			}
 			const body: Body = {};
@@ -1410,7 +1424,7 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 	// The server's order once the removes and creates are done (a create appends), moved step by step into the flow's.
 	const toEditor = new Map(items.flatMap((it) => (ids.steps.has(it.id) ? [[ids.steps.get(it.id)!, it.id] as const] : [])));
 	const current = saved.steps.filter((s) => kept.has(s.id)).map((s) => toEditor.get(s.id)!);
-	current.push(...creates.map((c) => (c as Extract<Op, { op: 'create' }>).stepId));
+	current.push(...[...callCreates, ...creates].map((c) => (c as Extract<Op, { op: 'create' }>).stepId));
 	const moves: Op[] = [];
 	items.forEach((it, i) => {
 		if (current[i] === it.id) return;
@@ -1494,7 +1508,7 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 	}
 
 	return {
-		ops: [...cuts, ...rescues, ...removes, ...ungroups, ...renameOrder(patches, saved, kept, ids, seen), ...creates, ...after, ...parents, ...calls, ...newGroups, ...members, ...moves, ...links]
+		ops: [...cuts, ...rescues, ...removes, ...ungroups, ...renameOrder(patches, saved, kept, ids, seen), ...callCreates, ...clears, ...creates, ...after, ...parents, ...callParents, ...calls, ...newGroups, ...members, ...moves, ...links]
 	};
 }
 

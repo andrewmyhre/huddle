@@ -201,16 +201,17 @@ describe('the call form as a one-step body (IMM-3225, ADR 0006 3.6)', () => {
 		expect(planSave(again.flow, back, again.ids)).toEqual({ ops: [] });
 	});
 
-	it('converts once the body holds more than the call (IMM-3226): the call cleared, then the call step and the new step made in the body', () => {
+	it('converts once the body holds more than the call (IMM-3226): the call step made at the top level, the call cleared, the new step made in the body, then the call step moved in', () => {
 		const { flow, ids } = fromServer(steps(), links);
 		const fe = flow.rows[1];
 		const more: Flow = { rows: flow.rows.map((r) => (r === fe ? { ...r, forEach: { ...r.forEach!, body: [...bodyOf(r.forEach!), { id: 'row-9', steps: [{ id: 'n', title: 'N', prompt: '', outcomes: [] }] }] } } : r)) };
 		const plan = planSave(more, { steps: steps(), links }, ids);
 		if ('problem' in plan) throw new Error(plan.problem);
-		expect(plan.ops.slice(0, 3)).toEqual([
+		expect(plan.ops.slice(0, 4)).toEqual([
+			{ op: 'create', stepId: callKey('row-2'), body: { name: 'Workflow step', kind: 'sub_workflow', call_workflow_id: W, input_map: { issue: '{{item}}' } }, fieldNames: [] },
 			{ op: 'patch', stepId: 'row-2', body: { call_workflow_id: null, input_map: {} }, fieldNames: [] },
-			{ op: 'create', stepId: callKey('row-2'), body: { name: 'Workflow step', kind: 'sub_workflow', call_workflow_id: W, input_map: { issue: '{{item}}' } }, fieldNames: [], parent: 'row-2' },
-			{ op: 'create', stepId: 'n', body: { name: 'N', kind: 'prompt', prompt: '' }, fieldNames: [], parent: 'row-2' }
+			{ op: 'create', stepId: 'n', body: { name: 'N', kind: 'prompt', prompt: '' }, fieldNames: [], parent: 'row-2' },
+			{ op: 'parent', stepId: callKey('row-2'), parent: 'row-2' }
 		]);
 	});
 

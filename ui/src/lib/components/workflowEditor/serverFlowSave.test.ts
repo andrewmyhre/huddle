@@ -344,16 +344,18 @@ describe('planSave: the call form (IMM-3226, ADR 0006 3.6)', () => {
 		links: [link('l1', 'a', 'fe'), link('l2', 'fe', 'z')]
 	});
 
-	it('converts on a second step: the call cleared, the call step made yielding in the body, then the new step and link', async () => {
+	it('converts on a second step: the call step made at the top level, the call cleared, the new step made in the body, the call step moved in, then the link', async () => {
 		const server = workflowStepsServer(callForm().steps, callForm().links, [], { workflows: [W] });
 		const st = open(server);
 		edit(st, addStep(st.flow, 'row-2'));
 		const added = lastStep(st.flow, 'row-2');
 		const ops = await saveAndReload(server, st);
 		expect(ops).toEqual([
+			// Some step holds the call after every write: the call step first, then the for-each lets go of it.
+			{ op: 'create', stepId: callKey('row-2'), body: { name: 'Workflow step', kind: 'sub_workflow', call_workflow_id: W, input_map: { issue: '{{item}}' } }, fieldNames: [] },
 			{ op: 'patch', stepId: 'row-2', body: { call_workflow_id: null, input_map: {} }, fieldNames: [] },
-			{ op: 'create', stepId: callKey('row-2'), body: { name: 'Workflow step', kind: 'sub_workflow', call_workflow_id: W, input_map: { issue: '{{item}}' } }, fieldNames: [], parent: 'row-2' },
 			{ op: 'create', stepId: added, body: { name: 'New step', kind: 'prompt', prompt: '' }, fieldNames: [], parent: 'row-2' },
+			{ op: 'parent', stepId: callKey('row-2'), parent: 'row-2' },
 			// A create appends: the body moves up to right after its for-each.
 			{ op: 'move', stepId: callKey('row-2'), position: 2 },
 			{ op: 'move', stepId: added, position: 3 },
@@ -366,6 +368,38 @@ describe('planSave: the call form (IMM-3226, ADR 0006 3.6)', () => {
 			['New step', 'For each fe'],
 			['Z', null]
 		]);
+	});
+
+	it('keeps the call on the server whichever write of the conversion fails, and a retry finishes it', async () => {
+		const count = (() => {
+			const server = workflowStepsServer(callForm().steps, callForm().links, [], { workflows: [W] });
+			const st = open(server);
+			edit(st, addStep(st.flow, 'row-2'));
+			return plan(st).length;
+		})();
+		for (let i = 0; i < count; i++) {
+			const server = workflowStepsServer(callForm().steps, callForm().links, [], { workflows: [W] });
+			const st = open(server);
+			edit(st, addStep(st.flow, 'row-2'));
+			const ops = plan(st);
+			await applyPlan(ops.slice(0, i), st.saved, st.ids, server.steps, server.links, undefined, server.groups);
+			server.failNext();
+			await expect(applyPlan(ops.slice(i), st.saved, st.ids, server.steps, server.links, undefined, server.groups)).rejects.toThrow();
+			// The for-each or a Workflow step holds the call: a closed tab loses nothing.
+			const holders = server.state().steps.filter((s) => s.call_workflow_id === W && s.input_map?.issue === '{{item}}');
+			expect(holders.length, `after ${i} writes`).toBeGreaterThan(0);
+			await saveAndReload(server, st);
+			expect(tree(server), `retry after ${i} writes`).toEqual([
+				['A', null],
+				['For each fe', null],
+				['Workflow step', 'For each fe'],
+				['New step', 'For each fe'],
+				['Z', null]
+			]);
+			expect(server.state().steps.find((s) => s.id === 'fe')).toMatchObject({ call_workflow_id: null, input_map: {} });
+			expect(server.state().steps.find((s) => s.kind === 'sub_workflow')).toMatchObject({ call_workflow_id: W, input_map: { issue: '{{item}}' } });
+			expect(linkNames(server)).toEqual(['A > For each fe', 'For each fe > Z', 'Workflow step > New step']);
+		}
 	});
 
 	it('saves back as the call form when the body is cut back to the call step, the body steps removed first', async () => {
@@ -497,5 +531,97 @@ describe('the save journal in a body (IMM-3226, IMM-3197)', () => {
 		const ops = await saveAndReload(server, st);
 		expect(ops).toEqual([{ op: 'patch', stepId: 'b', body: { output_fields: [{ ...shared, answer_id: OK }] }, fieldNames: [['saved-b-note', 'note']] }]);
 		expect(server.state().steps.find((s) => s.id === 'b')).toMatchObject({ parent_step_id: 'fe', output_fields: [{ name: 'note', answer_id: OK }] });
+	});
+});
+
+
+describe('planSave: more bodies (IMM-3226)', () => {
+	it('moves a step into a body made in the same save: the for-each is created, then the step moves under it', async () => {
+		const server = workflowStepsServer([source(), step('z', 1)], [link('l1', 'a', 'z')]);
+		const st = open(server);
+		let f = addForEach(st.flow, 'a', 'saved-a-items');
+		const fe = f.rows.find((r) => r.forEach)!.id;
+		f = moveStep(f, 'z', { kind: 'row', before: null, scope: fe });
+		edit(st, f);
+		expect(shape(f.rows)).toEqual(['A', { 'For each Items': ['Z'] }]);
+		const ops = await saveAndReload(server, st);
+		const at = (pick: (o: Op) => boolean) => ops.findIndex(pick);
+		expect(at((o) => o.op === 'create' && o.stepId === fe)).toBeLessThan(at((o) => o.op === 'parent'));
+		expect(ops.filter((o) => o.op === 'parent')).toEqual([{ op: 'parent', stepId: 'z', parent: fe }]);
+		expect(tree(server)).toEqual([
+			['A', null],
+			['For each Items', null],
+			['Z', 'For each Items']
+		]);
+		expect(linkNames(server)).toEqual(['A > For each Items']);
+	});
+
+	it('moves one step of a parallel group into a body: it leaves the group in its move, and the group keeps the rest', async () => {
+		const grp = { id: 'grp', label: 'Group 1', color: 'gray' } as unknown as WorkflowGroup;
+		const steps = [
+			source(),
+			forEach('fe', 1),
+			step('b', 2, inBody('fe')),
+			step('p1', 3, { group_id: 'grp' }),
+			step('p2', 4, { group_id: 'grp' }),
+			step('p3', 5, { group_id: 'grp' }),
+			step('j', 6, { kind: 'join', prompt: '', name: 'Join: Group 1' })
+		];
+		const links = [link('l1', 'a', 'fe'), link('l2', 'fe', 'p1'), link('l3', 'fe', 'p2'), link('l4', 'fe', 'p3'), link('l5', 'p1', 'j'), link('l6', 'p2', 'j'), link('l7', 'p3', 'j')];
+		const server = workflowStepsServer(steps, links, [grp]);
+		const st = open(server);
+		edit(st, moveStep(st.flow, 'p1', { kind: 'row', before: null, scope: 'row-2' }));
+		expect(shape(st.flow.rows)).toEqual(['A', { 'For each fe': ['B', 'P1'] }, ['P2', 'P3']]);
+		const ops = await saveAndReload(server, st);
+		expect(ops.filter((o) => o.op === 'parent')).toEqual([{ op: 'parent', stepId: 'p1', parent: 'row-2', ungroup: true }]);
+		expect(ops.filter((o) => ['group', 'ungroup', 'member'].includes(o.op))).toEqual([]);
+		expect(server.state().groups.map((g) => g.id)).toEqual(['grp']);
+		expect(server.state().steps.filter((s) => s.group_id === 'grp').map((s) => s.id)).toEqual(['p2', 'p3']);
+		expect(server.state().steps.find((s) => s.id === 'p1')).toMatchObject({ parent_step_id: 'fe', group_id: null });
+		expect(linkNames(server)).toEqual(['A > For each fe', 'B > P1', 'For each fe > P2', 'For each fe > P3', 'P2 > Join: Group 1', 'P3 > Join: Group 1']);
+	});
+
+	it('saves a gate in a body as the last step of a Repeat: its answer link, a reload, and a second save writes nothing', async () => {
+		const server = workflowStepsServer(oneBody().steps, oneBody().links);
+		const st = open(server);
+		let f = addRepeat(st.flow, 'c');
+		f = addApproval(f, 'row-2');
+		const gate = lastStep(f, 'row-2');
+		f = moveStep(f, gate, { kind: 'beside', stepId: 'c', side: 'after' });
+		edit(st, f);
+		expect(shape(f.rows)).toEqual(['A', { 'For each fe': ['B', ['C', 'Approval']] }, 'Z']);
+		const ops = await saveAndReload(server, st);
+		const create = ops.find((o): o is Extract<Op, { op: 'create' }> => o.op === 'create')!;
+		expect(create).toMatchObject({ stepId: gate, parent: 'row-2', body: { kind: 'approval', name: 'Approval' } });
+		expect(server.state().steps.find((s) => s.name === 'Approval')).toMatchObject({ kind: 'approval', parent_step_id: 'fe' });
+		// Approve (the until) ends the item; Request changes goes round to C.
+		expect(linkNames(server)).toEqual(['A > For each fe', 'Approval > C', 'Approval > End (answer)', 'B > C', 'C > Approval', 'For each fe > Z']);
+	});
+
+	it('retries a plan that failed part way, whichever write failed, and reaches the same end', async () => {
+		const change = (st: State) => {
+			let f = updateStep(st.flow, 'b', { title: 'B2' });
+			f = moveStep(f, 'z', { kind: 'row', before: null, scope: 'row-2' });
+			f = deleteStep(f, 'c');
+			f = addStep(f, 'row-2');
+			return edit(st, f);
+		};
+		const clean = workflowStepsServer(oneBody().steps, oneBody().links);
+		const ref = open(clean);
+		const count = plan(ref, change(ref)).length;
+		await saveAndReload(clean, ref);
+		expect(count).toBeGreaterThan(3);
+		for (let i = 0; i < count; i++) {
+			const server = workflowStepsServer(oneBody().steps, oneBody().links);
+			const st = open(server);
+			const restore = change(st);
+			const ops = plan(st, restore);
+			await applyPlan(ops.slice(0, i), st.saved, st.ids, server.steps, server.links, undefined, server.groups);
+			server.failNext();
+			await expect(applyPlan(ops.slice(i), st.saved, st.ids, server.steps, server.links, undefined, server.groups)).rejects.toThrow();
+			await saveAndReload(server, st, restore);
+			expect(tree(server), `retry after ${i} writes`).toEqual(tree(clean));
+			expect(linkNames(server), `retry after ${i} writes`).toEqual(linkNames(clean));
+		}
 	});
 });

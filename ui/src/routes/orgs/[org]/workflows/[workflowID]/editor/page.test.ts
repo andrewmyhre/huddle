@@ -1852,12 +1852,13 @@ describe('workflow editor page: undo, redo and the toolbar (IMM-3201)', () => {
 			render(Page);
 			await toolbar();
 			await fireEvent.click(await screen.findByRole('button', { name: 'Add a step to For each Items' }));
-			// The call became the body's Workflow step, beside the new step: the for-each's call is cleared first, then both are made in its body.
+			// The call became the body's Workflow step, beside the new step: the call step is made at the top level, the
+			// for-each's call cleared, the new step made in its body, then the call step moved in.
 			expect(within(screen.getByTestId('foreach-body-flow')).getByRole('button', { name: 'Delete Workflow step' })).toBeTruthy();
 			await waitFor(() => expect(server.state().steps).toHaveLength(4));
 			await saved();
-			expect(server.calls.map((c) => c[0])).toEqual(['patch', 'create', 'create', 'link']);
-			expect(server.calls[0]).toEqual(['patch', 'fe', { call_workflow_id: null, input_map: {} }]);
+			expect(server.calls.map((c) => c[0])).toEqual(['create', 'patch', 'create', 'patch', 'link']);
+			expect(server.calls[1]).toEqual(['patch', 'fe', { call_workflow_id: null, input_map: {} }]);
 			const call = server.state().steps.find((s) => s.kind === 'sub_workflow')!;
 			expect(call).toMatchObject({ name: 'Workflow step', parent_step_id: 'fe', call_workflow_id: W, input_map: { item: '{{item}}' } });
 			expect(server.state().steps.find((s) => s.name === 'New step')).toMatchObject({ parent_step_id: 'fe' });
@@ -2319,9 +2320,9 @@ describe('workflow editor page: Run and Stop (IMM-3212)', () => {
 		vi.mocked(listProjects).mockResolvedValue([research, ops, elsewhere]);
 	});
 
-	/** Plan on the fake server, with the workflow's one required input; its runs are Research's. */
-	function setup() {
-		const server = workflowStepsServer([step('a', 'Plan', 0, { prompt: 'Fix {{issue}}' })], [], [], { workflow: declared });
+	/** Plan on the fake server (or the steps given), with the workflow's one required input; its runs are Research's. */
+	function setup(steps: WorkflowStep[] = [step('a', 'Plan', 0, { prompt: 'Fix {{issue}}' })], links: WorkflowStepLink[] = []) {
+		const server = workflowStepsServer(steps, links, [], { workflow: declared });
 		stepsMock.mockReturnValue(server.steps);
 		linksMock.mockReturnValue(server.links);
 		groupsMock.mockReturnValue(server.groups);
@@ -2498,6 +2499,24 @@ describe('workflow editor page: Run and Stop (IMM-3212)', () => {
 		await startRun();
 		const alert = await within(screen.getByRole('alertdialog')).findByRole('alert');
 		expect(alert.textContent).toContain('unreachable:a: no link reaches Plan');
+		expect(tools().queryByRole('button', { name: 'Stop run' })).toBeNull();
+	});
+
+	it('says a workflow with a for-each body cannot run yet, in the server’s words (IMM-3226)', async () => {
+		const items = { name: 'items', label: 'Items', type: 'text_list', description: '' } as const;
+		const server = setup(
+			[
+				step('a', 'Plan', 0, { prompt: 'Fix {{issue}}', output_fields: [items] } as Partial<WorkflowStep>),
+				step('fe', 'For each Items', 1, { kind: 'for_each', prompt: '', list_path: 'steps.plan.output.items', concurrency: 1, call_workflow_id: null, input_map: {} } as Partial<WorkflowStep>),
+				step('b', 'Do', 2, { prompt: 'Do {{item}}', parent_step_id: 'fe' } as Partial<WorkflowStep>)
+			],
+			[link('l1', 'a', 'fe')]
+		);
+		render(Page);
+		await startRun();
+		const alert = await within(screen.getByRole('alertdialog')).findByRole('alert');
+		expect(alert.textContent).toContain('for-each bodies are not runnable yet (the workflow, or one it calls, has a for_each with body steps)');
+		expect(server.calls.filter((c) => c[0] === 'run-start')).toHaveLength(1);
 		expect(tools().queryByRole('button', { name: 'Stop run' })).toBeNull();
 	});
 
