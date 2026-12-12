@@ -26,7 +26,7 @@
 </script>
 
 <script lang="ts">
-	import { flushSync, getContext, onMount, setContext, tick } from 'svelte';
+	import { flushSync, getContext, onMount, setContext, tick, untrack } from 'svelte';
 	import { itemsProgress } from '$lib/workflowRunState';
 	import { flip } from 'svelte/animate';
 	import StepCard from './StepCard.svelte';
@@ -562,6 +562,8 @@
 	// A press, before it becomes a drag (a mouse must move a few pixels first, so a click still edits).
 	let press: { id: string; x: number; y: number; el: HTMLElement } | null = null;
 	let swallowClick = false;
+	/** IMM-3251: the pointer of the press or drag under way (a card's, or an output node's); any other pointer's moves and ups are ignored. */
+	let pointerId: number | null = null;
 
 	/** IMM-3201: the page's registry of a name in progress (an added outcome, field or input). */
 	const naming = getContext<Naming | undefined>(NAMING);
@@ -579,6 +581,7 @@
 		if (!step && !row) return;
 		const r = el.getBoundingClientRect();
 		const title = step ? step.title || UNTITLED : containerName(row!);
+		pointerId = e.pointerId;
 		drag = { kind, id, title, prompt: step?.prompt ?? '', x: e.clientX, y: e.clientY, dx: e.clientX - r.left, dy: e.clientY - r.top, w: Math.min(r.width, 320), h: r.height, target: null, problem: null, zones: snapshot(kind, id) };
 		press = null;
 	}
@@ -589,6 +592,7 @@
 		// IMM-3251: an output node's press is a connection, not a card drag.
 		if (t.closest('input, textarea, .actions, [data-testid="output-node"]')) return;
 		press = { id, x: e.clientX, y: e.clientY, el: e.currentTarget as HTMLElement };
+		pointerId = e.pointerId;
 	}
 
 	function gripDown(e: PointerEvent, id: string) {
@@ -611,6 +615,12 @@
 		row.forEach ? row.forEach.name : row.repeat ? `Repeat of ${row.steps.length} ${row.steps.length === 1 ? 'step' : 'steps'}` : `Group of ${row.steps.length} steps`;
 
 	function move(e: PointerEvent) {
+		if (pointerId !== null && e.pointerId !== pointerId) return;
+		// IMM-3251: a move with the button up is a press or drag whose release was lost (let go outside the window, say).
+		if ((e.buttons & 1) === 0) {
+			if (connectPress || connecting?.mode === 'drag') return stopConnect();
+			if (press || drag) return end(false);
+		}
 		if (connectMove(e)) return;
 		if (press && !drag) {
 			if (Math.hypot(e.clientX - press.x, e.clientY - press.y) < DRAG_AFTER) return;
@@ -630,8 +640,10 @@
 	}
 
 	function end(commit: boolean, e?: PointerEvent) {
+		if (e && pointerId !== null && e.pointerId !== pointerId) return;
 		if (connectEnd(commit, e)) return;
 		press = null;
+		pointerId = null;
 		if (!drag) return;
 		const d = drag;
 		drag = null;
@@ -683,6 +695,7 @@
 		press: (e, src) => {
 			if (readonly || drag || connecting) return;
 			connectPress = { src, x: e.clientX, y: e.clientY };
+			pointerId = e.pointerId;
 		},
 		pick: (src) => {
 			if (readonly || drag) return;
@@ -703,6 +716,9 @@
 		}
 		return out;
 	}
+
+	/** IMM-3251: the element under a pointer: the one at its point (a pen's events go to the node it pressed), else its target. */
+	const under = (e: PointerEvent): EventTarget | null => (typeof document.elementFromPoint === 'function' ? document.elementFromPoint(e.clientX, e.clientY) : null) ?? e.target;
 
 	/** IMM-3251: the target an element is in: a scope's End, a step's card, or a row (a for-each, or a group's frame). */
 	function connectTargetOf(el: EventTarget | null): ConnectTarget | null {
@@ -740,20 +756,37 @@
 	}
 
 	function stopConnect() {
+		pointerId = null;
 		connectPress = null;
 		connecting = null;
 		branchView.connecting = null;
 	}
 
-	/** IMM-3251: sets the output's target, unless it is where it goes already; one call, so one undo entry. */
+	/** IMM-3251: a connect under way ends when the flow changes (an undo, say): the targets it worked out may be stale. */
+	$effect(() => {
+		void flow;
+		if (untrack(() => connecting || connectPress)) untrack(stopConnect);
+	});
+
+	/**
+	 * IMM-3251: sets the output's target, unless it is where it goes already; one call, so one undo entry. `result` is
+	 * worked out from the flow as it is now, not when the connect started.
+	 */
 	function connectTo(c: Connecting, result: ConnectResult): boolean {
 		if (!('then' in result)) return false;
 		stopConnect();
 		if (thenValue(result.then) === thenValue(c.src.value)) return true;
 		const words = goesTo(flow, c.stepId, result.then);
 		c.src.onthen(result.then);
-		announce = `${c.src.name} now ${words}`;
+		say(`${c.src.name} now ${words}`);
 		return true;
+	}
+
+	/** IMM-3251: says a reconnect in the live region: cleared first, so the same words twice are said twice. */
+	async function say(words: string) {
+		announce = '';
+		await tick();
+		announce = words;
 	}
 
 	/** IMM-3251: a pointer move while an output node is pressed or dragged; true when it was one. */
@@ -770,7 +803,7 @@
 		connecting.to = { x: e.clientX - base.left, y: e.clientY - base.top };
 		connecting.px = e.clientX;
 		connecting.py = e.clientY;
-		const t = connectTargetOf(e.target);
+		const t = connectTargetOf(under(e));
 		const key = t ? connectKey(t) : null;
 		if (key !== (connecting.over?.key ?? null)) connecting.over = t ? { key: key!, result: resultOf(connecting, t) } : null;
 		return true;
@@ -781,15 +814,16 @@
 		if (connectPress && !connecting) {
 			// A press that never moved: the click that follows opens the node's menu.
 			connectPress = null;
+			pointerId = null;
 			return true;
 		}
 		if (connecting?.mode !== 'drag') return false;
 		const c = connecting;
-		const t = commit ? connectTargetOf(e?.target ?? null) : null;
+		const t = commit && e ? connectTargetOf(under(e)) : null;
 		stopConnect();
 		swallowClick = true;
 		setTimeout(() => (swallowClick = false), 0);
-		if (t) connectTo(c, resultOf(c, t));
+		if (t) connectTo(c, connectThen(flow, c.stepId, t));
 		return true;
 	}
 
@@ -802,8 +836,14 @@
 			c.problem = 'Tap a highlighted step or End, or Cancel.';
 			return;
 		}
-		const r = resultOf(c, t);
+		const r = connectThen(flow, c.stepId, t);
 		if (!connectTo(c, r)) c.problem = 'problem' in r ? r.problem : '';
+	}
+
+	/** IMM-3251: the window lost focus mid-press or mid-drag, so its release may never come: cancel it. */
+	function blur() {
+		stopConnect();
+		end(false);
 	}
 
 	/** IMM-3194: give a Repeat's last step the outcomes Done and Try again, and pick Done, as one flow edit. */
@@ -814,12 +854,17 @@
 
 	/** The click that ends a mouse drag must not also start editing what it was over. */
 	function click(e: MouseEvent) {
-		// IMM-3251: choosing by tapping: a tap picks what it lands on (the banner's own buttons aside), and does nothing else.
-		if (connecting?.mode === 'tap' && !(e.target instanceof Element && e.target.closest('[data-connect-banner]'))) {
-			e.preventDefault();
-			e.stopPropagation();
-			tapPick(e.target);
-			return;
+		// IMM-3251: choosing by tapping: a tap in the graph picks what it lands on, and does nothing else; a tap anywhere
+		// else but the banner cancels, and does what it would have.
+		if (connecting?.mode === 'tap') {
+			const el = e.target instanceof Element ? e.target : null;
+			if (el && list?.contains(el)) {
+				e.preventDefault();
+				e.stopPropagation();
+				tapPick(el);
+				return;
+			}
+			if (!el?.closest('[data-connect-banner]')) stopConnect();
 		}
 		if (swallowClick) {
 			e.preventDefault();
@@ -829,7 +874,7 @@
 	}
 </script>
 
-<svelte:window onpointermove={move} onpointerup={(e) => end(true, e)} onpointercancel={() => end(false)} onkeydown={key} onclickcapture={click} />
+<svelte:window onpointermove={move} onpointerup={(e) => end(true, e)} onpointercancel={(e) => end(false, e)} onblur={blur} onkeydown={key} onclickcapture={click} />
 
 {#snippet rowGrip(row: Row)}
 	<!-- IMM-3224: drags the whole container, into a body or out of one. -->
@@ -1133,7 +1178,7 @@
 {#if connecting?.mode === 'tap'}
 	<!-- IMM-3251: choosing by tapping: what to do, why the last tap picked nothing, and a way out. -->
 	<div class="connect-banner" role="status" data-connect-banner data-testid="connect-banner">
-		<span class="connect-ask">Choose where {connecting.src.name} goes</span>
+		<span class="connect-ask">Choose where {connecting.src.name} goes: tap it on the graph. A tap anywhere else cancels.</span>
 		{#if connecting.problem}<span class="connect-problem">{connecting.problem}</span>{/if}
 		<button type="button" class="connect-cancel" onclick={stopConnect}>Cancel</button>
 	</div>
@@ -1269,7 +1314,7 @@
 	}
 
 	.cell[data-connect='over'] > .card-wrap,
-	.row.foreach[data-connect='over'],
+	.row[data-connect='over'],
 	.end[data-connect='over'] {
 		outline: 3px solid var(--tone-green);
 	}

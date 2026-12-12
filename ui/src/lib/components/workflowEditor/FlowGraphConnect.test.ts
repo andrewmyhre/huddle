@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import FlowGraph from './FlowGraph.svelte';
 import { IN_GROUP_HINT, OTHER_SCOPE_HINT } from './connect';
 import type { Flow, Outcome, StepNode, Then } from './flow';
@@ -24,8 +25,8 @@ const flow = (): Flow => ({
 function graph(extra: Record<string, unknown> = {}) {
 	const onthen = vi.fn();
 	const onmove = vi.fn();
-	render(FlowGraph, { flow: flow(), onthen, onchange: vi.fn(), ondelete: vi.fn(), onmove, onadd: vi.fn(), onrowchange: vi.fn(), onforeach: vi.fn(), onremoveforeach: vi.fn(), ongiveoutcomes: vi.fn(), ...extra });
-	return { onthen, onmove };
+	const { rerender } = render(FlowGraph, { flow: flow(), onthen, onchange: vi.fn(), ondelete: vi.fn(), onmove, onadd: vi.fn(), onrowchange: vi.fn(), onforeach: vi.fn(), onremoveforeach: vi.fn(), ongiveoutcomes: vi.fn(), ...extra });
+	return { onthen, onmove, rerender };
 }
 
 const outputNode = (route: string) => document.querySelector<HTMLElement>(`[data-testid="output-node"][data-route="${route}"]`)!;
@@ -35,7 +36,7 @@ const line = () => screen.queryByTestId('connect-line');
 
 /** A mouse press on an element, a move onto another (far enough to be a drag), and the release there. */
 const down = (el: Element, x = 100, y = 100) => fireEvent.pointerDown(el, { clientX: x, clientY: y, button: 0, pointerType: 'mouse' });
-const moveTo = (el: Element, x = 100, y = 200) => fireEvent.pointerMove(el, { clientX: x, clientY: y, pointerType: 'mouse' });
+const moveTo = (el: Element, x = 100, y = 200) => fireEvent.pointerMove(el, { clientX: x, clientY: y, buttons: 1, pointerType: 'mouse' });
 const upOn = (el: Element, x = 100, y = 200) => fireEvent.pointerUp(el, { clientX: x, clientY: y, pointerType: 'mouse' });
 
 describe('End nodes (IMM-3251)', () => {
@@ -100,7 +101,7 @@ describe('dragging an output to connect it (IMM-3251)', () => {
 		const { onthen } = graph();
 		const n = outputNode('review:o-later');
 		await down(n, 100, 100);
-		await fireEvent.pointerMove(n, { clientX: 103, clientY: 102, pointerType: 'mouse' });
+		await fireEvent.pointerMove(n, { clientX: 103, clientY: 102, buttons: 1, pointerType: 'mouse' });
 		expect(line()).toBeNull();
 		await upOn(n, 103, 102);
 		await fireEvent.click(n);
@@ -223,10 +224,134 @@ describe('dragging an output to connect it (IMM-3251)', () => {
 		await fireEvent.keyDown(window, { key: 'Escape' });
 		// A press on the card's body, then a move: the card's drag, with its ghost.
 		await fireEvent.pointerDown(cell('review'), { clientX: 100, clientY: 100, button: 0, pointerType: 'mouse' });
-		await fireEvent.pointerMove(window, { clientX: 100, clientY: 160, pointerType: 'mouse' });
+		await fireEvent.pointerMove(window, { clientX: 100, clientY: 160, buttons: 1, pointerType: 'mouse' });
 		expect(document.querySelector('div.ghost')).not.toBeNull();
 		expect(line()).toBeNull();
 		await fireEvent.keyDown(window, { key: 'Escape' });
 		expect(onmove).not.toHaveBeenCalled();
+	});
+});
+
+describe('a connect or card drag that loses its pointer (IMM-3251)', () => {
+	afterEach(() => {
+		cleanup();
+		vi.restoreAllMocks();
+	});
+
+	/** Opens tap mode on Review's Later from its menu, as a touch does. */
+	async function chooseOnGraph() {
+		const n = outputNode('review:o-later');
+		await fireEvent.pointerDown(n, { pointerType: 'touch', button: 0 });
+		await fireEvent.click(n);
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'Choose on the graph' }));
+	}
+
+	it('stops a drag on a move with the button up (its release was lost), and a card drag too', async () => {
+		const { onthen, onmove } = graph();
+		await down(outputNode('review:o-later'));
+		await moveTo(cell('ship'));
+		expect(line()).not.toBeNull();
+		await fireEvent.pointerMove(cell('ship'), { clientX: 100, clientY: 210, buttons: 0, pointerType: 'mouse' });
+		expect(line()).toBeNull();
+		expect(cell('ship').dataset.connect).toBeUndefined();
+		await upOn(cell('ship'));
+		expect(onthen).not.toHaveBeenCalled();
+
+		await fireEvent.pointerDown(cell('review'), { clientX: 100, clientY: 100, button: 0, pointerType: 'mouse' });
+		await fireEvent.pointerMove(window, { clientX: 100, clientY: 160, buttons: 1, pointerType: 'mouse' });
+		expect(document.querySelector('div.ghost')).not.toBeNull();
+		await fireEvent.pointerMove(window, { clientX: 100, clientY: 170, buttons: 0, pointerType: 'mouse' });
+		expect(document.querySelector('div.ghost')).toBeNull();
+		expect(onmove).not.toHaveBeenCalled();
+	});
+
+	it('ignores another pointer’s moves and ups', async () => {
+		const { onthen } = graph();
+		await fireEvent.pointerDown(outputNode('review:o-later'), { clientX: 100, clientY: 100, button: 0, pointerId: 1, pointerType: 'mouse' });
+		await fireEvent.pointerMove(cell('ship'), { clientX: 100, clientY: 200, buttons: 1, pointerId: 1, pointerType: 'mouse' });
+		await fireEvent.pointerMove(cell('plan'), { clientX: 100, clientY: 20, buttons: 0, pointerId: 2, pointerType: 'mouse' });
+		await fireEvent.pointerUp(cell('plan'), { clientX: 100, clientY: 20, pointerId: 2, pointerType: 'mouse' });
+		expect(line()).not.toBeNull();
+		expect(cell('ship').dataset.connect).toBe('over');
+		expect(onthen).not.toHaveBeenCalled();
+		await fireEvent.pointerUp(cell('ship'), { clientX: 100, clientY: 200, pointerId: 1, pointerType: 'mouse' });
+		expect(onthen).toHaveBeenCalledWith('review', 'o-later', { step: 'ship' });
+	});
+
+	it('cancels a drag, a card drag and tap mode when the window loses focus', async () => {
+		const { onthen, onmove } = graph();
+		await down(outputNode('review:o-later'));
+		await moveTo(cell('ship'));
+		await fireEvent.blur(window);
+		expect(line()).toBeNull();
+		await upOn(cell('ship'));
+		expect(onthen).not.toHaveBeenCalled();
+
+		await fireEvent.pointerDown(cell('review'), { clientX: 100, clientY: 100, button: 0, pointerType: 'mouse' });
+		await fireEvent.pointerMove(window, { clientX: 100, clientY: 160, buttons: 1, pointerType: 'mouse' });
+		await fireEvent.blur(window);
+		expect(document.querySelector('div.ghost')).toBeNull();
+		expect(onmove).not.toHaveBeenCalled();
+		// The card drag's end swallows a click until the next task.
+		await new Promise((r) => setTimeout(r, 0));
+
+		await chooseOnGraph();
+		await fireEvent.blur(window);
+		expect(screen.queryByTestId('connect-banner')).toBeNull();
+	});
+
+	it('cancels tap mode when the flow changes (an undo, say), so a tap never sets a stale target', async () => {
+		const { onthen, rerender } = graph();
+		await chooseOnGraph();
+		expect(screen.getByTestId('connect-banner')).not.toBeNull();
+		const f = flow();
+		f.rows.splice(2, 1);
+		await rerender({ flow: f });
+		expect(screen.queryByTestId('connect-banner')).toBeNull();
+		await fireEvent.click(cell('ship'));
+		expect(onthen).not.toHaveBeenCalled();
+	});
+
+	it('cancels tap mode on a tap outside the graph, and leaves that tap alone', async () => {
+		const { onthen } = graph();
+		await chooseOnGraph();
+		expect(screen.getByTestId('connect-banner').textContent).toContain('A tap anywhere else cancels.');
+		const outside = document.createElement('button');
+		const clicked = vi.fn();
+		outside.addEventListener('click', clicked);
+		document.body.append(outside);
+		await fireEvent.click(outside);
+		expect(clicked).toHaveBeenCalledTimes(1);
+		expect(screen.queryByTestId('connect-banner')).toBeNull();
+		expect(onthen).not.toHaveBeenCalled();
+		outside.remove();
+	});
+
+	it('finds a pen’s target at its point, not the node its events go to', async () => {
+		const { onthen } = graph();
+		const n = outputNode('review:o-later');
+		vi.spyOn(document, 'elementFromPoint').mockImplementation(() => cell('ship'));
+		await fireEvent.pointerDown(n, { clientX: 100, clientY: 100, button: 0, pointerType: 'pen' });
+		await fireEvent.pointerMove(n, { clientX: 100, clientY: 200, buttons: 1, pointerType: 'pen' });
+		expect(cell('ship').dataset.connect).toBe('over');
+		await fireEvent.pointerUp(n, { clientX: 100, clientY: 200, pointerType: 'pen' });
+		expect(onthen).toHaveBeenCalledWith('review', 'o-later', { step: 'ship' });
+	});
+
+	it('says the same reconnect twice in the live region, clearing it in between', async () => {
+		graph();
+		const region = screen.getByTestId('connect-announce');
+		const said: string[] = [];
+		const watch = new MutationObserver(() => said.push(region.textContent ?? ''));
+		watch.observe(region, { childList: true, characterData: true, subtree: true });
+		for (let i = 0; i < 2; i++) {
+			await down(outputNode('review:o-later'));
+			await moveTo(endOf(''));
+			await upOn(endOf(''));
+			await tick();
+		}
+		watch.disconnect();
+		expect(said.filter((t) => t === 'Output Later now ends the run')).toHaveLength(2);
+		expect(region.textContent).toBe('Output Later now ends the run');
 	});
 });

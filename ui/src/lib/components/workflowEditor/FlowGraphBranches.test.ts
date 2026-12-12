@@ -445,7 +445,7 @@ describe('drawn branches (IMM-3238)', () => {
 		expect(document.querySelector('[data-end=""]')!.hasAttribute('data-taken')).toBe(true);
 		const stop = document.querySelector<HTMLElement>('[data-route="review:o-stop"]')!;
 		await fireEvent.pointerDown(stop, { clientX: 0, clientY: 0, button: 0, pointerType: 'mouse' });
-		await fireEvent.pointerMove(document.querySelector('[data-step-id="ship"]')!, { clientX: 0, clientY: 90, pointerType: 'mouse' });
+		await fireEvent.pointerMove(document.querySelector('[data-step-id="ship"]')!, { clientX: 0, clientY: 90, buttons: 1, pointerType: 'mouse' });
 		expect(screen.queryByTestId('connect-line')).toBeNull();
 		expect(onthen).not.toHaveBeenCalled();
 	});

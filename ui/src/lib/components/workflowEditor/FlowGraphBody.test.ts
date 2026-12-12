@@ -58,7 +58,7 @@ function layout(boxes: Record<string, [number, number, number, number]>) {
 }
 
 const press = (el: Element, x: number, y: number) => fireEvent.pointerDown(el, { clientX: x, clientY: y, button: 0, pointerType: 'mouse' });
-const moveTo = (x: number, y: number) => fireEvent.pointerMove(window, { clientX: x, clientY: y });
+const moveTo = (x: number, y: number) => fireEvent.pointerMove(window, { clientX: x, clientY: y, buttons: 1 });
 const release = () => fireEvent.pointerUp(window);
 
 describe('for-each bodies drawn as nested flows (IMM-3224)', () => {

@@ -271,10 +271,16 @@
 		cursor: default;
 	}
 
-	/* IMM-3251: an editable node can be dragged to a target; while it is, it is drawn pressed. */
+	/* IMM-3251: an editable node can be dragged to a target; while it is, it is drawn pressed. Only with a fine pointer
+	   does the node keep the browser from panning, so a swipe over one on a touch screen still scrolls. */
 	.node[aria-haspopup='menu'] {
-		touch-action: none;
 		cursor: grab;
+	}
+
+	@media (pointer: fine) {
+		.node[aria-haspopup='menu'] {
+			touch-action: none;
+		}
 	}
 
 	.node[data-connecting] {
