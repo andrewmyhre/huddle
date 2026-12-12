@@ -16,8 +16,10 @@ import {
 	moveStep,
 	removeForEach,
 	rowsIn,
+	setRowYield,
 	setYield,
 	steps as stepsOf,
+	unyieldCall,
 	updateStep,
 	type Flow,
 	type Row,
@@ -708,7 +710,7 @@ describe('yield (IMM-3222, ADR 0006 3.5)', () => {
 		expect(server.state().steps.find((s) => s.id === 'b')).toMatchObject({ parent_step_id: 'two', yield: true });
 	});
 
-	it('keeps a nested for-each’s yield, which the editor does not show, and clears it when it moves to the top', async () => {
+	it('keeps a nested for-each’s yield, and clears it when it moves to the top', async () => {
 		const steps = [source(), forEach('outer', 1), forEach('inner', 2, { ...inBody('outer'), yield: true }), step('d', 3, inBody('inner'))];
 		const server = workflowStepsServer(steps, [link('l1', 'a', 'outer')]);
 		const st = open(server);
@@ -731,6 +733,73 @@ describe('yield (IMM-3222, ADR 0006 3.5)', () => {
 			{ op: 'parent', stepId: callKey('row-2'), parent: 'row-2' }
 		]);
 		expect(server.state().steps.find((s) => s.kind === 'sub_workflow')).toMatchObject({ parent_step_id: 'fe', yield: false });
+	});
+});
+
+describe('yield on a nested for-each, a join and a call form (IMM-3228)', () => {
+	/** A, then Outer, whose body is Inner (holding D). */
+	const nested = (extra: Partial<WorkflowStep> = {}) => ({
+		steps: [source(), forEach('outer', 1), forEach('inner', 2, { ...inBody('outer'), ...extra }), step('d', 3, inBody('inner'))],
+		links: [link('l1', 'a', 'outer')]
+	});
+
+	it('loads a nested for-each’s yield onto it, patches it off and on alone, and reloads it', async () => {
+		const server = workflowStepsServer(nested({ yield: true }).steps, nested().links);
+		const st = open(server);
+		const inner = bodyOf(st.flow.rows[1].forEach!)[0];
+		expect(inner.forEach!.yield).toBe(true);
+		edit(st, setRowYield(st.flow, inner.id, false));
+		expect(await saveAndReload(server, st)).toEqual([{ op: 'patch', stepId: inner.id, body: { yield: false }, fieldNames: [] }]);
+		expect(server.state().steps.find((s) => s.id === 'inner')).toMatchObject({ yield: false });
+		edit(st, setRowYield(st.flow, inner.id, true));
+		expect(await saveAndReload(server, st)).toEqual([{ op: 'patch', stepId: inner.id, body: { yield: true }, fieldNames: [] }]);
+		expect(server.state().steps.find((s) => s.id === 'inner')).toMatchObject({ yield: true });
+	});
+
+	it('creates a parallel group in a body with its join yielding, patches the join off, and reloads each', async () => {
+		const server = workflowStepsServer(oneBody().steps, oneBody().links);
+		const st = open(server);
+		let f = moveStep(st.flow, 'c', { kind: 'beside', stepId: 'b', side: 'after' });
+		const group = rowsIn(f.rows, 'row-2')![0];
+		f = setRowYield(f, group.id, true);
+		edit(st, f);
+		const ops = await saveAndReload(server, st);
+		const join = ops.find((o) => o.op === 'create' && o.stepId === joinKey(group.id));
+		expect(join).toMatchObject({ body: { kind: 'join', yield: true }, parent: 'row-2' });
+		expect(server.state().steps.filter((s) => s.yield).map((s) => [s.kind, s.parent_step_id])).toEqual([['join', 'fe']]);
+		expect(rowsIn(st.flow.rows, 'row-2')![0].joinYield).toBe(true);
+
+		edit(st, setRowYield(st.flow, group.id, false));
+		expect(await saveAndReload(server, st)).toEqual([{ op: 'patch', stepId: joinKey(group.id), body: { yield: false }, fieldNames: [] }]);
+		expect(server.state().steps.filter((s) => s.yield)).toEqual([]);
+	});
+
+	it('creates a for-each in a body with yield', async () => {
+		const server = workflowStepsServer(oneBody().steps, oneBody().links);
+		const st = open(server);
+		let f = updateStep(st.flow, 'b', { outcomes: [{ id: 'o', label: null, fields: [{ id: 'bf', label: 'Parts', type: 'list' }] }] });
+		f = addForEach(f, 'b', 'bf');
+		const made = rowsIn(f.rows, 'row-2')![1];
+		f = setRowYield(f, made.id, true);
+		edit(st, f);
+		const ops = await saveAndReload(server, st);
+		expect(ops.find((o) => o.op === 'create' && o.stepId === made.id)).toMatchObject({ body: { kind: 'for_each', yield: true }, parent: 'row-2' });
+	});
+
+	it('converts a call form through its toggle (unyieldCall), and undoing it saves the call form back', async () => {
+		const steps = [source(), forEach('fe', 1, { call_workflow_id: W, input_map: { issue: '{{item}}' } })];
+		const server = workflowStepsServer(steps, [link('l1', 'a', 'fe')], [], { workflows: [W] });
+		const st = open(server);
+		const before = st.flow;
+		edit(st, unyieldCall(st.flow, 'row-2'));
+		await saveAndReload(server, st);
+		expect(server.state().steps.find((s) => s.id === 'fe')).toMatchObject({ call_workflow_id: null });
+		expect(server.state().steps.find((s) => s.kind === 'sub_workflow')).toMatchObject({ parent_step_id: 'fe', yield: false, call_workflow_id: W });
+		// Undo: the flow as it was, which saves as the call form again.
+		edit(st, before);
+		await saveAndReload(server, st);
+		expect(server.state().steps.find((s) => s.id === 'fe')).toMatchObject({ call_workflow_id: W, input_map: { issue: '{{item}}' } });
+		expect(server.state().steps.some((s) => s.kind === 'sub_workflow')).toBe(false);
 	});
 });
 

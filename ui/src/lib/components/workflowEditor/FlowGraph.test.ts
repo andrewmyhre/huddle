@@ -311,6 +311,22 @@ describe('container pills in run mode (IMM-3213)', () => {
 		expect(link.getAttribute('href')).toBe('/runs/child-1');
 	});
 
+	it("shows a finished for-each's yields count from its output (IMM-3228)", () => {
+		const output = { answer: 'Any', output: { count: 2, finished: 2, failed: 0, skipped: 0, yields: [{ item_index: 0 }, { item_index: 1 }, { item_index: 1 }] } };
+		const fe = { ...exec('fe', 'finished'), output } as WorkflowRunStep;
+		const children = [0, 1].map((i) => ({ id: `child-${i}`, parent_step_execution_id: fe.id, item_index: i, status: 'finished', workflow_name: 'Each', error: '' }));
+		const { pills } = show('running', [exec('a', 'finished'), fe], children);
+		const items = pills.find((p) => p.textContent?.includes('items done'))!;
+		expect(items.textContent?.replace(/\s+/g, ' ').trim()).toBe('2 of 2 items done·3 yields');
+		expect(screen.getByTestId('frame-run-yields').textContent).toBe('3 yields');
+		cleanup();
+
+		// Still running: no count yet.
+		const live = exec('fe', 'running');
+		show('running', [exec('a', 'finished'), live], [{ id: 'child-0', parent_step_execution_id: live.id, item_index: 0, status: 'finished', workflow_name: 'Each', error: '' }]);
+		expect(screen.queryByTestId('frame-run-yields')).toBeNull();
+	});
+
 	it("shows a Repeat's round in the state of the step that ran last", () => {
 		const live = show('running', [exec('a', 'finished'), exec('d', 'finished'), exec('e', 'finished'), exec('j', 'finished'), exec('b', 'finished'), exec('c', 'finished'), exec('b', 'running')]);
 		const round = live.pills.find((p) => p.textContent?.includes('Round'))!;
