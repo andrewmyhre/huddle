@@ -304,8 +304,10 @@ func renderTemplate(s string, sc templateScope) (string, error) {
 }
 
 // resolveListPath reads a for-each's list: the path must lead to a JSON array.
+// In a body it may be item.<path> (IMM-3221); with no item in scope that path
+// leads nowhere, so it is not a list.
 func resolveListPath(path string, sc templateScope) ([]any, error) {
-	ref, err := parseListPath(path)
+	ref, err := parseForEachListPath(path)
 	if err != nil {
 		return nil, err
 	}

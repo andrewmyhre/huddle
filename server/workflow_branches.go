@@ -154,6 +154,16 @@ type runWalk struct {
 	// stops are the open executions replay found in branches a join had
 	// already released without (IMM-3193): stopped before the walk goes on.
 	stops []sqlc.WorkflowRunStep
+	// A for-each body's item run (IMM-3221, ADR 0006 section 3.4): hasItem,
+	// item and itemIndex come from workflow_runs.item and item_index; outer is
+	// the frozen outer scope its for-each stored in workflow_run_steps.scope,
+	// by step slug; own holds the slugs of the run's own steps, which hide an
+	// outer step of the same slug. All unset on any other run.
+	hasItem   bool
+	item      any
+	itemIndex int
+	outer     map[string]json.RawMessage
+	own       map[string]bool
 }
 
 // stepOutcome is how a prompt step in flight ended.
@@ -639,8 +649,9 @@ func (w *runWalk) resume(b *runBranch) error {
 func (w *runWalk) spawn(b *runBranch, exec sqlc.WorkflowRunStep) {
 	step, e := b.step, w.e
 	prior := w.priorOf(b, exec)
-	// What {{steps...}} in the prompt reads: every visible finished execution, a join's included.
-	steps := w.stepOutputs(b)
+	// What {{steps...}} in the prompt reads: every visible finished execution, a join's included,
+	// and in a for-each body the item and the frozen outer scope (IMM-3221).
+	sc := w.scopeOf(b)
 	ctx, cancel := w.stepCtx(b)
 	w.inflight++
 	w.wg.Add(1)
@@ -650,7 +661,7 @@ func (w *runWalk) spawn(b *runBranch, exec sqlc.WorkflowRunStep) {
 		// The slot taken for this step goes back when it ends, whoever reads the result.
 		defer e.tree.release(w.treeRoot())
 		x := exec
-		answer, err := e.runStep(ctx, w.run, w.snap, w.inputs, step, &x, prior, steps)
+		answer, err := e.runStep(ctx, w.run, w.snap, w.inputs, step, &x, prior, sc)
 		if errors.Is(context.Cause(ctx), errBranchCancelled) {
 			// A session started while the branch was being cancelled is
 			// stopped here, once nothing can start it any more (IMM-3193).

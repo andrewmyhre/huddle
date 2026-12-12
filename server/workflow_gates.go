@@ -339,9 +339,10 @@ func (w *runWalk) childWaiting(ctx context.Context) bool {
 
 // stepsScope is what a gate's message and shown paths are resolved against: the
 // run's inputs and the latest finished execution of each step the branch can
-// see (5.6).
+// see (5.6), and in a for-each body the item and the frozen outer scope
+// (IMM-3221).
 func (w *runWalk) stepsScope(b *runBranch) templateScope {
-	return templateScope{Inputs: w.inputs, Steps: latestStepOutput(w.visible(b))}
+	return w.scopeOf(b)
 }
 
 // gateRequestFor renders the gate's message and shown outputs now. It is

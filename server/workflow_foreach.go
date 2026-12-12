@@ -70,6 +70,125 @@ func (w *runWalk) bodySnapshot(step *RunSnapshotStep) WorkflowRunSnapshot {
 	}
 }
 
+// maxFrozenScope is the most a body for-each's frozen outer scope may take, as
+// pg_column_size measures it: the workflow_run_steps_scope_check cap (IMM-3221).
+const maxFrozenScope = 256 * 1024
+
+// bodyStepRefs adds to into the step slugs the templates of a body read, nested
+// bodies included (IMM-3221): prompts and gate messages, shown outputs, input
+// maps and list paths. hidden holds the slugs of the enclosing body scopes; a
+// slug a scope's own steps carry is that scope's step, never an outer one, so
+// it is left out.
+func bodyStepRefs(steps []RunSnapshotStep, hidden map[string]bool, into map[string]bool) {
+	h := make(map[string]bool, len(hidden)+len(steps))
+	for k := range hidden {
+		h[k] = true
+	}
+	for i := range steps {
+		h[stepSlugOf(steps[i].Name)] = true
+	}
+	add := func(r templateRef) {
+		if r.Kind == refStep && !h[r.Name] {
+			into[r.Name] = true
+		}
+	}
+	for i := range steps {
+		s := &steps[i]
+		// A prompt step substitutes by promptPlaceholder, a gate by the
+		// template parser; either may name a step.
+		for _, m := range promptPlaceholder.FindAllStringSubmatch(s.Prompt, -1) {
+			if r, err := parseListPath(m[1]); err == nil {
+				add(r)
+			}
+		}
+		texts := []string{s.Prompt}
+		for _, v := range s.InputMap {
+			texts = append(texts, v)
+		}
+		for _, t := range texts {
+			refs, _ := templateRefs(t)
+			for _, r := range refs {
+				add(r)
+			}
+		}
+		for _, p := range append([]string{s.ListPath}, s.ShowOutputs...) {
+			if r, err := parseForEachListPath(strings.TrimSpace(p)); err == nil {
+				add(r)
+			}
+		}
+		if s.Body != nil {
+			bodyStepRefs(s.Body.Steps, h, into)
+		}
+	}
+}
+
+// freezeScope is the outer scope a body for-each hands its items (IMM-3221,
+// ADR 0006 section 3.4): by slug, the stored output ({answer, output}) of each
+// outer step the body's templates read, as b sees it now. In a body's own item
+// run that view already holds the run's frozen scope, so a nested body inherits
+// it with its parent's outputs merged in. A slug that names nothing is left
+// out. It is an object even when empty, which tells it from a row stored before
+// IMM-3221. Over maxFrozenScope a reason fails the step.
+func (w *runWalk) freezeScope(ctx context.Context, b *runBranch) (json.RawMessage, string, error) {
+	step := b.step
+	refs := map[string]bool{}
+	bodyStepRefs(step.Body.Steps, nil, refs)
+	steps := w.stepOutputs(b)
+	frozen := make(map[string]json.RawMessage, len(refs))
+	for slug := range refs {
+		if v, ok := steps(slug); ok {
+			frozen[slug] = v
+		}
+	}
+	raw, err := json.Marshal(frozen)
+	if err != nil {
+		return nil, fmt.Sprintf("the outputs of earlier steps its body reads could not be stored: %s", err), nil
+	}
+	size, err := w.e.q.WorkflowOutputSize(ctx, raw)
+	if err != nil {
+		return nil, "", fmt.Errorf("measure the frozen scope: %w", err)
+	}
+	if size > maxFrozenScope {
+		return nil, fmt.Sprintf("the outputs of earlier steps its body reads take %d KiB, over the %d KiB a for-each body may carry in; read fewer or smaller outputs", (size+1023)/1024, maxFrozenScope/1024), nil
+	}
+	return raw, "", nil
+}
+
+// loadBodyScope reads what a for-each body's item run resolves templates with
+// besides its own executions (IMM-3221): the item from workflow_runs.item, its
+// index, and the outer scope its for-each froze, read back from the starting
+// execution's row on every walk, so a restart sees the same values. Any other
+// run has no item and no outer scope. A row stored before IMM-3221 has no
+// scope, and its body reads no outer step.
+func (w *runWalk) loadBodyScope(ctx context.Context) error {
+	if len(w.run.Item) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(w.run.Item, &w.item); err != nil {
+		return stepFailure{"the run's item could not be read: " + err.Error()}
+	}
+	w.hasItem, w.itemIndex = true, int(w.run.ItemIndex.Int32)
+	w.own = make(map[string]bool, len(w.snap.Steps))
+	for i := range w.snap.Steps {
+		w.own[stepSlugOf(w.snap.Steps[i].Name)] = true
+	}
+	if !w.run.ParentStepExecutionID.Valid {
+		return nil
+	}
+	raw, err := w.e.q.GetWorkflowRunStepScope(ctx, w.run.ParentStepExecutionID)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && len(raw) == 0) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("read the for-each's frozen scope: %w", err)
+	}
+	outer := map[string]json.RawMessage{}
+	if err := json.Unmarshal(raw, &outer); err != nil {
+		return stepFailure{"the for-each's frozen scope could not be read: " + err.Error()}
+	}
+	w.outer = outer
+	return nil
+}
+
 // forEachPlanOf resolves the step. A reason is worded for the person who reads
 // the run.
 func (w *runWalk) forEachPlanOf(ctx context.Context, b *runBranch) (forEachPlan, string, error) {
@@ -99,11 +218,12 @@ func (w *runWalk) forEachPlanOf(ctx context.Context, b *runBranch) (forEachPlan,
 	for i := range w.snap.Steps {
 		slugs[stepSlugOf(w.snap.Steps[i].Name)]++
 	}
-	listRef, err := parseListPath(strings.TrimSpace(step.ListPath))
+	// In a body the list may be item.<path>, a field of the item (IMM-3221).
+	listRef, err := parseForEachListPath(strings.TrimSpace(step.ListPath))
 	if err != nil {
 		return forEachPlan{}, fmt.Sprintf("the list path %q is not valid: %s", step.ListPath, err), nil
 	}
-	if slugs[listRef.Name] > 1 {
+	if listRef.Kind == refStep && slugs[listRef.Name] > 1 {
 		return forEachPlan{}, fmt.Sprintf("the list path refers to steps.%s, but more than one step has that name as a path", listRef.Name), nil
 	}
 	keys := make([]string, 0, len(step.InputMap))
@@ -122,7 +242,7 @@ func (w *runWalk) forEachPlanOf(ctx context.Context, b *runBranch) (forEachPlan,
 			}
 		}
 	}
-	sc := templateScope{Inputs: w.inputs, Steps: w.stepOutputs(b)}
+	sc := w.scopeOf(b)
 	list, err := resolveListPath(step.ListPath, sc)
 	if err != nil {
 		return forEachPlan{}, fmt.Sprintf("%s is not a list", step.ListPath), nil
@@ -195,6 +315,17 @@ func (w *runWalk) beginForEach(ctx context.Context, b *runBranch) error {
 	} else if int(n)+len(plan.specs) > limit {
 		return w.failSubStepKind(ctx, b, kindForEach, treeCapReason(limit))
 	}
+	// A body's outer scope is frozen now, before any child starts, and stored
+	// with the execution, so a restart reads it back (IMM-3221).
+	var scope json.RawMessage
+	if plan.body && len(plan.specs) > 0 {
+		var reason string
+		if scope, reason, err = w.freezeScope(ctx, b); err != nil {
+			return err
+		} else if reason != "" {
+			return w.failSubStepKind(ctx, b, kindForEach, reason)
+		}
+	}
 	if len(plan.specs) == 0 {
 		out := forEachOutput(e, ctx, nil)
 		x, err := e.insertSettledKind(ctx, w, b.path, step, kindForEach, RunFinished, anyAnswer, out, "")
@@ -205,7 +336,7 @@ func (w *runWalk) beginForEach(ctx context.Context, b *runBranch) error {
 		w.advance(b, step, x)
 		return nil
 	}
-	exec, err := e.beginKindExecution(ctx, w.run.ID, w.count, step, b.path, kindForEach)
+	exec, err := e.beginKindExecution(ctx, w.run.ID, w.count, step, b.path, kindForEach, scope)
 	if err != nil {
 		return err
 	}

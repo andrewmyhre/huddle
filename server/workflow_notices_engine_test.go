@@ -139,7 +139,7 @@ func (m *memEngineStore) InsertWorkflowRunStep(_ context.Context, a sqlc.InsertW
 	if kind == "" {
 		kind = kindPrompt
 	}
-	row := sqlc.WorkflowRunStep{ID: a.ID, RunID: a.RunID, Seq: a.Seq, StepID: a.StepID, StepName: a.StepName, SessionID: a.SessionID, Status: RunRunning, Branch: a.Branch, StepKind: kind}
+	row := sqlc.WorkflowRunStep{ID: a.ID, RunID: a.RunID, Seq: a.Seq, StepID: a.StepID, StepName: a.StepName, SessionID: a.SessionID, Status: RunRunning, Branch: a.Branch, StepKind: kind, Scope: a.Scope}
 	m.steps[a.RunID] = append(m.steps[a.RunID], row)
 	return row, nil
 }
@@ -220,6 +220,20 @@ func (m *memEngineStore) SetWorkflowJoinOutput(_ context.Context, a sqlc.SetWork
 		}
 	}
 	return 0, nil
+}
+
+// GetWorkflowRunStepScope is an execution's frozen outer scope (IMM-3221).
+func (m *memEngineStore) GetWorkflowRunStepScope(_ context.Context, id pgtype.UUID) ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for run := range m.steps {
+		for _, s := range m.steps[run] {
+			if s.ID == id {
+				return s.Scope, nil
+			}
+		}
+	}
+	return nil, pgx.ErrNoRows
 }
 
 // memNow is a row's finished_at, as the SQL's now() sets it.

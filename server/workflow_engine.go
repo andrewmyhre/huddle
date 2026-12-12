@@ -151,6 +151,8 @@ type engineStore interface {
 	CancelWorkflowRunStep(ctx context.Context, id pgtype.UUID) (int64, error)
 	ListChildWorkflowRunsOfStep(ctx context.Context, parentStepExecutionID pgtype.UUID) ([]pgtype.UUID, error)
 	SetWorkflowJoinOutput(ctx context.Context, arg sqlc.SetWorkflowJoinOutputParams) (int64, error)
+	// The frozen outer scope a body's item run reads (IMM-3221).
+	GetWorkflowRunStepScope(ctx context.Context, id pgtype.UUID) ([]byte, error)
 }
 
 // WorkflowEngine runs workflow runs.
@@ -462,6 +464,9 @@ func (e *WorkflowEngine) walkOnce(ctx context.Context, id pgtype.UUID, rows *int
 		stop()
 		w.wg.Wait()
 	}()
+	if err := w.loadBodyScope(ctx); err != nil {
+		return err
+	}
 	w.place(w.root, snap.Steps[0].ID)
 	if err := w.replay(execs); err != nil {
 		return err
@@ -606,7 +611,7 @@ func (e *WorkflowEngine) insertLost(ctx context.Context, run pgtype.UUID, err er
 // for the answer, picks the answer and stores the result. It returns the
 // chosen answer's id, the zero value for Any. It updates exec's answer and
 // output so the caller sees what was stored.
-func (e *WorkflowEngine) runStep(ctx context.Context, run sqlc.WorkflowRun, snap WorkflowRunSnapshot, inputs map[string]string, step *RunSnapshotStep, exec *sqlc.WorkflowRunStep, execs []sqlc.WorkflowRunStep, steps func(slug string) (json.RawMessage, bool)) (pgtype.UUID, error) {
+func (e *WorkflowEngine) runStep(ctx context.Context, run sqlc.WorkflowRun, snap WorkflowRunSnapshot, inputs map[string]string, step *RunSnapshotStep, exec *sqlc.WorkflowRunStep, execs []sqlc.WorkflowRunStep, sc templateScope) (pgtype.UUID, error) {
 	fail := func(reason string) (pgtype.UUID, error) {
 		if ctx.Err() != nil {
 			return pgtype.UUID{}, ctx.Err()
@@ -632,7 +637,7 @@ func (e *WorkflowEngine) runStep(ctx context.Context, run sqlc.WorkflowRun, snap
 		Title:   snap.Name + ": " + step.Name,
 		Profile: step.Profile, Skill: step.Skill,
 		Resources: runtime.Resources{MemoryLimit: step.MemoryLimit, MemoryRequest: step.MemoryRequest, CPULimit: step.CPULimit},
-		Prompt:    buildStepPrompt(step, inputs, declaredInputs(snap), prior, steps), Schema: schema,
+		Prompt:    buildStepPromptIn(step, inputs, declaredInputs(snap), prior, sc), Schema: schema,
 		Notices: withBranch(stepStartNotices(snap, inputs, step, exec.Seq == 0), exec.Branch),
 	}
 	if err := e.steps.StartStep(ctx, launch); err != nil {
@@ -772,8 +777,9 @@ func stepSchema(step *RunSnapshotStep) (json.RawMessage, error) {
 var placeholder = regexp.MustCompile(`\{\{\s*([a-z][a-z0-9_]*)\s*\}\}`)
 
 // promptPlaceholder is a placeholder of a prompt: an input name, or a path into
-// an earlier step's stored output, {{steps.<step>.output.<field>}} (IMM-3178).
-var promptPlaceholder = regexp.MustCompile(`\{\{\s*([a-z][a-z0-9_]*|steps\.[A-Za-z0-9_.-]+)\s*\}\}`)
+// an earlier step's stored output, {{steps.<step>.output.<field>}} (IMM-3178),
+// or in a for-each body a path into the item, {{item.<path>}} (IMM-3221).
+var promptPlaceholder = regexp.MustCompile(`\{\{\s*([a-z][a-z0-9_]*|steps\.[A-Za-z0-9_.-]+|item\.[A-Za-z0-9_.-]+)\s*\}\}`)
 
 // maxPromptStepValue caps one {{steps...}} value written into a prompt, so an
 // earlier step's long output cannot swamp the prompt.
@@ -797,14 +803,26 @@ func capPromptValue(v string) string {
 // is left as written. A {{steps.<step>.<path>}} is read from steps (the latest
 // finished execution the step can see, ADR 0005 5.6) by the template resolver
 // and is the empty string when it leads nowhere, as a gate's message does.
-func substitute(prompt string, declared []WorkflowDeclaredInput, values map[string]string, steps func(slug string) (json.RawMessage, bool)) string {
+//
+// In a for-each body (sc.HasItem, IMM-3221) {{item}}, {{item.<path>}} and
+// {{item_index}} are the item, written as a template writes it and cut as a
+// step value is; there the item wins over an input of the same name. Outside a
+// body they are left to the input rules ({{item.<path>}} as written).
+func substitute(prompt string, declared []WorkflowDeclaredInput, values map[string]string, sc templateScope) string {
 	known := make(map[string]bool, len(declared))
 	for _, d := range declared {
 		known[d.Name] = true
 	}
-	sc := templateScope{Steps: steps}
 	return promptPlaceholder.ReplaceAllStringFunc(prompt, func(m string) string {
 		name := promptPlaceholder.FindStringSubmatch(m)[1]
+		if name == "item" || name == "item_index" || strings.HasPrefix(name, "item.") {
+			if ref, err := parseExpression(name); err == nil && sc.HasItem {
+				return capPromptValue(renderValue(sc.resolveRef(*ref)))
+			}
+			if strings.HasPrefix(name, "item.") {
+				return m
+			}
+		}
 		if strings.HasPrefix(name, "steps.") {
 			ref, err := parseListPath(name)
 			if err != nil {
@@ -823,11 +841,18 @@ func substitute(prompt string, declared []WorkflowDeclaredInput, values map[stri
 // inputs in, the structured outputs of the executions before it (never their
 // logs), and how to finish.
 func buildStepPrompt(step *RunSnapshotStep, values map[string]string, declared []WorkflowDeclaredInput, prior []sqlc.WorkflowRunStep, steps func(slug string) (json.RawMessage, bool)) string {
+	return buildStepPromptIn(step, values, declared, prior, templateScope{Steps: steps})
+}
+
+// buildStepPromptIn is buildStepPrompt with the whole template scope, so a
+// for-each body's prompt reads its item (IMM-3221). sc.Inputs is not used:
+// inputs come from values and declared, as before.
+func buildStepPromptIn(step *RunSnapshotStep, values map[string]string, declared []WorkflowDeclaredInput, prior []sqlc.WorkflowRunStep, sc templateScope) string {
 	var b strings.Builder
 	if step.Skill != "" {
 		fmt.Fprintf(&b, "Use the %q skill for this step.\n\n", step.Skill)
 	}
-	b.WriteString(substitute(step.Prompt, declared, values, steps))
+	b.WriteString(substitute(step.Prompt, declared, values, sc))
 	if len(prior) > 0 {
 		b.WriteString("\n\n## Earlier steps of this workflow\n")
 		// Newest first against a total budget, so the oldest are dropped

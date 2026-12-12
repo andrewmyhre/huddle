@@ -172,8 +172,31 @@ type subSpec struct {
 // stepOutputs is the scope's view of the executions b can see (5.6): the stored
 // output of the latest finished one of the step with that slug. An execution
 // that stored none still answers, so {{steps.x.answer}} works.
+//
+// In a for-each body's item run (IMM-3221, ADR 0006 section 3.4) a slug that
+// names none of the run's own steps is then read from the frozen outer scope.
+// A slug the body's own steps carry reads the body's executions only, even
+// before that step has run, as the graph check resolves names (IMM-3218: an
+// inner name hides an outer one).
 func (w *runWalk) stepOutputs(b *runBranch) func(string) (json.RawMessage, bool) {
-	return latestStepOutput(w.visible(b))
+	own := latestStepOutput(w.visible(b))
+	if w.outer == nil {
+		return own
+	}
+	return func(slug string) (json.RawMessage, bool) {
+		if v, ok := own(slug); ok || w.own[slug] {
+			return v, ok
+		}
+		v, ok := w.outer[slug]
+		return v, ok
+	}
+}
+
+// scopeOf is what a template of b's step is resolved against: the run's
+// inputs, the steps b can see (stepOutputs) and, in a body's item run, the item
+// (IMM-3221). Inside a body the item hides an input named item.
+func (w *runWalk) scopeOf(b *runBranch) templateScope {
+	return templateScope{Inputs: w.inputs, Steps: w.stepOutputs(b), HasItem: w.hasItem, Item: w.item, ItemIndex: w.itemIndex}
 }
 
 // latestStepOutput reads the stored output of the latest finished execution of
@@ -233,7 +256,7 @@ func (w *runWalk) subSpecOf(ctx context.Context, b *runBranch) (subSpec, string,
 			}
 		}
 	}
-	sc := templateScope{Inputs: w.inputs, Steps: w.stepOutputs(b)}
+	sc := w.scopeOf(b)
 	given := make(map[string]string, len(step.InputMap))
 	for _, k := range keys {
 		v, err := renderTemplate(step.InputMap[k], sc)
@@ -346,12 +369,13 @@ func (w *runWalk) startSub(b *runBranch, exec sqlc.WorkflowRunStep, spec subSpec
 // beginSubExecution stores the running execution of a sub-workflow step: no
 // session, so a restart finds the step by its row and the child by its id.
 func (e *WorkflowEngine) beginSubExecution(ctx context.Context, run pgtype.UUID, seq int32, step *RunSnapshotStep, branch string) (sqlc.WorkflowRunStep, error) {
-	return e.beginKindExecution(ctx, run, seq, step, branch, kindSubWorkflow)
+	return e.beginKindExecution(ctx, run, seq, step, branch, kindSubWorkflow, nil)
 }
 
 // beginKindExecution stores the running execution of a step with no session of
-// its own (a sub-workflow or for-each step).
-func (e *WorkflowEngine) beginKindExecution(ctx context.Context, run pgtype.UUID, seq int32, step *RunSnapshotStep, branch, kind string) (sqlc.WorkflowRunStep, error) {
+// its own (a sub-workflow or for-each step). scope is a body for-each's frozen
+// outer scope (IMM-3221), nil otherwise.
+func (e *WorkflowEngine) beginKindExecution(ctx context.Context, run pgtype.UUID, seq int32, step *RunSnapshotStep, branch, kind string, scope json.RawMessage) (sqlc.WorkflowRunStep, error) {
 	execID, err := newUUID()
 	if err != nil {
 		return sqlc.WorkflowRunStep{}, err
@@ -361,7 +385,7 @@ func (e *WorkflowEngine) beginKindExecution(ctx context.Context, run pgtype.UUID
 		return sqlc.WorkflowRunStep{}, stepFailure{fmt.Sprintf("step %q has no valid id in the snapshot", step.Name)}
 	}
 	row, err := e.q.InsertWorkflowRunStep(ctx, sqlc.InsertWorkflowRunStepParams{
-		ID: execID, RunID: run, Seq: seq, StepID: stepID, StepName: step.Name, Branch: branch, StepKind: kind,
+		ID: execID, RunID: run, Seq: seq, StepID: stepID, StepName: step.Name, Branch: branch, StepKind: kind, Scope: scope,
 	})
 	if err != nil {
 		return sqlc.WorkflowRunStep{}, e.insertLost(ctx, run, err, "store the step")
