@@ -34,7 +34,7 @@
 	import { keepMap } from '$lib/components/workflowEditor/inputMap';
 	import { fromServerOutputs, outputProblems, outputsKey, outputSources, renameOutputSources, toServerOutputs, type OutputDraft } from '$lib/components/workflowEditor/outputs';
 	import { renameVariableInFlow, settleVariables, variableProblem, variablesOf } from '$lib/components/workflowEditor/variables';
-	import { applyPlan, forgetGone, fromServer, goneRecords, markSaved, planSave, SaveFailed, storedInputs, storedJournal, storedRenames, type Ids, type InputsJournal, type Rename, type RenameJournal, type Saved, type SaveJournal } from '$lib/components/workflowEditor/serverFlow';
+	import { applyPlan, forgetGone, fromServer, goneRecords, markSaved, openSwitches, planSave, resumeSwitches, SaveFailed, storedInputs, storedJournal, storedRenames, storedSwitches, type Ids, type InputsJournal, type Rename, type RenameJournal, type Saved, type SaveJournal, type SwitchJournal } from '$lib/components/workflowEditor/serverFlow';
 
 	/**
 	 * The new workflow editor (IMM-3184), built from scratch a step at a time:
@@ -85,7 +85,7 @@
 		| { kind: 'loading' }
 		| { kind: 'error'; message: string }
 		| { kind: 'missing' }
-		| { kind: 'ready'; workflow: Workflow; orgRef: string; editable: boolean; groupsFailed?: boolean; reasons?: string[] };
+		| { kind: 'ready'; workflow: Workflow; orgRef: string; editable: boolean; groupsFailed?: boolean; unfinishedSwitch?: boolean; reasons?: string[] };
 
 	/**
 	 * IMM-3201: an editor state undo and redo go back and forth between: the flow and the inputs, the server records of
@@ -139,6 +139,8 @@
 		links: WorkflowLinksRegistry;
 		groups: WorkflowGroupsRegistry;
 		journal: SaveJournal;
+		/** IMM-3261: the type switches a save has begun and not finished. */
+		switches: SwitchJournal;
 		/** IMM-3199: the whole inputs list, saved with the workflow PATCH. */
 		inputs: (list: WorkflowDeclaredInputIn[]) => Promise<unknown>;
 		renames: RenameJournal;
@@ -252,7 +254,7 @@
 			orgSlug = org.slug;
 			workflowsApi = workflowsRegistry(org.id);
 			// IMM-3190: a failed groups read loads read-only, not an error: without the groups a save cannot tell them apart.
-			const [workflow, steps, graph, groups] = await Promise.all([workflowsApi.get(workflowID), stepsApi.list(), linksApi.list(), groupsApi.list().catch(() => null)]);
+			let [workflow, steps, graph, groups] = await Promise.all([workflowsApi.get(workflowID), stepsApi.list(), linksApi.list(), groupsApi.list().catch(() => null)]);
 			if (mine !== loads) return;
 			// The parent's name, best effort: without it the link reads Back (IMM-3191).
 			if (parent && parentID) {
@@ -261,6 +263,29 @@
 					(p) => parent === link && link && (parent = { ...link, name: p.name }),
 					() => {}
 				);
+			}
+			// IMM-3261: a type switch the page died in the middle of. When this page can edit, it is finished before the
+			// flow is drawn (the old step retired, the links moved, the old step removed); else only said, and nothing is
+			// written. An entry that no longer fits the server is dropped.
+			const switchJournal = storedSwitches(workflowID);
+			let unfinishedSwitch = false;
+			const halfDone = openSwitches(switchJournal.read(), steps, graph.links);
+			if (halfDone.length === 0) switchJournal.write([]);
+			else {
+				const gone = new Set(halfDone.map((e) => e.from));
+				const probe = fromServer(steps.filter((st) => !gone.has(st.id)), graph.links.filter((l) => !gone.has(l.from_step_id) && !gone.has(l.to_step_id ?? '')));
+				unfinishedSwitch = true;
+				if (probe.editable && groups !== null) {
+					try {
+						await resumeSwitches(halfDone, { steps: [...steps], links: [...graph.links], groups }, stepsApi, linksApi, groupsApi);
+						switchJournal.write([]);
+						unfinishedSwitch = false;
+					} catch {
+						// Left as it is, the journal kept: loaded as the server holds it, with the notice.
+					}
+					[steps, graph] = await Promise.all([stepsApi.list(), linksApi.list()]);
+					if (mine !== loads) return;
+				}
 			}
 			const journal = storedJournal(workflowID);
 			const loaded = fromServer(steps, graph.links, journal.read());
@@ -300,9 +325,9 @@
 			dirty = false;
 			status = { kind: 'idle' };
 			const workflows = workflowsApi;
-			if (editable) api = { steps: stepsApi, links: linksApi, groups: groupsApi, journal, inputs: (list) => workflows.patch(workflowID, { inputs: list }), renames: renameJournal, deferred: inputsJournal, outputs: (list) => workflows.patch(workflowID, { outputs: list }) };
+			if (editable) api = { steps: stepsApi, links: linksApi, groups: groupsApi, journal, switches: switchJournal, inputs: (list) => workflows.patch(workflowID, { inputs: list }), renames: renameJournal, deferred: inputsJournal, outputs: (list) => workflows.patch(workflowID, { outputs: list }) };
 			// IMM-3225: why it is read-only, per scope (a for-each's body is named).
-			view = { kind: 'ready', workflow, orgRef, editable, reasons: loaded.reasons, ...(groups === null ? { groupsFailed: true } : {}) };
+			view = { kind: 'ready', workflow, orgRef, editable, reasons: loaded.reasons, ...(groups === null ? { groupsFailed: true } : {}), ...(unfinishedSwitch ? { unfinishedSwitch: true } : {}) };
 			if (api && (loaded.resumed.length > 0 || renames.length > 0 || deferred)) {
 				dirty = true;
 				void save();
@@ -592,7 +617,7 @@
 			const inputsLast = inputsChanged && JSON.stringify(early) !== JSON.stringify(list);
 			if (inputsLast) api.deferred.write(list);
 			if (inputsChanged && (!inputsLast || JSON.stringify(early) !== JSON.stringify(savedInputs))) await writeInputs(api, early);
-			if (ops.length > 0) await applyPlan(ops, saved, ids, api.steps, api.links, api.journal, api.groups);
+			if (ops.length > 0) await applyPlan(ops, saved, ids, api.steps, api.links, api.journal, api.groups, api.switches);
 			if (inputsLast) await writeInputs(api, list);
 			// IMM-3246: after the steps, so a source just added is on the server; not while the steps wait.
 			if (outputsChanged && outputsHeld === null && paused === null) {
@@ -1056,6 +1081,10 @@
 			{:else}{view.reasons?.length ? view.reasons.join(' ') : "This workflow has parts the new editor can't show yet."} It's shown read-only.{/if}
 			<button type="button" class="notice-export" aria-disabled={exporting ? 'true' : undefined} onclick={() => !exporting && exportYaml()} data-testid="readonly-export">{exporting ? 'Exporting…' : 'Export YAML'}</button>
 		</p>
+	{/if}
+	{#if view.kind === 'ready' && view.unfinishedSwitch}
+		<!-- IMM-3261: a type switch the last session left half done: a step named Replaced: may be showing; nothing is written from a page that can't finish it. -->
+		<p class="notice" role="note" data-testid="switch-notice">A step type switch was left unfinished{view.editable ? ', and finishing it failed. Reload to try again' : ', and this page can only read the workflow, so it was not finished'}. A step named “Replaced: …” may be showing, with its links not yet moved to its replacement.</p>
 	{/if}
 	{#if view.kind === 'ready' && view.editable}
 		<!-- IMM-3213: the run bar in run mode; mounted and empty otherwise, so its status is announced. -->

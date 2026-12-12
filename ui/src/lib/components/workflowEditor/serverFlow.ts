@@ -328,6 +328,76 @@ export function storedInputs(workflowId: string, storage?: Pick<Storage, 'getIte
 }
 
 /**
+ * IMM-3261: a type switch replaces the server step, in writes a reload can interrupt: the old step is retired (renamed
+ * `Replaced: <name>`, its variables unpromoted), the replacement made, the links moved, the old step removed. Before the
+ * first write the editor records, per switch, the old step's server id and name and the replacement's own writes (its
+ * create and the patches after it, with the names, answers and promoted variables it is to have). The entry goes once
+ * the old step is removed. A load that finds one half done (resumeSwitches) finishes it.
+ */
+export interface SwitchEntry {
+	/** The server id of the step being replaced. */
+	from: string;
+	/** Its name before the retire: the replacement takes it (unless the switch renamed it, then the create's name). */
+	name: string;
+	/** The names of the fields it promoted as variables before the retire unpromoted them, to be promoted again on the replacement. */
+	variables: string[];
+	/** The replacement's create, then any patches after it; their step is the editor id the create names. */
+	ops: Op[];
+}
+
+export interface SwitchJournal {
+	read(): SwitchEntry[];
+	/** The switches still to finish; none removes the entry. */
+	write(entries: SwitchEntry[]): void;
+}
+
+const isSwitches = (v: unknown): v is SwitchEntry[] =>
+	Array.isArray(v) &&
+	v.every(
+		(e) =>
+			typeof e === 'object' &&
+			e !== null &&
+			typeof e.from === 'string' &&
+			typeof e.name === 'string' &&
+			Array.isArray(e.variables) &&
+			e.variables.every((n: unknown) => typeof n === 'string') &&
+			Array.isArray(e.ops) &&
+			e.ops.length > 0 &&
+			e.ops[0]?.op === 'create' &&
+			e.ops.every((o: unknown) => typeof o === 'object' && o !== null && ((o as Op).op === 'create' || (o as Op).op === 'patch'))
+	);
+
+/** The switch journal of one workflow in this browser's storage (IMM-3261), as forgiving as the others. */
+export function storedSwitches(workflowId: string, storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>): SwitchJournal {
+	const area = () => {
+		try {
+			return storage ?? globalThis.localStorage ?? null;
+		} catch {
+			return null;
+		}
+	};
+	const key = `huddle.workflowEditor.switchJournal.${workflowId}`;
+	return {
+		read() {
+			try {
+				const v: unknown = JSON.parse(area()?.getItem(key) ?? '[]');
+				return isSwitches(v) ? v : [];
+			} catch {
+				return [];
+			}
+		},
+		write(entries) {
+			try {
+				if (entries.length === 0) area()?.removeItem(key);
+				else area()?.setItem(key, JSON.stringify(entries));
+			} catch {
+				// Full or blocked: a reload part way leaves the retired step as the server has it.
+			}
+		}
+	};
+}
+
+/**
  * A step's journal entry when it is half way from the implicit outcome to named ones (IMM-3197): it has answers and
  * only shared fields, the entry names exactly its fields, and every label it gives is one of its answers. Else null.
  */
@@ -1142,6 +1212,8 @@ export type Op =
 			body: Body & { name: string };
 			/** IMM-3252: the server step this one replaces (a type switch), removed later in the plan. */
 			replaces?: string;
+			/** IMM-3261: the switch's journal entry, written before the plan's first write (applyPlan) and cleared once the old step is removed. */
+			switching?: SwitchEntry;
 			fieldNames: [string, string][];
 			/** IMM-3230: an approval gate is created with its answers: the outcome each is, in order. */
 			answerKeys?: string[];
@@ -2040,8 +2112,20 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 	// IMM-3252: with a step being replaced, its remove comes after the links, and the moves after that: they place steps
 	// as the server holds them once the old step is gone.
 	const tail = lastRemoves.length > 0 ? [...links, ...lastRemoves, ...moves] : [...moves, ...links];
+	// IMM-3261: each switch's replacement carries what a reload needs to finish it: its own writes, its scope by server id.
+	const journalled = creates.map((c): Op => {
+		const o = c as Extract<Op, { op: 'create' }>;
+		if (o.op !== 'create' || !o.replaces) return c;
+		const scope = o.parent === undefined ? undefined : ids.steps.get(o.parent);
+		if (o.parent !== undefined && scope === undefined) return c;
+		const { parent: _parent, ...rest } = o;
+		const own: Op = scope === undefined ? rest : { ...rest, parent: scope };
+		const record = byServerId.get(o.replaces);
+		if (!record) return c;
+		return { ...o, switching: { from: o.replaces, name: record.name, variables: fieldsOf(record).filter((f) => f.variable).map((f) => f.name), ops: [own, ...after.filter((a) => a.stepId === o.stepId)] } };
+	});
 	return {
-		ops: [...cuts, ...rescues, ...removes, ...retires, ...replaces, ...ungroups, ...renameOrder(patches, saved, kept, ids, seen), ...callCreates, ...clears, ...creates, ...after, ...parents, ...callParents, ...newGroups, ...members, ...tail]
+		ops: [...cuts, ...rescues, ...removes, ...retires, ...replaces, ...ungroups, ...renameOrder(patches, saved, kept, ids, seen), ...callCreates, ...clears, ...journalled, ...after, ...parents, ...callParents, ...newGroups, ...members, ...tail]
 	};
 }
 
@@ -2213,8 +2297,12 @@ export async function applyPlan(
 	stepsApi: WorkflowStepsRegistry,
 	linksApi: WorkflowLinksRegistry,
 	journal?: SaveJournal,
-	groupsApi?: WorkflowGroupsRegistry
+	groupsApi?: WorkflowGroupsRegistry,
+	switches?: SwitchJournal
 ): Promise<void> {
+	// IMM-3261: every switch of the plan is journalled before the plan's first write.
+	const starting = ops.flatMap((o) => (o.op === 'create' && o.switching ? [o.switching] : []));
+	if (switches && starting.length > 0) switches.write([...switches.read().filter((e) => !starting.some((m) => m.from === e.from)), ...starting]);
 	const serverId = (stepId: string) => {
 		const id = ids.steps.get(stepId);
 		if (!id) throw new SaveFailed('Something went wrong. Please try again.');
@@ -2250,6 +2338,8 @@ export async function applyPlan(
 						if (!gone(e)) throw e;
 					}
 					dropBody(o.serverId, true);
+					// IMM-3261: the replaced step is gone, and its links moved before this write: the switch is done.
+					if (switches && switches.read().some((e) => e.from === o.serverId)) switches.write(switches.read().filter((e) => e.from !== o.serverId));
 					break;
 				case 'retire': {
 					const step = await stepsApi.patch(o.serverId, o.body);
@@ -2356,5 +2446,141 @@ export async function applyPlan(
 				o.op === 'link' || o.op === 'unlink' ? workflowLinkErrorText(e) : o.op === 'group' || o.op === 'ungroup' ? workflowGroupErrorText(e) : workflowStepErrorText(e)
 			);
 		}
+	}
+}
+
+type CreateOp = Extract<Op, { op: 'create' }>;
+type PatchOp = Extract<Op, { op: 'patch' }>;
+
+/**
+ * IMM-3261: the journalled switches whose retired step still exists on the server and that did start (the old step was
+ * retired or its replacement made), and still fit what the server holds: the old step is of another kind than the
+ * replacement and has its own name or a retired one, and no other step holds the replacement's name. Else none: the
+ * entry is stale (never started, finished, or fixed by hand) and is dropped without a write.
+ */
+export function openSwitches(entries: SwitchEntry[], steps: WorkflowStep[], _links?: WorkflowStepLink[]): SwitchEntry[] {
+	return entries.filter((e) => {
+		const old = steps.find((s) => s.id === e.from);
+		const create = e.ops[0] as CreateOp;
+		if (!old || create.body.kind === undefined || kindOf(old) === create.body.kind) return false;
+		const name = create.body.name.toLowerCase();
+		const repl = steps.find((s) => s.id !== old.id && s.name.toLowerCase() === name && kindOf(s) === create.body.kind);
+		if (!repl && steps.some((s) => s.id !== old.id && s.name.toLowerCase() === name)) return false;
+		if (old.name !== e.name && !old.name.startsWith('Replaced: ')) return false;
+		const unpromoted = e.variables.length > 0 && !fieldsOf(old).some((f) => f.variable && e.variables.includes(f.name));
+		return repl !== undefined || old.name !== e.name || unpromoted;
+	});
+}
+
+/**
+ * IMM-3261: finishes the switches openSwitches names, with the switch's own write order: retire the old step (as the
+ * switch did), make the replacement (or find it, and do what it still lacks: its answers, its fields with the
+ * variables), set its group, move every link and answer link to it, remove the old step, fix its position. Updates
+ * `saved`; stops at the first failure with a SaveFailed. The caller clears the entries once this returns.
+ */
+export async function resumeSwitches(
+	entries: SwitchEntry[],
+	saved: Saved,
+	stepsApi: WorkflowStepsRegistry,
+	linksApi: WorkflowLinksRegistry,
+	groupsApi?: WorkflowGroupsRegistry
+): Promise<void> {
+	const ids: Ids = { steps: new Map(), fields: new Map(), answers: new Map(), groups: new Map() };
+	for (const e of openSwitches(entries, saved.steps)) {
+		for (const s of saved.steps) {
+			ids.steps.set(s.id, s.id);
+			for (const a of answersOf(s)) ids.answers.set(a.id, a.id);
+		}
+		for (const g of saved.groups ?? []) ids.groups.set(g.id, g.id);
+		const old = saved.steps.find((s) => s.id === e.from)!;
+		const NEW = `switch:${e.from}`;
+		const create = e.ops[0] as CreateOp;
+		const want = create.body.name.toLowerCase();
+		const repl = saved.steps.find((s) => s.id !== old.id && s.name.toLowerCase() === want && kindOf(s) === create.body.kind);
+		if (create.parent !== undefined) ids.steps.set(create.parent, create.parent);
+		const ops: Op[] = [];
+		const keyed = (o: CreateOp | PatchOp) => ({ ...o, stepId: NEW });
+		if (!repl) {
+			// The retire, as the switch wrote it: a name no step will take when the replacement's is the old one's, and no variables.
+			const body: Body = {};
+			const held = new Set(saved.steps.map((s) => s.name.toLowerCase()));
+			if (old.name.toLowerCase() === want || slugOf(old.name) === slugOf(create.body.name)) {
+				const slugs = new Set(saved.steps.map((s) => slugOf(s.name)));
+				let name = hiddenName('Replaced: ', old.name, 1);
+				for (let n = 2; held.has(name.toLowerCase()) || slugs.has(slugOf(name)); n++) name = hiddenName('Replaced: ', old.name, n);
+				body.name = name;
+			}
+			if (fieldsOf(old).some((f) => f.variable)) body.output_fields = fieldsOf(old).map(({ variable: _variable, ...f }) => f);
+			if (Object.keys(body).length > 0) ops.push({ op: 'retire', serverId: old.id, body });
+			ops.push({ ...(keyed(create) as CreateOp), replaces: old.id });
+		} else {
+			ids.steps.set(NEW, repl.id);
+			(ids.retired ??= new Map()).set(NEW, old.id);
+			for (const [k, v] of create.fieldNames) ids.fields.set(k, v);
+			if (create.answerKeys) answerIdsOf(create, repl, ids);
+		}
+		// What the replacement lacks of the writes after its create: answers, then the fields naming them.
+		const answerKeys: string[] = (create.answerKeys ?? []).slice();
+		let answerBody = create.body.answers;
+		for (const o of e.ops.slice(1)) {
+			const patch = o as PatchOp;
+			if (patch.answerKeys && patch.body.answers) {
+				answerKeys.splice(0, answerKeys.length, ...patch.answerKeys);
+				answerBody = patch.body.answers;
+			}
+			const done = repl
+				? patch.body.answers
+					? answersOf(repl).length === patch.body.answers.length && answersOf(repl).every((a, i) => a.label === patch.body.answers![i].label.trim())
+					: patch.body.output_fields
+						? fieldsOf(repl).length === patch.body.output_fields.length && fieldsOf(repl).every((f, i) => f.name === patch.body.output_fields![i].name)
+						: false
+				: false;
+			if (!done) ops.push(keyed(patch));
+			else {
+				if (patch.body.answers) answerIdsOf(patch, repl!, ids);
+				for (const [k, v] of patch.fieldNames) ids.fields.set(k, v);
+			}
+		}
+		// Its group, as the old step's.
+		if (old.group_id && (saved.groups ?? []).some((g) => g.id === old.group_id) && repl?.group_id !== old.group_id) ops.push({ op: 'member', stepId: NEW, rowId: old.group_id });
+		// Links: to the old step, then from it, onto the replacement, an answer's by its label.
+		const keyOf = (answerId: string | null): string | undefined | null => {
+			if (answerId === null) return null;
+			const label = answersOf(old).find((a) => a.id === answerId)?.label.toLowerCase();
+			const at = (answerBody ?? []).findIndex((a) => a.label.trim().toLowerCase() === label);
+			return at < 0 ? undefined : answerKeys[at];
+		};
+		const into = new Map<string, WorkflowStepLink[]>();
+		for (const l of saved.links) if (l.to_step_id === old.id && l.from_step_id !== old.id) into.set(`${l.from_step_id}|${l.answer_id ?? ''}`, [...(into.get(`${l.from_step_id}|${l.answer_id ?? ''}`) ?? []), l]);
+		for (const hits of into.values()) {
+			const { from_step_id: from, answer_id: answer } = hits[0];
+			const output = saved.links.filter((l) => l.from_step_id === from && l.answer_id === answer);
+			const at = answer === null ? {} : { answer };
+			// One link in the output: a replace. A split: this one goes first, so it never holds both (at most 10).
+			if (output.length === 1) ops.push({ op: 'link', stepId: from, to: NEW, ...at });
+			else
+				for (const l of hits) {
+					ops.push({ op: 'unlink', linkId: l.id });
+					ops.push({ op: 'link', stepId: from, to: NEW, add: true, ...at });
+				}
+		}
+		const outputs = new Map<string | null, WorkflowStepLink[]>();
+		for (const l of saved.links) if (l.from_step_id === old.id) outputs.set(l.answer_id, [...(outputs.get(l.answer_id) ?? []), l]);
+		for (const [answer, ls] of outputs) {
+			const key = keyOf(answer);
+			if (key === undefined) continue;
+			const to = ls.map((l) => (l.to_step_id === old.id ? NEW : l.to_step_id));
+			const have = repl ? saved.links.filter((l) => l.from_step_id === repl.id && l.answer_id === (key === null ? null : (ids.answers.get(key) ?? '')) ) : [];
+			const same = have.length === to.length && to.every((t) => have.some((l) => (l.to_step_id === repl?.id ? NEW : l.to_step_id) === t));
+			if (same && have.length > 0) continue;
+			to.forEach((t, k) => ops.push({ op: 'link', stepId: NEW, to: t, ...(k > 0 ? { add: true as const } : {}), ...(key === null ? {} : { answer: key }) }));
+		}
+		ops.push({ op: 'remove', serverId: old.id });
+		// The replacement is last once made; it goes to where the old step was.
+		const index = saved.steps.findIndex((s) => s.id === old.id);
+		const others = saved.steps.filter((s) => s.id !== old.id);
+		const now = repl ? others.findIndex((s) => s.id === repl.id) : others.length;
+		if (now !== index) ops.push({ op: 'move', stepId: NEW, position: index });
+		await applyPlan(ops, saved, ids, stepsApi, linksApi, undefined, groupsApi);
 	}
 }
