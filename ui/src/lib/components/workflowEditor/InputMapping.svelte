@@ -35,6 +35,11 @@
 		full = next === null ? `A workflow step maps at most ${MAX_INPUT_MAP} inputs. Remove one that is no longer an input first.` : '';
 		if (next !== null && next !== map) onchange(next);
 	}
+
+	function remove(name: string) {
+		full = '';
+		onchange(removeMapKey(map, name));
+	}
 </script>
 
 <section class="mapping" aria-label="Inputs" data-testid="input-mapping">
@@ -46,12 +51,13 @@
 	{#each rows as r (r.name)}
 		<div class="map-row" class:leftover={!r.declared} data-testid="map-row" data-input={r.name}>
 			<p class="map-head">
-				<label for="{idPrefix}-map-{r.name}" class="map-name"><code>{r.name}</code>{#if r.label !== r.name}<span class="dim"> {r.label}</span>{/if}</label>
+				<!-- Read only, the value is text, not a control: the label points at nothing. -->
+				<label for={readonly ? undefined : `${idPrefix}-map-${r.name}`} class="map-name"><code>{r.name}</code>{#if r.label !== r.name}<span class="dim"> {r.label}</span>{/if}</label>
 				{#if r.required}<span class="tag required">required</span>{/if}
 				{#if !r.declared}
 					<span class="tag gone">no longer an input</span>
 					{#if !readonly}
-						<button type="button" class="remove" aria-label="Remove the mapping of {r.name}, no longer an input" onclick={() => onchange(removeMapKey(map, r.name))}>Remove</button>
+						<button type="button" class="remove" aria-label="Remove the mapping of {r.name}, no longer an input" onclick={() => remove(r.name)}>Remove</button>
 					{/if}
 				{/if}
 			</p>
@@ -114,6 +120,12 @@
 	.remove:hover,
 	.remove:focus-visible {
 		background: var(--hover);
+	}
+
+	@media (pointer: coarse) {
+		.remove {
+			min-height: var(--touch, 44px);
+		}
 	}
 
 	.dim {

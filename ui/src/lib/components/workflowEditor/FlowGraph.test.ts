@@ -147,8 +147,9 @@ describe('for-each containers (IMM-3184, IMM-3191)', () => {
 		await fireEvent.click(screen.getByRole('link', { name: 'Open Fix one issue' }));
 		expect(calls.open).toHaveBeenCalledTimes(2);
 		expect(screen.queryByText(/map inputs in the classic editor/)).toBeNull();
+		// IMM-3227: Change keeps the mapping for the next pick.
 		await fireEvent.click(screen.getByRole('button', { name: 'Change' }));
-		expect(onrowchange).toHaveBeenLastCalledWith('row-2', { forEach: { ...fe, workflowId: null, inputMap: {} } });
+		expect(onrowchange).toHaveBeenLastCalledWith('row-2', { forEach: { ...fe, workflowId: null, inputMap: { issue: '{{item}}' } } });
 	});
 
 	it('maps the inputs on the card, with no link to the classic editor (IMM-3227)', async () => {

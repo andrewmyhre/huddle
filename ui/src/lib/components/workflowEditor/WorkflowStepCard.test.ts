@@ -5,6 +5,10 @@ import WorkflowStepCard from './WorkflowStepCard.svelte';
 import type { CalledWorkflow, ForEachCalls } from './calls';
 import type { StepNode } from './flow';
 import { PROMPT_HELP, type PromptHelp } from './prompts';
+import callPanelSrc from './CallPanel.svelte?raw';
+import inputMappingSrc from './InputMapping.svelte?raw';
+import cardSrc from './WorkflowStepCard.svelte?raw';
+import pickerSrc from './WorkflowPicker.svelte?raw';
 
 // IMM-3227: the Workflow step card: picker, read-as-nested preview, input mapping (required, chips, scope in a body,
 // limits, leftovers), the server's warnings and its answers as outcomes.
@@ -86,10 +90,28 @@ describe('WorkflowStepCard (IMM-3227)', () => {
 			expect((await screen.findByRole('alert')).textContent).toContain('Name every outcome to save.');
 		});
 
-		it('changes the workflow, clearing the map', async () => {
+		it('changes the workflow, keeping the map', async () => {
 			const { onchange } = setup(node({ callWorkflowId: W1, inputMap: { issue: 'x' } }));
 			await fireEvent.click(await screen.findByRole('button', { name: 'Change' }));
-			expect(onchange).toHaveBeenCalledWith({ callWorkflowId: null, inputMap: {} });
+			expect(onchange).toHaveBeenCalledWith({ callWorkflowId: null, inputMap: { issue: 'x' } });
+		});
+
+		it('keeps the map through a new pick: its own keys win, the item is added in a body, and keys it does not declare are leftovers', async () => {
+			const { onchange } = setup(node({ inputMap: { issue: 'x' } }), { inBody: true, values: BODY });
+			await fireEvent.click(await screen.findByRole('button', { name: 'Triage' }));
+			expect(onchange).toHaveBeenCalledWith({ callWorkflowId: 'w2', inputMap: { item: '{{item}}', issue: 'x' } });
+			cleanup();
+			// Picked: the kept key Triage does not declare shows as a leftover to remove.
+			const { onchange: next } = setup(node({ callWorkflowId: 'w2', inputMap: { item: '{{item}}', issue: 'x' } }), { inBody: true, values: BODY });
+			await fireEvent.click(await screen.findByRole('button', { name: 'Remove the mapping of issue, no longer an input' }));
+			expect(next).toHaveBeenCalledWith({ callWorkflowId: 'w2', inputMap: { item: '{{item}}' } });
+		});
+
+		it('leaves the item out of a kept map already at 20 keys', async () => {
+			const full = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`old_${i}`, 'x']));
+			const { onchange } = setup(node({ inputMap: full }), { inBody: true, values: BODY });
+			await fireEvent.click(await screen.findByRole('button', { name: 'Triage' }));
+			expect(onchange).toHaveBeenCalledWith({ callWorkflowId: 'w2', inputMap: full });
 		});
 	});
 
@@ -156,8 +178,10 @@ describe('WorkflowStepCard (IMM-3227)', () => {
 		it('holds the server’s limits: 2000 characters, a well-formed template, 20 entries', async () => {
 			const leftovers = Object.fromEntries(Array.from({ length: 19 }, (_, i) => [`old_${i}`, 'x']));
 			const { onchange } = setup(node({ callWorkflowId: W1, inputMap: { issue: 'Hi {{topic', ...leftovers } }));
-			// A template the server refuses is said under its value.
-			expect((await screen.findAllByRole('alert')).map((a) => a.textContent)).toContain('This value has a {{ that is never closed. Close it with }}.');
+			// A template the server refuses is said under its value, as the field's description, not an alert on load.
+			const issue = await screen.findByRole('button', { name: /^Value of issue:/ });
+			expect(document.getElementById(issue.getAttribute('aria-describedby')!)!.textContent).toBe('This value has a {{ that is never closed. Close it with }}.');
+			expect(screen.queryAllByRole('alert')).toEqual([]);
 			await fireEvent.click(screen.getByRole('button', { name: /^Value of note:/ }));
 			const box = screen.getByRole('region', { name: 'Inputs' }).querySelector('textarea')!;
 			expect(box.getAttribute('maxlength')).toBe('2000');
@@ -185,6 +209,53 @@ describe('WorkflowStepCard (IMM-3227)', () => {
 			setup(node(), { readonly: true });
 			expect(screen.queryByRole('list', { name: 'Workflows to run' })).toBeNull();
 		});
+
+		it('points no label at a read-only value, which is text', async () => {
+			setup(node({ callWorkflowId: W1, inputMap: { issue: 'x' } }), { readonly: true });
+			await screen.findByRole('list', { name: 'Steps of Fix one issue' });
+			const label = screen.getByRole('region', { name: 'Inputs' }).querySelector('label')!;
+			expect(label.hasAttribute('for')).toBe(false);
+		});
+
+		it('gives focus back to the value on Enter and on Escape', async () => {
+			setup(node({ callWorkflowId: W1, inputMap: { issue: 'x' } }));
+			for (const key of ['Enter', 'Escape']) {
+				await fireEvent.click(await screen.findByRole('button', { name: /^Value of note:/ }));
+				const box = screen.getByRole('region', { name: 'Inputs' }).querySelector('textarea')!;
+				expect(document.activeElement).toBe(box);
+				await fireEvent.keyDown(box, { key });
+				await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: /^Value of note:/ })));
+			}
+		});
+
+		it('says a value’s problem as an alert only while it is being edited', async () => {
+			setup(node({ callWorkflowId: W1, inputMap: { issue: 'x' } }));
+			await fireEvent.click(await screen.findByRole('button', { name: /^Value of note:/ }));
+			const box = screen.getByRole('region', { name: 'Inputs' }).querySelector('textarea')!;
+			await fireEvent.input(box, { target: { value: 'Hi {{name' } });
+			expect((await screen.findByRole('alert')).textContent).toContain('never closed');
+		});
+
+		it('clears the 20-input message on Remove', async () => {
+			const leftovers = Object.fromEntries(Array.from({ length: 19 }, (_, i) => [`old_${i}`, 'x']));
+			setup(node({ callWorkflowId: W1, inputMap: { issue: 'x', ...leftovers } }));
+			await fireEvent.click(await screen.findByRole('button', { name: /^Value of note:/ }));
+			const box = screen.getByRole('region', { name: 'Inputs' }).querySelector('textarea')!;
+			await fireEvent.input(box, { target: { value: 'more' } });
+			await fireEvent.keyDown(box, { key: 'Enter' });
+			expect(screen.getByText(/maps at most 20 inputs/)).toBeTruthy();
+			await fireEvent.click(screen.getByRole('button', { name: 'Remove the mapping of old_0, no longer an input' }));
+			expect(screen.queryByText(/maps at most 20 inputs/)).toBeNull();
+		});
+	});
+
+	// Layout is not computed in happy-dom, so the rules are read from the source, as the dashboard's width test does.
+	it('gives Change, Open, Remove, + Answer and the picker rows a 44px floor on a touch screen', () => {
+		const coarse = (sel: string) => new RegExp(`@media \\(pointer: coarse\\) \\{\\s*\\.${sel} \\{[^}]*min-height: var\\(--touch, 44px\\);`);
+		expect(callPanelSrc).toMatch(coarse('action'));
+		expect(inputMappingSrc).toMatch(coarse('remove'));
+		expect(cardSrc).toMatch(coarse('add-answer'));
+		expect(pickerSrc).toMatch(coarse('choice'));
 	});
 
 	describe('answers', () => {

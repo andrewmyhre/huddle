@@ -28,6 +28,7 @@
 	import { bodyValues, PROMPT_HELP, stepValues, withPromptInputs, type PromptHelp } from '$lib/components/workflowEditor/prompts';
 	import type { ForEachCalls } from '$lib/components/workflowEditor/ForEachBody.svelte';
 	import { addApproval, addForEach, addRepeat, addStep, addWorkflowStep, allRows, deleteStep, emptyFlow, forEachSource, giveRepeatOutcomes, isWorkflowStep, ITEM, moveRow, moveStep, removeForEach, scopeOfStep, steps as flowSteps, UNTITLED, updateRow, updateStep, type Flow, type StepChange, type StepNode } from '$lib/components/workflowEditor/flow';
+	import { keepMap } from '$lib/components/workflowEditor/inputMap';
 	import { applyPlan, forgetGone, fromServer, goneRecords, markSaved, planSave, SaveFailed, storedJournal, storedRenames, type Ids, type Rename, type RenameJournal, type Saved, type SaveJournal } from '$lib/components/workflowEditor/serverFlow';
 
 	/**
@@ -566,11 +567,12 @@
 					return workflowErrorText(e, 'create');
 				}
 				workflowList = null;
-				const inputMap: Record<string, string> = takesItem ? { item: ITEM } : {};
+				// IMM-3227: merged into the mapping Change kept, as a pick is.
+				const start: Record<string, string> = takesItem ? { item: ITEM } : {};
 				if (row?.forEach) {
 					const fe = row.forEach;
-					graphEdit(() => updateRow(flow, id, { forEach: { ...fe, workflowId: created.id, inputMap } }));
-				} else graphEdit(() => updateStep(flow, id, { callWorkflowId: created.id, inputMap }));
+					graphEdit(() => updateRow(flow, id, { forEach: { ...fe, workflowId: created.id, inputMap: keepMap(start, fe.inputMap) } }));
+				} else graphEdit(() => updateStep(flow, id, { callWorkflowId: created.id, inputMap: keepMap(start, step!.inputMap ?? {}) }));
 				const after = await saveFirst();
 				if (after) return `${after} ${created.name} was created; its link will save when the editor can save.`;
 				await goto(href(created.id));

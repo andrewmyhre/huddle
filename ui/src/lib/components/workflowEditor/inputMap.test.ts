@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { inputMapProblem, mappingRows, mappingWarnings, mapValueProblem, removeMapKey, setMapValue, unmappedRequired } from './inputMap';
+import { inputMapProblem, keepMap, mappingRows, mappingWarnings, mapValueProblem, removeMapKey, setMapValue, unmappedRequired } from './inputMap';
 import { bodyValues } from './prompts';
 import { addForEach, addStep, updateStep, type Flow } from './flow';
 
@@ -46,6 +46,22 @@ describe('input mapping (IMM-3227)', () => {
 		expect(mapValueProblem('a\u0000')).toBe("can't contain a NUL character. Remove it");
 		expect(mapValueProblem('{{')).toContain('never closed');
 		expect(inputMapProblem('S', { b: '{{', a: '{{x' })).toBe('The input a of “S” has a {{ that is never closed. Close it with }} to save.');
+	});
+
+	it('refuses a key that is not an input name, as the server does', () => {
+		const why = (k: string) => inputMapProblem('S', { [k]: 'x' });
+		expect(why('issue_2')).toBeNull();
+		expect(why('a'.repeat(40))).toBeNull();
+		for (const bad of ['Issue', '2issue', '_issue', 'is-sue', 'is sue', '', 'a'.repeat(41)]) expect(why(bad)).toContain('which is not an input name');
+		// In sorted key order, as the server checks: a bad key before a bad value.
+		expect(inputMapProblem('S', { b: '{{', A: 'x' })).toBe('“S” maps A, which is not an input name (a lowercase letter, then lowercase letters, digits or underscores, at most 40 characters). Remove it to save.');
+	});
+
+	it('keeps a mapping through a new pick, its own values winning, the start left out at the cap', () => {
+		expect(keepMap({ item: '{{item}}' }, { issue: 'x' })).toEqual({ item: '{{item}}', issue: 'x' });
+		expect(keepMap({ item: '{{item}}' }, { item: 'mine' })).toEqual({ item: 'mine' });
+		const full = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`k${i}`, 'x']));
+		expect(keepMap({ item: '{{item}}' }, full)).toEqual(full);
 	});
 
 	it('offers a call-form for-each’s mapping the item and the steps before the for-each', () => {

@@ -15,6 +15,9 @@ export interface CalleeInput {
 /** IMM-3227: the server's caps (maxInputMapEntries, maxInputMapValue, server/workflow_templates.go). */
 export const MAX_INPUT_MAP = 20;
 export const MAX_MAP_VALUE = 2000;
+/** IMM-3227: a key's rule, as the server's (workflowInputName, maxWorkflowInputName). */
+export const MAX_INPUT_NAME = 40;
+export const isInputName = (k: string): boolean => k.length <= MAX_INPUT_NAME && /^[a-z][a-z0-9_]*$/.test(k);
 
 /** One line of the mapping: a declared input, or a key the callee no longer declares (a leftover, to remove). */
 export interface MappingRow {
@@ -78,6 +81,16 @@ export function setMapValue(map: Record<string, string>, name: string, value: st
 	return { ...map, [name]: value };
 }
 
+/**
+ * IMM-3227: a newly picked workflow's starting mapping (startMap's) under the mapping already there, which Change keeps:
+ * a key the map has keeps its value, and a starting key is left out once the map is at the 20-entry cap. Keys the new
+ * workflow does not declare stay, shown as leftovers to remove.
+ */
+export function keepMap(start: Record<string, string>, map: Record<string, string>): Record<string, string> {
+	if (Object.keys(map).length >= MAX_INPUT_MAP) return { ...map };
+	return { ...start, ...map };
+}
+
 /** IMM-3227: the map without a key (a leftover being removed). */
 export function removeMapKey(map: Record<string, string>, name: string): Record<string, string> {
 	return setMapValue(map, name, '') ?? map;
@@ -91,6 +104,7 @@ export function inputMapProblem(stepName: string, map: Record<string, string>): 
 	const keys = Object.keys(map).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 	if (keys.length > MAX_INPUT_MAP) return `“${stepName}” maps more than ${MAX_INPUT_MAP} inputs. Remove one to save.`;
 	for (const k of keys) {
+		if (!isInputName(k)) return `“${stepName}” maps ${k}, which is not an input name (a lowercase letter, then lowercase letters, digits or underscores, at most ${MAX_INPUT_NAME} characters). Remove it to save.`;
 		const why = mapValueProblem(map[k]);
 		if (why) return `The input ${k} of “${stepName}” ${why} to save.`;
 	}

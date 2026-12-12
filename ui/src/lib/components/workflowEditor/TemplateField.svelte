@@ -33,6 +33,7 @@
 	let editing = $state(false);
 	let draft = $state('');
 	let wrap: HTMLDivElement | undefined = $state();
+	let view: HTMLButtonElement | undefined = $state();
 
 	const scope = $derived({ inputs: values.filter((v) => v.source === 'input').map((v) => v.path), values });
 	const parts = $derived(
@@ -62,6 +63,12 @@
 		if (draft !== value) onchange(draft);
 	}
 
+	/** Enter and Escape leave the field for its view, so focus goes back there rather than to the page. */
+	async function back() {
+		await tick();
+		view?.focus();
+	}
+
 	function focusOut(e: FocusEvent) {
 		// Focus moving to the Insert value menu stays inside: only leaving the whole field commits.
 		if (wrap && e.relatedTarget instanceof Node && wrap.contains(e.relatedTarget)) return;
@@ -73,9 +80,11 @@
 		if (e.key === 'Escape') {
 			e.stopPropagation();
 			editing = false;
+			void back();
 		} else if (e.key === 'Enter' && !e.shiftKey && e.target instanceof HTMLTextAreaElement) {
 			e.preventDefault();
 			commit();
+			void back();
 		}
 	}
 </script>
@@ -86,11 +95,11 @@
 		<PromptField {id} bind:value={draft} {values} rows={2} maxlength={MAX_MAP_VALUE} />
 	</div>
 {:else if readonly}
-	<p class="tf-view" class:unset={value === ''} {id}>{#if value === ''}{placeholder}{:else}{@render chips()}{/if}</p>
+	<p class="tf-view" class:unset={value === ''} {id} aria-describedby={problem ? `${id}-problem` : undefined}>{#if value === ''}{placeholder}{:else}{@render chips()}{/if}</p>
 {:else}
-	<button type="button" class="tf-view editable" class:unset={value === ''} {id} aria-label="{label}: {value === '' ? placeholder : value}. Edit" onclick={edit}>{#if value === ''}{placeholder}{:else}{@render chips()}{/if}</button>
+	<button type="button" class="tf-view editable" class:unset={value === ''} {id} aria-label="{label}: {value === '' ? placeholder : value}. Edit" aria-describedby={problem ? `${id}-problem` : undefined} bind:this={view} onclick={edit}>{#if value === ''}{placeholder}{:else}{@render chips()}{/if}</button>
 {/if}
-{#if problem}<p class="tf-problem" role="alert">This value {problem}.</p>{/if}
+{#if problem}<p class="tf-problem" id="{id}-problem" role={editing ? 'alert' : undefined}>This value {problem}.</p>{/if}
 
 {#snippet chips()}{#each parts as p, i (i)}{#if 'raw' in p}<span class="chip {CHIP[p.kind]}" data-kind={p.kind} title={chipTitle(p.kind, p.token)}>{p.raw}</span>{:else}{p.text}{/if}{/each}{/snippet}
 

@@ -187,6 +187,32 @@ describe('the call form as a one-step body (IMM-3225, ADR 0006 3.6)', () => {
 		expect(callFormView(real).forEach).toBe(real.forEach);
 	});
 
+	it('keeps the mapping through Change (IMM-3227): the call cleared alone, the map waiting for the next pick, and none saved once it has a body', async () => {
+		const server = workflowStepsServer(steps(), links, [], { workflows: [W, 'w2'] });
+		const saved = server.state() as Saved;
+		const { flow, ids } = fromServer(saved.steps, saved.links);
+		const row = flow.rows[1] as Row & { forEach: ForEach };
+		const view = callFormView(row);
+		const changed = view.pick({ ...view.forEach, workflowId: null });
+		expect(changed).toMatchObject({ workflowId: null, inputMap: { issue: '{{item}}' }, body: [] });
+		const next: Flow = { rows: flow.rows.map((r) => (r === row ? { ...r, forEach: changed } : r)) };
+		const plan = planSave(next, saved, ids);
+		expect(plan).toEqual({ ops: [{ op: 'patch', stepId: 'row-2', body: { call_workflow_id: null }, fieldNames: [] }] });
+		await applyPlan((plan as { ops: Op[] }).ops, saved, ids, server.steps, server.links);
+		expect(server.state().steps[1]).toMatchObject({ call_workflow_id: null, input_map: { issue: '{{item}}' } });
+		// Reloaded, it waits for a pick with the map, and saves back unchanged.
+		const back = server.state() as Saved;
+		const again = fromServer(back.steps, back.links);
+		expect(again.flow.rows[1].forEach).toMatchObject({ workflowId: null, inputMap: { issue: '{{item}}' } });
+		expect(bodyOf(again.flow.rows[1].forEach!)).toEqual([]);
+		writesNothing(again.flow, back, again.ids);
+		// A step added to the body instead makes it the body form, which saves no mapping.
+		const bodied: Flow = { rows: again.flow.rows.map((r, i) => (i === 1 ? { ...r, forEach: { ...r.forEach!, body: [{ id: 'row-9', steps: [{ id: 'n', title: 'N', prompt: '', outcomes: [] }] }] } } : r)) };
+		const toBody = planSave(bodied, back, again.ids);
+		if ('problem' in toBody) throw new Error(toBody.problem);
+		expect(toBody.ops).toContainEqual({ op: 'patch', stepId: 'row-2', body: { input_map: {} }, fieldNames: [] });
+	});
+
 	it('writes an edit of the call as the for-each’s own call, and saves round trip on the fake server', async () => {
 		const server = workflowStepsServer(steps(), links, [], { workflows: [W, 'w2'] });
 		const saved = server.state() as Saved;

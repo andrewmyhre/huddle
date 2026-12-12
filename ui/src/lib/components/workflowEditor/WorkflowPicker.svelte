@@ -100,6 +100,12 @@
 		background: var(--hover);
 	}
 
+	@media (pointer: coarse) {
+		.choice {
+			min-height: var(--touch, 44px);
+		}
+	}
+
 	.choice.new {
 		color: var(--call-accent, var(--wf-foreach));
 		font-weight: var(--font-semibold);

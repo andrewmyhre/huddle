@@ -2,7 +2,7 @@
 	import type { ValueOption } from '$lib/workflowValues';
 	import type { CalledWorkflow, ForEachCalls } from './calls';
 	import { startMap } from './flow';
-	import { mappingWarnings } from './inputMap';
+	import { keepMap, mappingWarnings } from './inputMap';
 	import WorkflowPicker from './WorkflowPicker.svelte';
 	import CalleePreview from './CalleePreview.svelte';
 	import InputMapping from './InputMapping.svelte';
@@ -89,7 +89,7 @@
 				<a class="action" href={calls.href(workflowId)} onclick={(e) => go(e, () => calls.open(workflowId))}>Open</a>
 			{/if}
 			{#if !readonly}
-				<button type="button" class="action" onclick={() => onchange({ workflowId: null, inputMap: {} })}>Change</button>
+				<button type="button" class="action" onclick={() => onchange({ workflowId: null, inputMap })}>Change</button>
 			{/if}
 		</div>
 		{#if calls}
@@ -102,7 +102,7 @@
 			</ul>
 		{/if}
 	{:else if !readonly && calls}
-		<WorkflowPicker label={pickLabel} {listLabel} {workflows} {listError} {busy} onpick={(w) => onchange({ workflowId: w.id, inputMap: startMap(w, inBody) })} oncreate={(e) => go(e, oncreate)} />
+		<WorkflowPicker label={pickLabel} {listLabel} {workflows} {listError} {busy} onpick={(w) => onchange({ workflowId: w.id, inputMap: keepMap(startMap(w, inBody), inputMap) })} oncreate={(e) => go(e, oncreate)} />
 	{:else}
 		<p class="dim">No workflow picked</p>
 	{/if}
@@ -147,6 +147,14 @@
 	.action:hover,
 	.action:focus-visible {
 		background: var(--hover);
+	}
+
+	@media (pointer: coarse) {
+		.action {
+			display: inline-flex;
+			align-items: center;
+			min-height: var(--touch, 44px);
+		}
 	}
 
 	.warnings {

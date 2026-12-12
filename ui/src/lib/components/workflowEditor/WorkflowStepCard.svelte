@@ -144,6 +144,12 @@
 		background: var(--hover);
 	}
 
+	@media (pointer: coarse) {
+		.add-answer {
+			min-height: var(--touch, 44px);
+		}
+	}
+
 	.card.empty {
 		border-left-color: color-mix(in srgb, var(--wf-workflow, var(--tone-blue)) 35%, transparent);
 	}
