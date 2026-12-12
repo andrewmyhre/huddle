@@ -237,7 +237,7 @@ func (q *Queries) FinishWorkflowRunStep(ctx context.Context, arg FinishWorkflowR
 }
 
 const getChildWorkflowRun = `-- name: GetChildWorkflowRun :one
-SELECT id, project_id, workflow_id, workflow_name, status, inputs, snapshot, error, started_by, cancelled_by, created_at, updated_at, finished_at, parent_run_id, parent_step_execution_id, root_run_id, depth, item_index, output FROM workflow_runs
+SELECT id, project_id, workflow_id, workflow_name, status, inputs, snapshot, error, started_by, cancelled_by, created_at, updated_at, finished_at, parent_run_id, parent_step_execution_id, root_run_id, depth, item_index, output, item FROM workflow_runs
 WHERE parent_step_execution_id = $1 AND item_index = $2
 `
 
@@ -269,12 +269,13 @@ func (q *Queries) GetChildWorkflowRun(ctx context.Context, arg GetChildWorkflowR
 		&i.Depth,
 		&i.ItemIndex,
 		&i.Output,
+		&i.Item,
 	)
 	return i, err
 }
 
 const getWorkflowRunForEngine = `-- name: GetWorkflowRunForEngine :one
-SELECT id, project_id, workflow_id, workflow_name, status, inputs, snapshot, error, started_by, cancelled_by, created_at, updated_at, finished_at, parent_run_id, parent_step_execution_id, root_run_id, depth, item_index, output FROM workflow_runs WHERE id = $1
+SELECT id, project_id, workflow_id, workflow_name, status, inputs, snapshot, error, started_by, cancelled_by, created_at, updated_at, finished_at, parent_run_id, parent_step_execution_id, root_run_id, depth, item_index, output, item FROM workflow_runs WHERE id = $1
 `
 
 func (q *Queries) GetWorkflowRunForEngine(ctx context.Context, id pgtype.UUID) (WorkflowRun, error) {
@@ -300,21 +301,22 @@ func (q *Queries) GetWorkflowRunForEngine(ctx context.Context, id pgtype.UUID) (
 		&i.Depth,
 		&i.ItemIndex,
 		&i.Output,
+		&i.Item,
 	)
 	return i, err
 }
 
 const insertChildWorkflowRun = `-- name: InsertChildWorkflowRun :one
 INSERT INTO workflow_runs (id, project_id, workflow_id, workflow_name, inputs, snapshot, started_by,
-    parent_run_id, parent_step_execution_id, root_run_id, depth, item_index)
+    parent_run_id, parent_step_execution_id, root_run_id, depth, item_index, item)
 SELECT $1, p.project_id, (SELECT w.id FROM workflows w WHERE w.id = $2), $3,
     $4::jsonb, $5::jsonb, p.started_by,
-    p.id, $6, COALESCE(p.root_run_id, p.id), p.depth + 1, $7
+    p.id, $6, COALESCE(p.root_run_id, p.id), p.depth + 1, $7, $8::jsonb
 FROM workflow_runs p
-WHERE p.id = $8 AND p.status IN ('pending', 'running', 'waiting')
-  AND (SELECT count(*) FROM workflow_runs c WHERE c.root_run_id = COALESCE(p.root_run_id, p.id)) < $9::int
+WHERE p.id = $9 AND p.status IN ('pending', 'running', 'waiting')
+  AND (SELECT count(*) FROM workflow_runs c WHERE c.root_run_id = COALESCE(p.root_run_id, p.id)) < $10::int
 ON CONFLICT (parent_step_execution_id, item_index) DO NOTHING
-RETURNING id, project_id, workflow_id, workflow_name, status, inputs, snapshot, error, started_by, cancelled_by, created_at, updated_at, finished_at, parent_run_id, parent_step_execution_id, root_run_id, depth, item_index, output
+RETURNING id, project_id, workflow_id, workflow_name, status, inputs, snapshot, error, started_by, cancelled_by, created_at, updated_at, finished_at, parent_run_id, parent_step_execution_id, root_run_id, depth, item_index, output, item
 `
 
 type InsertChildWorkflowRunParams struct {
@@ -325,6 +327,7 @@ type InsertChildWorkflowRunParams struct {
 	Snapshot              []byte
 	ParentStepExecutionID pgtype.UUID
 	ItemIndex             pgtype.Int4
+	Item                  []byte
 	ParentRunID           pgtype.UUID
 	MaxChildren           int32
 }
@@ -334,7 +337,8 @@ type InsertChildWorkflowRunParams struct {
 // makes a repeat after a restart no row, and the caller reads the existing child.
 // No row also when the tree already has max_children child runs (the tree cap).
 // workflow_id is the callee when it still exists, else null: a callee deleted
-// after the run started still runs from the snapshot.
+// after the run started still runs from the snapshot. item is the item a for-each
+// body's child runs for (IMM-3220), null for a called workflow.
 func (q *Queries) InsertChildWorkflowRun(ctx context.Context, arg InsertChildWorkflowRunParams) (WorkflowRun, error) {
 	row := q.db.QueryRow(ctx, insertChildWorkflowRun,
 		arg.ID,
@@ -344,6 +348,7 @@ func (q *Queries) InsertChildWorkflowRun(ctx context.Context, arg InsertChildWor
 		arg.Snapshot,
 		arg.ParentStepExecutionID,
 		arg.ItemIndex,
+		arg.Item,
 		arg.ParentRunID,
 		arg.MaxChildren,
 	)
@@ -368,6 +373,7 @@ func (q *Queries) InsertChildWorkflowRun(ctx context.Context, arg InsertChildWor
 		&i.Depth,
 		&i.ItemIndex,
 		&i.Output,
+		&i.Item,
 	)
 	return i, err
 }
@@ -377,7 +383,7 @@ INSERT INTO workflow_run_steps (id, run_id, seq, step_id, step_name, status, ans
 SELECT $1, r.id, $2, $3, $4, $5::text, $6, $7::jsonb, $8, now(), now(), $9, COALESCE(NULLIF($10::text, ''), 'prompt')
 FROM workflow_runs r WHERE r.id = $11 AND r.status IN ('pending', 'running', 'waiting')
 ON CONFLICT (run_id, seq) DO NOTHING
-RETURNING id, run_id, seq, step_id, step_name, status, answer_id, answer, output, session_id, error, created_at, started_at, finished_at, branch, step_kind, request, answered_by, answered_at
+RETURNING id, run_id, seq, step_id, step_name, status, answer_id, answer, output, session_id, error, created_at, started_at, finished_at, branch, step_kind, request, answered_by, answered_at, scope
 `
 
 type InsertSettledWorkflowRunStepParams struct {
@@ -432,6 +438,7 @@ func (q *Queries) InsertSettledWorkflowRunStep(ctx context.Context, arg InsertSe
 		&i.Request,
 		&i.AnsweredBy,
 		&i.AnsweredAt,
+		&i.Scope,
 	)
 	return i, err
 }
@@ -442,14 +449,14 @@ WITH gate AS (
     SELECT $1, r.id, $2, $3, $4, 'waiting', $5::jsonb, now(), $6, 'approval'
     FROM workflow_runs r WHERE r.id = $7 AND r.status IN ('pending', 'running', 'waiting')
     ON CONFLICT (run_id, seq) DO NOTHING
-    RETURNING id, run_id, seq, step_id, step_name, status, answer_id, answer, output, session_id, error, created_at, started_at, finished_at, branch, step_kind, request, answered_by, answered_at
+    RETURNING id, run_id, seq, step_id, step_name, status, answer_id, answer, output, session_id, error, created_at, started_at, finished_at, branch, step_kind, request, answered_by, answered_at, scope
 ), queued AS (
     INSERT INTO integration_outbox (organization_id, project_id, kind, actor_user_id, payload, next_attempt_at)
     SELECT p.organization_id, p.id, 'workflow_approval_needed', r.started_by, $8::jsonb, now()
     FROM gate g JOIN workflow_runs r ON r.id = g.run_id JOIN projects p ON p.id = r.project_id
     RETURNING id
 )
-SELECT id, run_id, seq, step_id, step_name, status, answer_id, answer, output, session_id, error, created_at, started_at, finished_at, branch, step_kind, request, answered_by, answered_at FROM gate
+SELECT id, run_id, seq, step_id, step_name, status, answer_id, answer, output, session_id, error, created_at, started_at, finished_at, branch, step_kind, request, answered_by, answered_at, scope FROM gate
 `
 
 type InsertWaitingWorkflowRunStepParams struct {
@@ -483,6 +490,7 @@ type InsertWaitingWorkflowRunStepRow struct {
 	Request    []byte
 	AnsweredBy string
 	AnsweredAt pgtype.Timestamptz
+	Scope      []byte
 }
 
 // An approval gate reached (IMM-3179, ADR 0005 4.7): no session, status waiting,
@@ -524,6 +532,7 @@ func (q *Queries) InsertWaitingWorkflowRunStep(ctx context.Context, arg InsertWa
 		&i.Request,
 		&i.AnsweredBy,
 		&i.AnsweredAt,
+		&i.Scope,
 	)
 	return i, err
 }
@@ -533,7 +542,7 @@ INSERT INTO workflow_run_steps (id, run_id, seq, step_id, step_name, status, ses
 SELECT $1, r.id, $2, $3, $4, 'running', $5, now(), $6, COALESCE(NULLIF($7::text, ''), 'prompt')
 FROM workflow_runs r WHERE r.id = $8 AND r.status IN ('pending', 'running', 'waiting')
 ON CONFLICT (run_id, seq) DO NOTHING
-RETURNING id, run_id, seq, step_id, step_name, status, answer_id, answer, output, session_id, error, created_at, started_at, finished_at, branch, step_kind, request, answered_by, answered_at
+RETURNING id, run_id, seq, step_id, step_name, status, answer_id, answer, output, session_id, error, created_at, started_at, finished_at, branch, step_kind, request, answered_by, answered_at, scope
 `
 
 type InsertWorkflowRunStepParams struct {
@@ -582,6 +591,7 @@ func (q *Queries) InsertWorkflowRunStep(ctx context.Context, arg InsertWorkflowR
 		&i.Request,
 		&i.AnsweredBy,
 		&i.AnsweredAt,
+		&i.Scope,
 	)
 	return i, err
 }
@@ -614,7 +624,7 @@ func (q *Queries) ListChildWorkflowRunsOfStep(ctx context.Context, parentStepExe
 
 const listOpenWorkflowRuns = `-- name: ListOpenWorkflowRuns :many
 
-SELECT id, project_id, workflow_id, workflow_name, status, inputs, snapshot, error, started_by, cancelled_by, created_at, updated_at, finished_at, parent_run_id, parent_step_execution_id, root_run_id, depth, item_index, output FROM workflow_runs WHERE status IN ('pending', 'running', 'waiting') ORDER BY created_at, id
+SELECT id, project_id, workflow_id, workflow_name, status, inputs, snapshot, error, started_by, cancelled_by, created_at, updated_at, finished_at, parent_run_id, parent_step_execution_id, root_run_id, depth, item_index, output, item FROM workflow_runs WHERE status IN ('pending', 'running', 'waiting') ORDER BY created_at, id
 `
 
 // IMM-3035: the workflow run engine. Unlike the run API's queries these are not
@@ -651,6 +661,7 @@ func (q *Queries) ListOpenWorkflowRuns(ctx context.Context) ([]WorkflowRun, erro
 			&i.Depth,
 			&i.ItemIndex,
 			&i.Output,
+			&i.Item,
 		); err != nil {
 			return nil, err
 		}
@@ -663,7 +674,7 @@ func (q *Queries) ListOpenWorkflowRuns(ctx context.Context) ([]WorkflowRun, erro
 }
 
 const listWorkflowRunStepsForEngine = `-- name: ListWorkflowRunStepsForEngine :many
-SELECT id, run_id, seq, step_id, step_name, status, answer_id, answer, output, session_id, error, created_at, started_at, finished_at, branch, step_kind, request, answered_by, answered_at FROM workflow_run_steps WHERE run_id = $1 ORDER BY seq
+SELECT id, run_id, seq, step_id, step_name, status, answer_id, answer, output, session_id, error, created_at, started_at, finished_at, branch, step_kind, request, answered_by, answered_at, scope FROM workflow_run_steps WHERE run_id = $1 ORDER BY seq
 `
 
 func (q *Queries) ListWorkflowRunStepsForEngine(ctx context.Context, runID pgtype.UUID) ([]WorkflowRunStep, error) {
@@ -695,6 +706,7 @@ func (q *Queries) ListWorkflowRunStepsForEngine(ctx context.Context, runID pgtyp
 			&i.Request,
 			&i.AnsweredBy,
 			&i.AnsweredAt,
+			&i.Scope,
 		); err != nil {
 			return nil, err
 		}

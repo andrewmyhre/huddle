@@ -777,7 +777,8 @@ type Querier interface {
 	// makes a repeat after a restart no row, and the caller reads the existing child.
 	// No row also when the tree already has max_children child runs (the tree cap).
 	// workflow_id is the callee when it still exists, else null: a callee deleted
-	// after the run started still runs from the snapshot.
+	// after the run started still runs from the snapshot. item is the item a for-each
+	// body's child runs for (IMM-3220), null for a called workflow.
 	InsertChildWorkflowRun(ctx context.Context, arg InsertChildWorkflowRunParams) (WorkflowRun, error)
 	InsertClaudeSubscription(ctx context.Context, arg InsertClaudeSubscriptionParams) (UserClaudeSubscription, error)
 	// toolbox is unused since IMM-3112 but written true, so a pod still on the
@@ -983,7 +984,8 @@ type Querier interface {
 	// Every blocked subject, for the guard's in-memory set.
 	ListBlockedSubjects(ctx context.Context) ([]string, error)
 	// The runs a run's sub-workflow steps started, in the order they began, without
-	// their snapshots (IMM-3166). Served by workflow_runs_parent.
+	// their snapshots (IMM-3166). Served by workflow_runs_parent. item is a body
+	// child's item (IMM-3220); the handler cuts it for the list.
 	ListChildWorkflowRuns(ctx context.Context, arg ListChildWorkflowRunsParams) ([]ListChildWorkflowRunsRow, error)
 	// IMM-3193: the child runs one execution started (a sub_workflow's one, a
 	// for_each's items), to cancel with a branch a first join released without.

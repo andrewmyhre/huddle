@@ -69,10 +69,11 @@ WHERE run_id = sqlc.arg(run_id) AND status IN ('pending', 'running', 'waiting')
 
 -- name: ListChildWorkflowRuns :many
 -- The runs a run's sub-workflow steps started, in the order they began, without
--- their snapshots (IMM-3166). Served by workflow_runs_parent.
+-- their snapshots (IMM-3166). Served by workflow_runs_parent. item is a body
+-- child's item (IMM-3220); the handler cuts it for the list.
 SELECT r.id, r.project_id, r.workflow_id, r.workflow_name, r.status, r.inputs, r.error, r.started_by,
     r.cancelled_by, r.created_at, r.updated_at, r.finished_at,
-    r.parent_run_id, r.parent_step_execution_id, r.root_run_id, r.depth, r.item_index
+    r.parent_run_id, r.parent_step_execution_id, r.root_run_id, r.depth, r.item_index, r.item
 FROM workflow_runs r
 WHERE r.parent_run_id = sqlc.arg(parent_run_id) AND r.project_id = sqlc.arg(project_id)
 ORDER BY r.created_at, r.id;

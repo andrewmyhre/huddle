@@ -33,34 +33,67 @@ import (
 // waiting, so a restart rebuilds "in flight" from the row and finds the
 // children again by (execution, item index); only the items with no child yet
 // are started.
+//
+// A for-each with an inline body (IMM-3220, ADR 0006 section 3.3) runs the same
+// way: each item is a child run of the SAME workflow whose snapshot is the body
+// (bodySnapshot), whose inputs are the parent run's values, and whose
+// workflow_runs.item holds the item. The fan-out, D7, cancel, restart and the
+// caps are the call form's; a body costs one depth level per item, as a call
+// does, and each item run has its own branch and execution limits.
 
 // maxForEachItems is how many items one for-each may run over (D14).
 const maxForEachItems = 50
 
-// forEachPlan is what a for-each step runs: the callee as it was when the top
-// run began and the inputs of each item, worked out before any child starts, so
-// a mapping that fails to fit fails the step with no child created.
+// forEachPlan is what a for-each step runs: one child run per item, worked out
+// before any child starts, so a mapping that fails to fit fails the step with no
+// child created. In the call form each spec is the callee as it was when the top
+// run began with that item's inputs; with a body (IMM-3220) it is the body's
+// snapshot with the parent's inputs and the item.
 type forEachPlan struct {
-	calleeID    string
-	callee      WorkflowRunSnapshot
-	inputs      []map[string]string
+	specs []subSpec
+	// body is whether the step runs its inline body. IMM-3222 builds a body's
+	// output from its yields; the call form keeps its items.
+	body        bool
 	concurrency int
+}
+
+// bodySnapshot is the snapshot a body's child run walks (IMM-3220, ADR 0006
+// section 3.3): the body's steps and links as its own, under the workflow's id,
+// name and declared inputs, so the child takes the parent's input values. It has
+// no called map, as no child does: calls resolve through the top run's (D6). It
+// declares no outputs, so an item's result is the body's last finished
+// execution (finalRunOutput), as a called workflow's fallback is.
+func (w *runWalk) bodySnapshot(step *RunSnapshotStep) WorkflowRunSnapshot {
+	return WorkflowRunSnapshot{
+		WorkflowID: w.snap.WorkflowID, Name: w.snap.Name, Description: w.snap.Description, Inputs: w.snap.Inputs,
+		Steps: step.Body.Steps, Links: step.Body.Links,
+	}
 }
 
 // forEachPlanOf resolves the step. A reason is worded for the person who reads
 // the run.
 func (w *runWalk) forEachPlanOf(ctx context.Context, b *runBranch) (forEachPlan, string, error) {
 	step := b.step
-	called, err := w.calledMap(ctx)
-	if err != nil {
-		return forEachPlan{}, "", err
-	}
-	callee, ok := called[step.CallWorkflowID]
-	if step.CallWorkflowID == "" || !ok {
-		return forEachPlan{}, fmt.Sprintf("step %q calls a workflow that is not in the run's snapshot", step.Name), nil
-	}
-	if int(w.run.Depth) >= maxRunDepth {
-		return forEachPlan{}, fmt.Sprintf("workflow %q would run %d levels deep; runs nest at most %d deep", callee.Name, w.run.Depth+1, maxRunDepth), nil
+	body := step.Body != nil
+	var callee WorkflowRunSnapshot
+	if body {
+		// A body's item is a child run, so it costs a depth level (IMM-3220).
+		if int(w.run.Depth) >= maxRunDepth {
+			return forEachPlan{}, fmt.Sprintf("the body of step %q would run %d levels deep; runs nest at most %d deep", step.Name, w.run.Depth+1, maxRunDepth), nil
+		}
+	} else {
+		called, err := w.calledMap(ctx)
+		if err != nil {
+			return forEachPlan{}, "", err
+		}
+		c, ok := called[step.CallWorkflowID]
+		if step.CallWorkflowID == "" || !ok {
+			return forEachPlan{}, fmt.Sprintf("step %q calls a workflow that is not in the run's snapshot", step.Name), nil
+		}
+		if int(w.run.Depth) >= maxRunDepth {
+			return forEachPlan{}, fmt.Sprintf("workflow %q would run %d levels deep; runs nest at most %d deep", c.Name, w.run.Depth+1, maxRunDepth), nil
+		}
+		callee = c
 	}
 	slugs := map[string]int{}
 	for i := range w.snap.Steps {
@@ -97,12 +130,24 @@ func (w *runWalk) forEachPlanOf(ctx context.Context, b *runBranch) (forEachPlan,
 	if len(list) > maxForEachItems {
 		return forEachPlan{}, fmt.Sprintf("the list %s has %d items, and a for-each may run over at most %d", step.ListPath, len(list), maxForEachItems), nil
 	}
-	plan := forEachPlan{calleeID: step.CallWorkflowID, callee: callee, concurrency: step.Concurrency}
+	plan := forEachPlan{body: body, concurrency: step.Concurrency}
 	if plan.concurrency < 1 {
 		plan.concurrency = 1
 	}
 	if plan.concurrency > maxConcurrency {
 		plan.concurrency = maxConcurrency
+	}
+	if body {
+		snap := w.bodySnapshot(step)
+		name := w.run.WorkflowName + " › " + step.Name
+		for i, item := range list {
+			raw, err := json.Marshal(item)
+			if err != nil {
+				return forEachPlan{}, fmt.Sprintf("item %d could not be stored: %s", i, err), nil
+			}
+			plan.specs = append(plan.specs, subSpec{calleeID: w.snap.WorkflowID, callee: snap, inputs: w.inputs, name: name, item: raw})
+		}
+		return plan, "", nil
 	}
 	for i, item := range list {
 		isc := sc
@@ -119,7 +164,7 @@ func (w *runWalk) forEachPlanOf(ctx context.Context, b *runBranch) (forEachPlan,
 		if err != nil {
 			return forEachPlan{}, fmt.Sprintf("the inputs for workflow %q are not accepted for item %d: %s", callee.Name, i, err), nil
 		}
-		plan.inputs = append(plan.inputs, in)
+		plan.specs = append(plan.specs, subSpec{calleeID: step.CallWorkflowID, callee: callee, inputs: in})
 	}
 	return plan, "", nil
 }
@@ -147,10 +192,10 @@ func (w *runWalk) beginForEach(ctx context.Context, b *runBranch) error {
 	}
 	if n, err := e.q.CountWorkflowRunTreeChildren(ctx, w.treeRoot()); err != nil {
 		return fmt.Errorf("count the tree's child runs: %w", err)
-	} else if int(n)+len(plan.inputs) > limit {
+	} else if int(n)+len(plan.specs) > limit {
 		return w.failSubStepKind(ctx, b, kindForEach, treeCapReason(limit))
 	}
-	if len(plan.inputs) == 0 {
+	if len(plan.specs) == 0 {
 		out := forEachOutput(e, ctx, nil)
 		x, err := e.insertSettledKind(ctx, w, b.path, step, kindForEach, RunFinished, anyAnswer, out, "")
 		if err != nil {
@@ -274,13 +319,10 @@ func forEachOutput(e *WorkflowEngine, ctx context.Context, items []forEachItem) 
 
 // runForEach runs one execution of a for-each step to its end.
 func (e *WorkflowEngine) runForEach(ctx context.Context, run sqlc.WorkflowRun, step *RunSnapshotStep, exec *sqlc.WorkflowRunStep, plan forEachPlan) error {
-	n := len(plan.inputs)
+	n := len(plan.specs)
 	poll := e.childPoll
 	if poll == 0 {
 		poll = childPollInterval
-	}
-	spec := func(i int) subSpec {
-		return subSpec{calleeID: plan.calleeID, callee: plan.callee, inputs: plan.inputs[i]}
 	}
 	children := make([]*sqlc.WorkflowRun, n)
 	open := map[int]bool{}
@@ -324,7 +366,7 @@ func (e *WorkflowEngine) runForEach(ctx context.Context, run sqlc.WorkflowRun, s
 			}
 		}
 		for !stopped && next < n && len(open) < plan.concurrency {
-			c, err := e.childRunAt(ctx, run, exec, spec(next), int32(next))
+			c, err := e.childRunAt(ctx, run, exec, plan.specs[next], int32(next))
 			if err != nil {
 				if ctx.Err() != nil {
 					return ctx.Err()
@@ -397,6 +439,8 @@ func (e *WorkflowEngine) runForEach(ctx context.Context, run sqlc.WorkflowRun, s
 	if launchFailure != "" {
 		problems = append(problems, launchFailure)
 	}
+	// A body's item result is its child's final output, as a call's is; IMM-3222
+	// replaces it with the body's yields when plan.body is set.
 	output := forEachOutput(e, ctx, items)
 	if len(problems) > 0 {
 		reason := strings.Join(problems, "; ")
@@ -419,6 +463,6 @@ func (e *WorkflowEngine) runForEach(ctx context.Context, run sqlc.WorkflowRun, s
 		return errRunClosed
 	}
 	exec.Answer, exec.Output = anyAnswer, output
-	e.log.Info("workflow for-each finished", zap.String("run", uuidString(run.ID)), zap.Int("items", n))
+	e.log.Info("workflow for-each finished", zap.String("run", uuidString(run.ID)), zap.Int("items", n), zap.Bool("body", plan.body))
 	return nil
 }

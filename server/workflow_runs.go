@@ -155,10 +155,11 @@ type WorkflowRunSnapshot struct {
 	// A workflow that calls itself is in it once. A callee's entry has no called
 	// map of its own. Absent when nothing is called.
 	Called map[string]WorkflowRunSnapshot `json:"called,omitempty" required:"false" doc:"The workflows this run can call, by workflow id, each once; the top workflow too when something calls it back. An entry has no called map of its own."`
-	// HasBody is true when the workflow has for-each body steps (IMM-3217). It
-	// is not stored: the start route refuses such a run until the engine runs
-	// bodies (IMM-3220), so a stored snapshot never has one.
-	HasBody bool `json:"-"`
+	// Unplaced names the body steps the snapshot could not place because their
+	// chain of for-eachs never reaches the top level (a parent cycle, which the
+	// step handler refuses on write). Not stored: the start route refuses a run
+	// with any (IMM-3220), so a body step is never silently left out.
+	Unplaced []string `json:"-"`
 }
 
 // WorkflowRun is a run as the list shows it.
@@ -193,6 +194,7 @@ type WorkflowRunChild struct {
 	Error                 string     `json:"error" doc:"Why a failed child failed; empty otherwise."`
 	ParentStepExecutionID string     `json:"parent_step_execution_id" format:"uuid" doc:"The execution of the parent's step that started it."`
 	ItemIndex             int        `json:"item_index" doc:"0 for a sub-workflow step."`
+	Item                  *string    `json:"item,omitempty" required:"false" doc:"The item a for-each body's child runs for: a string as it is, any other value as compact JSON, cut to 500 characters. Absent on a called workflow's child."`
 	Depth                 int        `json:"depth"`
 	CreatedAt             time.Time  `json:"created_at"`
 	FinishedAt            *time.Time `json:"finished_at,omitempty" required:"false"`
@@ -315,7 +317,7 @@ func runDetailOut(r runRow) WorkflowRunDetail {
 	for _, c := range r.Children {
 		children = append(children, WorkflowRunChild{
 			ID: uuidString(c.ID), WorkflowID: runUUID(c.WorkflowID), WorkflowName: c.WorkflowName, Status: c.Status, Error: c.Error,
-			ParentStepExecutionID: runUUID(c.ParentStepExecutionID), ItemIndex: int(c.ItemIndex.Int32), Depth: int(c.Depth),
+			ParentStepExecutionID: runUUID(c.ParentStepExecutionID), ItemIndex: int(c.ItemIndex.Int32), Item: childItemLabel(c.Item), Depth: int(c.Depth),
 			CreatedAt: c.CreatedAt.Time, FinishedAt: tsPtr(c.FinishedAt),
 		})
 	}
@@ -329,6 +331,32 @@ func runDetailOut(r runRow) WorkflowRunDetail {
 		}
 	}
 	return WorkflowRunDetail{WorkflowRun: run, Snapshot: snap, Steps: steps, Children: children, Output: json.RawMessage(r.Run.Output)}
+}
+
+// maxChildItemLabel is how many characters of a body child's item the run read
+// shows (IMM-3220): enough to tell items apart.
+const maxChildItemLabel = 500
+
+// childItemLabel is a body child's item as the run read shows it (IMM-3220): a
+// string as it is, any other value as compact JSON, as a template writes it,
+// cut to maxChildItemLabel characters. Nil when the child has no item.
+func childItemLabel(raw []byte) *string {
+	if len(raw) == 0 {
+		return nil
+	}
+	var v any
+	label := string(raw)
+	if json.Unmarshal(raw, &v) == nil {
+		if str, ok := v.(string); ok {
+			label = str
+		} else if b, err := json.Marshal(v); err == nil {
+			label = string(b)
+		}
+	}
+	if utf8.RuneCountInString(label) > maxChildItemLabel {
+		label = string([]rune(label)[:maxChildItemLabel])
+	}
+	return &label
 }
 
 // snapshotOf reads a workflow's steps and links into the run's snapshot. The
@@ -356,11 +384,8 @@ func snapshotOf(w sqlc.Workflow, g workflowGraph) WorkflowRunSnapshot {
 		out := workflowStepOut(s)
 		place[s.ID] = int(s.Position)
 		var parent pgtype.UUID
-		if s.ParentStepID.Valid {
-			snap.HasBody = true
-			if known[s.ParentStepID] {
-				parent = s.ParentStepID
-			}
+		if s.ParentStepID.Valid && known[s.ParentStepID] {
+			parent = s.ParentStepID
 		}
 		scope[s.ID] = parent
 		rs := RunSnapshotStep{
@@ -411,13 +436,16 @@ func snapshotOf(w sqlc.Workflow, g workflowGraph) WorkflowRunSnapshot {
 		linksIn[at] = append(linksIn[at], RunSnapshotLink{FromStepID: uuidString(l.FromStepID), AnswerID: runUUID(l.AnswerID), ToStepID: runUUID(l.ToStepID)})
 	}
 	// Each scope is built once, from the top down, so a parent cycle (refused
-	// on write) cannot loop here.
+	// on write) cannot loop here; its steps are not placed, and Unplaced names
+	// them so the start refuses the run (IMM-3220).
 	built := map[pgtype.UUID]bool{}
+	placed := make(map[pgtype.UUID]bool, len(g.Steps))
 	var build func(parent pgtype.UUID) ([]RunSnapshotStep, []RunSnapshotLink)
 	build = func(parent pgtype.UUID) ([]RunSnapshotStep, []RunSnapshotLink) {
 		built[parent] = true
 		steps := make([]RunSnapshotStep, 0, len(stepsIn[parent]))
 		for _, sc := range stepsIn[parent] {
+			placed[sc.id] = true
 			st := sc.step
 			if len(stepsIn[sc.id]) > 0 && !built[sc.id] {
 				bs, bl := build(sc.id)
@@ -432,6 +460,11 @@ func snapshotOf(w sqlc.Workflow, g workflowGraph) WorkflowRunSnapshot {
 		return steps, out
 	}
 	snap.Steps, snap.Links = build(pgtype.UUID{})
+	for _, s := range g.Steps {
+		if !placed[s.ID] {
+			snap.Unplaced = append(snap.Unplaced, uuidString(s.ID))
+		}
+	}
 	return snap
 }
 
@@ -521,18 +554,18 @@ func runWarnings(top WorkflowRunSnapshot) []GraphWarning {
 	return out
 }
 
-// errBodiesNotRunnable refuses a run of a workflow, or of one it calls, that has
-// for-each body steps (IMM-3217): the snapshot and the engine do not know bodies
-// yet, and would run body steps as top-level ones. IMM-3220 removes it.
-func errBodiesNotRunnable(top WorkflowRunSnapshot) error {
-	has := top.HasBody
+// errUnplacedSteps refuses a run of a workflow, or of one it calls, whose
+// snapshot left body steps out because their for-each chain never reaches the
+// top level (IMM-3220): the run would silently skip them.
+func errUnplacedSteps(top WorkflowRunSnapshot) error {
+	n := len(top.Unplaced)
 	for _, c := range top.Called {
-		has = has || c.HasBody
+		n += len(c.Unplaced)
 	}
-	if !has {
+	if n == 0 {
 		return nil
 	}
-	return huma.Error422UnprocessableEntity("the workflow cannot run: for-each bodies are not runnable yet (the workflow, or one it calls, has a for_each with body steps)")
+	return huma.Error422UnprocessableEntity(fmt.Sprintf("the workflow cannot run: %d body step(s) are in a for-each that is not reached from the top level (the workflow, or one it calls, has a parent cycle)", n))
 }
 
 // blockingWarnings are the warnings that refuse a start: nowhere to start, a
@@ -990,7 +1023,7 @@ func (a *WorkflowRunAPI) Start(ctx context.Context, in *StartWorkflowRunInput) (
 	} else if err != nil {
 		return nil, a.internal(ctx, "read workflow", err)
 	}
-	if err := errBodiesNotRunnable(snap); err != nil {
+	if err := errUnplacedSteps(snap); err != nil {
 		return nil, err
 	}
 	if block := runWarnings(snap); len(block) > 0 {

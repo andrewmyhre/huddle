@@ -862,6 +862,7 @@ type WorkflowRun struct {
 	Depth                 int32
 	ItemIndex             pgtype.Int4
 	Output                []byte
+	Item                  []byte
 }
 
 type WorkflowRunStep struct {
@@ -884,6 +885,7 @@ type WorkflowRunStep struct {
 	Request    []byte
 	AnsweredBy string
 	AnsweredAt pgtype.Timestamptz
+	Scope      []byte
 }
 
 type WorkflowStep struct {
