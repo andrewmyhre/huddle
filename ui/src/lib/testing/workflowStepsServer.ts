@@ -1,5 +1,6 @@
 import { ApiError } from '$lib/api';
 import { MAX_BODY_DEPTH } from '$lib/components/workflowEditor/flow';
+import { conditionProblem, DECLARATION_TOO_LARGE, goJSONBytes, MAX_DECLARATION_BYTES } from '$lib/components/workflowEditor/fieldRules';
 import type { OutputField } from '$lib/api/outputFields';
 import { overrideBounds, parseQuantity, type ResourceLimits } from '$lib/api/resourceLimits';
 import type { AnswerInput, StepFields, WorkflowStep, WorkflowStepsRegistry } from '$lib/api/workflowSteps';
@@ -20,7 +21,8 @@ type Body = Partial<StepFields> & { position?: number; group_id?: string | null;
  * its fields); a sent field naming an id that was never one of the step's answers is a 422; field names are unique in
  * the list as sent and answer labels unique ignoring case. As strict as the server on the rest too: at most 20 answers
  * and 20 fields, a label of 1 to 50 characters with no NUL, answer ids that are uuids and not listed twice; answer ids
- * it makes are uuids. Every write is in `calls`, and `failNext` makes the next one fail (IMM-3199: or the next of one kind, such as `patch`).
+ * it makes are uuids. IMM-3244: a condition at most 1000 characters once trimmed with no NUL, and a declaration of at
+ * most 60000 bytes as JSON. Every write is in `calls`, and `failNext` makes the next one fail (IMM-3199: or the next of one kind, such as `patch`).
  *
  * IMM-3190: links, join steps and groups as the server holds them (server/workflow_links.go, workflow_groups.go,
  * workflow_steps.go): step names unique ignoring case (409); a kind fixed at create, a join with no prompt, answers or
@@ -225,6 +227,12 @@ export function workflowStepsServer(
 	function settle(cur: WorkflowStep, body: Body, creating = false): WorkflowStep {
 		const before = (cur.answers ?? []).map((a) => a.id);
 		let answers = cur.answers ?? [];
+		// IMM-3244: as cleanStepAnswers, a condition sent is trimmed (null clears it), at most 1000 characters and no NUL.
+		const sentCondition = (c: string | null) => {
+			const why = conditionProblem(c ?? '');
+			if (why) throw refuse(why);
+			return (c ?? '').trim();
+		};
 		if (body.answers) {
 			if (body.answers.length > 20) throw refuse('a step may declare at most 20 answers');
 			const labels = new Set<string>();
@@ -240,9 +248,9 @@ export function workflowStepsServer(
 					listed.add(a.id);
 					const had = (cur.answers ?? []).find((x) => x.id === a.id);
 					if (!had) throw refuse('answer id is not one of the step’s');
-					return { id: a.id, label, condition: a.condition === undefined ? had.condition : (a.condition ?? '') };
+					return { id: a.id, label, condition: a.condition === undefined ? had.condition : sentCondition(a.condition) };
 				}
-				return { id: uuid(), label, condition: a.condition ?? '' };
+				return { id: uuid(), label, condition: a.condition === undefined ? '' : sentCondition(a.condition) };
 			});
 		}
 		const after = answers.map((a) => a.id);
@@ -251,6 +259,8 @@ export function workflowStepsServer(
 			// As the server does: the list as sent is checked, before an answer removed takes its fields.
 			// IMM-3245: the server's cleanOutputFields, in its words: types, sub-fields, names, labels and limits.
 			const clean = cleanOutputFields(body.output_fields, refuse);
+			// IMM-3244: and its cap on the declaration as JSON.
+			if (goJSONBytes(clean) > MAX_DECLARATION_BYTES) throw refuse(DECLARATION_TOO_LARGE);
 			const known = new Set([...before, ...after]);
 			for (const f of body.output_fields) {
 				if (f.answer_id && !UUID.test(f.answer_id)) throw refuse(`output field ${f.name}: answer_id is not a uuid`);
