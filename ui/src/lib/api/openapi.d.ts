@@ -9345,6 +9345,12 @@ export interface components {
             /** @description The bound user's Google account id (sub). */
             subject: string;
         };
+        RunSnapshotBody: {
+            /** @description The body's links, ordered as the snapshot's links are. */
+            links: components["schemas"]["RunSnapshotLink"][] | null;
+            /** @description The body's steps in the workflow's order; the first is where an item starts. */
+            steps: components["schemas"]["RunSnapshotStep"][] | null;
+        };
         RunSnapshotLink: {
             /** Format: uuid */
             answer_id?: string;
@@ -9355,6 +9361,8 @@ export interface components {
         };
         RunSnapshotStep: {
             answers: components["schemas"]["StepAnswer"][] | null;
+            /** @description A for_each step's inline body: its steps and links, run once per item. Absent when the step has none, and in a run stored before bodies. */
+            body?: components["schemas"]["RunSnapshotBody"];
             /**
              * Format: uuid
              * @description The workflow a sub_workflow or for_each step runs; a key of the run's called map.
@@ -10424,12 +10432,12 @@ export interface components {
             };
             description: string;
             inputs: components["schemas"]["WorkflowDeclaredInput"][] | null;
-            /** @description Every link, the links of one output in the order the engine numbers its branches: by the target step's position, then by link id. */
+            /** @description Every top-level link, the links of one output in the order the engine numbers its branches: by the target step's position, then by link id. A body's links are in its body. */
             links: components["schemas"]["RunSnapshotLink"][] | null;
             name: string;
             /** @description The outputs the workflow declared when the run started; the run's output holds their values. Absent when none, and in a run stored before outputs. */
             outputs?: components["schemas"]["WorkflowDeclaredOutput"][] | null;
-            /** @description In the workflow's order; the first is where the run starts. */
+            /** @description The top-level steps in the workflow's order; the first is where the run starts. A for_each's body steps are in its body. */
             steps: components["schemas"]["RunSnapshotStep"][] | null;
             /** Format: uuid */
             workflow_id: string;
