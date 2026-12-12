@@ -1,7 +1,7 @@
 import { availableValues, type ValueOption } from '$lib/workflowValues';
 import { previewNames } from '$lib/api/outputFields';
 import { labelFromName, MAX_INPUT_NAME, MAX_INPUTS, newInput, type InputDraft } from './inputs';
-import { modeOf, UNTITLED, type Flow, type OutputType } from './flow';
+import { fieldsOf, modeOf, UNTITLED, type Flow, type OutputType } from './flow';
 import { slugOf } from './serverFlow';
 
 /**
@@ -42,6 +42,48 @@ export function parsePrompt(text: string): PromptPart[] {
 	}
 	if (at < text.length) out.push({ text: text.slice(at) });
 	return out;
+}
+
+/** Go's unicode.IsSpace, what the server's strings.TrimSpace trims from an expression. */
+const GO_SPACE = /^[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g;
+const PATH_SEGMENT = /^(?:[A-Za-z_][A-Za-z0-9_-]*|[0-9]+)$/;
+const STEP_SLUG = /^[a-z0-9_]+$/;
+const pathOk = (p: string) => p.split('.').every((seg) => PATH_SEGMENT.test(seg));
+
+/** Whether one expression is one of the server's forms (server parseExpression): an input name, item, item_index, item.<path> or steps.<step>.<path>. */
+function expressionOk(e: string): boolean {
+	if (e === 'item' || e === 'item_index') return true;
+	if (e.startsWith('item.')) return pathOk(e.slice('item.'.length));
+	if (e.startsWith('steps.')) {
+		const rest = e.slice('steps.'.length);
+		const dot = rest.indexOf('.');
+		return dot > 0 && STEP_SLUG.test(rest.slice(0, dot)) && rest.slice(dot + 1) !== '' && pathOk(rest.slice(dot + 1));
+	}
+	return isInputName(e);
+}
+
+/**
+ * IMM-3230: why a template is not well formed as the server parses one (server parseTemplate), in plain words, or ''
+ * when it is. Unlike a prompt, which the engine fills as written, a gate's message is refused by the server when a
+ * {{ is never closed or a placeholder is none of its forms. The words follow "The message of “Review” ".
+ */
+export function templateProblem(text: string): string {
+	let s = text;
+	for (;;) {
+		const open = s.indexOf('{{');
+		if (open < 0) return '';
+		const rest = s.slice(open + 2);
+		const end = rest.indexOf('}}');
+		if (end < 0) return 'has a {{ that is never closed. Close it with }}';
+		const token = rest.slice(0, end).replace(GO_SPACE, '');
+		if (token === '') return 'has an empty {{ }}. Put a name inside or remove it';
+		if (!expressionOk(token)) {
+			const name = token.startsWith('steps.') ? '' : slugName(token);
+			const like = name !== '' && name !== token ? ` (such as {{${name}}})` : '';
+			return `uses {{${token}}}, which is not an input name${like} or a value of an earlier step. Fix it`;
+		}
+		s = rest.slice(end + 2);
+	}
 }
 
 export interface PromptScope {
@@ -130,7 +172,8 @@ export function stepValues(flow: Flow, stepId: string, inputs: InputDraft[], sav
 			found = true;
 		} else if (!found) before.push(...r.steps.map((s) => s.id));
 		for (const s of r.steps) {
-			const fields = s.outcomes.flatMap((o) => o.fields);
+			// IMM-3230: a gate's shared fields too.
+			const fields = fieldsOf(s);
 			const names = previewNames(fields.map((f, key) => ({ key, name: '', saved: false, label: f.label, type: SERVER_TYPE[f.type], description: '' })));
 			const title = s.title.trim() || UNTITLED;
 			all.push({
@@ -161,6 +204,8 @@ export function stepValues(flow: Flow, stepId: string, inputs: InputDraft[], sav
 export interface PromptHelp {
 	values(stepId: string): ValueOption[];
 	inputCount(): number;
+	/** IMM-3230: the name a field is saved under on the server, if it has been saved. */
+	savedName?(fieldId: string): string | undefined;
 }
 
 export const PROMPT_HELP = Symbol('IMM-3200 prompt help');

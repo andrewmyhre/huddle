@@ -14,13 +14,20 @@
 	 * its toolbar (Text, Number, List, For each on a list, remove). Ghosts, shown with the step's other hover
 	 * controls, add a field under an outcome's fields (+ field) and an outcome at the bottom (+ Outcome). Adding a
 	 * second outcome names the implicit one Done; removing back to a lone Done makes it implicit again.
+	 *
+	 * IMM-3230: an approval gate uses it twice. `mode` answers draws its answers: named outcomes with no fields (a gate's
+	 * fields are shared; the server refuses one naming an answer), + Answer to add one, and no remove on the last one,
+	 * since a gate always has one. `mode` fields draws its shared fields as an implicit outcome, with no + Outcome, and
+	 * `reserved` refuses a name with a reason shown under it (a gate's comment).
 	 */
 	let {
 		stepTitle,
 		outcomes,
 		onchange,
 		onforeach,
-		readonly = false
+		readonly = false,
+		mode = 'outcomes',
+		reserved
 	}: {
 		stepTitle: string;
 		outcomes: Outcome[];
@@ -30,7 +37,19 @@
 		onforeach?: (fieldId: string) => void;
 		/** For reading only (IMM-3189): names as text, no toolbars, no ghosts. */
 		readonly?: boolean;
+		/** IMM-3230: a prompt step's outcomes, or a gate's answers or shared fields (see above). */
+		mode?: 'outcomes' | 'answers' | 'fields';
+		/** IMM-3230: why a field may not take a name, shown under it, or ''. */
+		reserved?: (label: string, id: string) => string;
 	} = $props();
+
+	/** IMM-3230: what an outcome is called here. */
+	const noun = $derived(mode === 'answers' ? 'answer' : 'outcome');
+	const Noun = $derived(mode === 'answers' ? 'Answer' : 'Outcome');
+	/** IMM-3230: a gate keeps at least one answer, so its last has no remove. */
+	const removable = $derived(mode !== 'answers' || outcomes.filter((o) => o.label !== null).length > 1);
+	/** IMM-3230: the reason the field name being edited is refused, shown under it. */
+	let refused = $state('');
 
 	type Editing = { kind: 'field' | 'outcome'; id: string };
 	let editing: Editing | null = $state(null);
@@ -61,7 +80,7 @@
 	}
 
 	const nameOf = (f: OutputFieldDraft) => f.label || 'Unnamed field';
-	const outcomeName = (o: Outcome) => o.label || 'Unnamed outcome';
+	const outcomeName = (o: Outcome) => o.label || `Unnamed ${noun}`;
 	const markOf = (t: OutputType) => OUTPUT_TYPES.find((o) => o.value === t)?.mark ?? '';
 	const labelOf = (t: OutputType) => OUTPUT_TYPES.find((o) => o.value === t)?.label ?? '';
 	const isEditing = (kind: Editing['kind'], id: string) => editing?.kind === kind && editing.id === id;
@@ -110,6 +129,7 @@
 		if (editing && !isEditing(kind, id)) commit(true);
 		draft = label;
 		clash = '';
+		refused = '';
 		editing = { kind, id };
 		await tick();
 		input?.focus();
@@ -145,7 +165,7 @@
 	function taken(kind: Editing['kind'], id: string, label: string): string {
 		if (label === '') return '';
 		if (kind === 'field') return outcomes.some((o) => o.fields.some((f) => f.id !== id && same(f.label, label))) ? 'Another field of this step is called that' : '';
-		return outcomes.some((o) => o.id !== id && same(o.label, label)) ? 'Another outcome of this step is called that' : '';
+		return outcomes.some((o) => o.id !== id && same(o.label, label)) ? `Another ${noun} of this step is called that` : '';
 	}
 
 	/** Saves the name being edited (`leaving`: cancels it when refused). IMM-3201: returns the outcomes after it. */
@@ -154,6 +174,9 @@
 		const { kind, id } = editing;
 		const label = draft.trim();
 		clash = taken(kind, id, label);
+		// IMM-3230: a name the step may not use (a gate's comment) is refused as a clash is, with its reason shown.
+		refused = kind === 'field' && !clash && label !== '' && reserved ? reserved(label, id) : '';
+		if (refused) clash = refused;
 		if (clash) return leaving ? cancel() : outcomes;
 		editing = null;
 		if (kind === 'field') {
@@ -175,6 +198,7 @@
 		const { kind, id } = editing;
 		editing = null;
 		clash = '';
+		refused = '';
 		if (kind === 'field' && findField(id)?.label === '') return change(withoutField(id), 'drop');
 		if (kind === 'outcome' && outcomes.find((o) => o.id === id)?.label === '') return change(withoutOutcome(id), 'drop');
 		return outcomes;
@@ -185,6 +209,8 @@
 	 * finished first, as its own edit, and the removal builds on what that left.
 	 */
 	function remove(kind: Editing['kind'], id: string) {
+		// IMM-3230: a gate's last answer stays.
+		if (kind === 'outcome' && !removable) return;
 		const base = isEditing(kind, id) ? cancel() : commit(true);
 		const present = kind === 'field' ? findField(id, base) !== undefined : base.some((o) => o.id === id);
 		if (!present) return;
@@ -222,9 +248,10 @@
 
 <svelte:window onpointerdown={outside} />
 
-<section class="outcomes" aria-label="Outputs of {stepTitle}" data-testid="outcomes" bind:this={root}>
+<section class="outcomes" class:answers={mode === 'answers'} aria-label="{mode === 'answers' ? 'Answers' : mode === 'fields' ? 'Values to fill in' : 'Outputs'} of {stepTitle}" data-testid={mode === 'outcomes' ? 'outcomes' : `gate-${mode}`} bind:this={root}>
+	{#if mode === 'fields'}<p class="caption">The person fills in</p>{/if}
 	{#each outcomes as o (o.id)}
-		<div class="outcome" class:named={o.label !== null} role="group" aria-label={o.label === null ? `Fields of ${stepTitle}` : `Outcome ${outcomeName(o)}`} data-testid="outcome">
+		<div class="outcome" class:named={o.label !== null} role="group" aria-label={o.label === null ? `Fields of ${stepTitle}` : `${Noun} ${outcomeName(o)}`} data-testid="outcome">
 			{#if o.label !== null}
 				<!-- svelte-ignore a11y_no_static_element_interactions -->
 				<div class="head" class:selected={selected === o.id} onpointerdown={() => (selected = o.id)}>
@@ -232,14 +259,14 @@
 					{#if readonly}
 						<span class="label text" class:unset={!o.label}>{outcomeName(o)}</span>
 					{:else if isEditing('outcome', o.id)}
-						<input bind:this={input} bind:value={draft} class="label input" size={Math.max(8, draft.length + 1)} aria-label="Outcome name" aria-invalid={clash !== ''} aria-describedby="{uid}-clash" placeholder="Outcome" oninput={() => (clash = '')} onkeydown={key} onblur={() => commit(true)} />
+						<input bind:this={input} bind:value={draft} class="label input" size={Math.max(8, draft.length + 1)} aria-label="{Noun} name" aria-invalid={clash !== ''} aria-describedby="{uid}-clash" placeholder={Noun} oninput={() => (clash = '')} onkeydown={key} onblur={() => commit(true)} />
 						<span id="{uid}-clash" class="visually-hidden" aria-live="polite">{clash}</span>
 					{:else}
-						<button type="button" class="label editable" class:unset={!o.label} aria-label="Edit outcome: {outcomeName(o)}" onclick={() => edit('outcome', o.id, o.label ?? '')}>{outcomeName(o)}</button>
+						<button type="button" class="label editable" class:unset={!o.label} aria-label="Edit {noun}: {outcomeName(o)}" onclick={() => edit('outcome', o.id, o.label ?? '')}>{outcomeName(o)}</button>
 					{/if}
-					{#if !readonly}
+					{#if !readonly && removable}
 						<span class="head-tools">
-							<button type="button" class="tool remove" onpointerdown={keepFocus} aria-label="Remove outcome {outcomeName(o)}" onclick={() => remove('outcome', o.id)}>
+							<button type="button" class="tool remove" onpointerdown={keepFocus} aria-label="Remove {noun} {outcomeName(o)}" onclick={() => remove('outcome', o.id)}>
 								<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
 							</button>
 						</span>
@@ -255,6 +282,7 @@
 							{:else if isEditing('field', f.id)}
 								<input bind:this={input} bind:value={draft} class="name input" size={Math.max(8, draft.length + 1)} aria-label="Field name" aria-invalid={clash !== ''} aria-describedby="{uid}-clash" placeholder="Name" oninput={() => (clash = '')} onkeydown={key} onblur={() => commit(true)} />
 								<span id="{uid}-clash" class="visually-hidden" aria-live="polite">{clash}</span>
+								{#if refused}<span class="refused" role="alert">{refused}</span>{/if}
 							{:else}
 								<button type="button" class="name editable" class:unset={!f.label} aria-label="Edit field: {nameOf(f)}, {labelOf(f.type)}" onclick={() => edit('field', f.id, f.label)}>{nameOf(f)}</button>
 							{/if}
@@ -278,14 +306,14 @@
 					{/each}
 				</ul>
 			{/if}
-			{#if !readonly}
+			{#if !readonly && mode !== 'answers'}
 				<button type="button" class="ghost ghost-field" onpointerdown={keepFocus} aria-label={o.label === null ? `Add a field to ${stepTitle}` : `Add a field to outcome ${outcomeName(o)}`} onclick={() => addField(o.id)}>+ field</button>
 			{/if}
 		</div>
 	{/each}
-	{#if !readonly}
+	{#if !readonly && mode !== 'fields'}
 		<div class="ghost-outcome-wrap">
-			<button type="button" class="ghost ghost-outcome" onpointerdown={keepFocus} aria-label="Add an outcome to {stepTitle}" onclick={addOutcome}>+ Outcome</button>
+			<button type="button" class="ghost ghost-outcome" onpointerdown={keepFocus} aria-label="Add an {noun} to {stepTitle}" onclick={addOutcome}>+ {Noun}</button>
 		</div>
 	{/if}
 </section>
@@ -308,6 +336,30 @@
 
 	.outcome {
 		padding: 0.25rem 0.5rem 0;
+	}
+
+	/* IMM-3230: a gate's answers have no + field under them, so each keeps its own bottom space. */
+	.answers .outcome {
+		padding-bottom: 0.25rem;
+	}
+
+	/* IMM-3230: what a gate's shared fields are, above them. */
+	.caption {
+		margin: 0;
+		padding: 0.25rem 0.5rem 0;
+		color: var(--ink-dim);
+		font-size: var(--text-s);
+	}
+
+	/* IMM-3230: why a field name is refused (a gate's comment), under the name being edited. */
+	.field:has(.refused) {
+		flex-wrap: wrap;
+	}
+
+	.refused {
+		flex-basis: 100%;
+		color: var(--red);
+		font-size: var(--text-s);
 	}
 
 	.outcome + .outcome {

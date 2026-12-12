@@ -5,7 +5,8 @@
 	import { autosize } from './autosize';
 	import Outcomes from './Outcomes.svelte';
 	import type { Unnamed } from './history';
-	import { addField as withField, addOutcome as withOutcome, UNTITLED, type StepChange, type StepNode } from './flow';
+	import { addField as withField, addOutcome as withOutcome, GATE_COMMENT, isGate, MAX_SHOW_OUTPUTS, showOutputProblem, UNTITLED, type Outcome, type StepChange, type StepNode } from './flow';
+	import { previewNames } from '$lib/api/outputFields';
 	import { MAX_INPUTS } from './inputs';
 	import { classify, parsePrompt, PROMPT_HELP, replaceToken, slugName, type PlaceholderKind, type PromptHelp } from './prompts';
 	import { suggestionsOf } from '$lib/workflowValues';
@@ -37,6 +38,12 @@
 	 * than once. Hovering or focusing it shows `runMenu` beside it (to its left when the right has no room); tapping
 	 * pins it, and on a phone opens it as a sheet, which takes focus while open. Not reached has a dashed outline and its
 	 * own glyph, so it differs from not started.
+	 *
+	 * IMM-3230: an approval gate (`step.kind` approval) is the same card with a gate glyph and the label Approval. Its
+	 * prompt is the message the person sees (placeholders as a prompt's); under it, the earlier outputs shown beside the
+	 * message, picked from the values the step can see or typed, with add and remove. Below the card, the values the
+	 * person fills in (shared by every answer, none called comment) and its answers, as outcomes, Approve and Request
+	 * changes to start; the last answer can't be removed.
 	 */
 	let {
 		step,
@@ -45,6 +52,7 @@
 		ondragstart,
 		onforeach,
 		onrepeat,
+		repeats = false,
 		readonly = false,
 		run,
 		now = 0,
@@ -61,6 +69,8 @@
 		onforeach?: (fieldId: string) => void;
 		/** Wrap it in a new Repeat container (IMM-3194); unset where it may not repeat. */
 		onrepeat?: () => void;
+		/** IMM-3230: the last step of a Repeat, whose answers choose between going round and leaving. Elsewhere a gate's every answer continues. */
+		repeats?: boolean;
 		/** For reading only (IMM-3189): plain text, no actions, no ghost output. */
 		readonly?: boolean;
 		/** IMM-3213: the step's state in the run shown (run mode); absent outside run mode or for a step the run does not know. */
@@ -244,6 +254,9 @@
 	});
 
 	const empty = $derived(step.prompt.trim() === '');
+	const gate = $derived(isGate(step));
+	/** IMM-3230: what the prompt is called: a gate's is its message. */
+	const promptWord = $derived(gate ? 'message' : 'prompt');
 
 	// IMM-3200: what the prompt may use, from the page; with none (a card on its own), nothing is known.
 	const help = getContext<PromptHelp | undefined>(PROMPT_HELP);
@@ -320,11 +333,32 @@
 	}
 
 	let outputs: Outcomes | undefined = $state();
-	const hasOutputs = $derived(step.outcomes.length > 0);
+	/** IMM-3230: a gate's shared fields' section. */
+	let gateOutputs: Outcomes | undefined = $state();
+	// IMM-3230: a gate always has its answers below it.
+	const hasOutputs = $derived(step.outcomes.length > 0 || gate);
+
+	/** IMM-3230: a gate's shared fields as one implicit outcome, as the fields section edits them. */
+	const gateFieldOutcomes = $derived<Outcome[]>((step.gateFields ?? []).length > 0 ? [{ id: `gate-fields-${step.id}`, label: null, fields: step.gateFields ?? [] }] : []);
+	const gateFieldsChange = (outcomes: Outcome[], unnamed?: Unnamed) => onchange({ gateFields: outcomes.flatMap((o) => o.fields) }, unnamed);
+	/**
+	 * IMM-3230: a gate's output has the person's comment already, so no field may be saved under that name. A saved
+	 * field keeps the name it was saved under whatever its label, so that name is checked, not the label's.
+	 */
+	const reserved = (label: string, id: string) =>
+		(help?.savedName?.(id) ?? previewNames([{ key: 0, name: '', saved: false, label, type: 'text', description: '' }])[0]) === GATE_COMMENT
+			? 'An approval already keeps the person’s comment: name this field something else.'
+			: '';
 
 	/** Add a field (to the last outcome, or the implicit one) and start naming it. */
 	function addField() {
 		menuOpen = false;
+		if (gate) {
+			// IMM-3230: a gate's fields are shared by its answers.
+			if (gateOutputs) gateOutputs.addField();
+			else gateFieldsChange(withField([], null), 'add');
+			return;
+		}
 		if (outputs) outputs.addField();
 		else onchange({ outcomes: withField([], null) }, 'add');
 	}
@@ -346,6 +380,52 @@
 		menuOpen = false;
 		onchange({ outcomes: [] });
 	}
+
+	// IMM-3230: a gate's shown outputs: the step's earlier outputs to pick from, or a path typed and checked as the server would.
+	const shown = $derived(step.showOutputs ?? []);
+	const outputChoices = $derived(values.filter((v) => v.source === 'step' && /^steps\.[^.]+\.output(\.|$)/.test(v.path) && !shown.includes(v.path)));
+	let addingShown = $state(false);
+	let shownDraft = $state('');
+	let shownError = $state('');
+	let shownInput: HTMLInputElement | undefined = $state();
+
+	async function startShown() {
+		menuOpen = false;
+		addingShown = true;
+		shownDraft = '';
+		shownError = '';
+		await tick();
+		shownInput?.focus();
+	}
+
+	/** IMM-3230: adds a path to the shown outputs, or says why it can't be. */
+	function addShown(path: string) {
+		const why = showOutputProblem(shown, path);
+		if (why) {
+			shownError = why;
+			return;
+		}
+		addingShown = false;
+		shownError = '';
+		onchange({ showOutputs: [...shown, path.trim()] });
+	}
+
+	function shownKey(e: KeyboardEvent) {
+		if (e.key === 'Enter') {
+			e.preventDefault();
+			addShown(shownDraft);
+		} else if (e.key === 'Escape') {
+			e.preventDefault();
+			addingShown = false;
+		}
+	}
+
+	const removeShown = (path: string) => onchange({ showOutputs: shown.filter((p) => p !== path) });
+	/** IMM-3230: a shown path's label: the value it is, when the step can see it. */
+	const shownLabel = (path: string) => {
+		const v = values.find((x) => x.path === path);
+		return v ? `${v.group}: ${v.label}` : path;
+	};
 </script>
 
 <!-- IMM-3200: the prompt as text and chips, built as nodes (never as HTML). -->
@@ -365,7 +445,7 @@
 	onfocusout={runMenu ? focusOut : undefined}
 	onkeydown={runMenu ? runKey : undefined}>
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="card" class:empty class:joined={hasOutputs} class:active={selected || editing !== null || menuOpen} class:in-run={run !== undefined} class:streaming={streaming && run !== undefined} data-streaming={streaming && run !== undefined ? '' : undefined} data-run-state={run?.state} data-testid="step-card" onkeydown={menuKey} onpointerdown={press}>
+<div class="card" class:empty class:gate class:joined={hasOutputs} data-kind={gate ? 'approval' : 'prompt'} class:active={selected || editing !== null || menuOpen} class:in-run={run !== undefined} class:streaming={streaming && run !== undefined} data-streaming={streaming && run !== undefined ? '' : undefined} data-run-state={run?.state} data-testid="step-card" onkeydown={menuKey} onpointerdown={press}>
 	{#if run}
 		<!-- IMM-3213: the step's state in the run; a button, so a keyboard reaches the run menu too. -->
 		<button
@@ -409,12 +489,21 @@
 			</button>
 			{#if menuOpen}
 				<div class="menu" role="menu" aria-label="More actions">
-					<button type="button" class="menu-item" role="menuitem" onpointerdown={keepFocus} onclick={addField}>Add a field</button>
-					<button type="button" class="menu-item" role="menuitem" onpointerdown={keepFocus} onclick={addOutcome}>Add an outcome</button>
+					{#if gate}
+						<!-- IMM-3230: a gate's answers, its shared fields and the outputs it shows. -->
+						<button type="button" class="menu-item" role="menuitem" onpointerdown={keepFocus} onclick={addOutcome}>Add an answer</button>
+						<button type="button" class="menu-item" role="menuitem" onpointerdown={keepFocus} onclick={addField}>Add a field</button>
+						{#if shown.length < MAX_SHOW_OUTPUTS}
+							<button type="button" class="menu-item" role="menuitem" onpointerdown={keepFocus} onclick={startShown}>Show an output</button>
+						{/if}
+					{:else}
+						<button type="button" class="menu-item" role="menuitem" onpointerdown={keepFocus} onclick={addField}>Add a field</button>
+						<button type="button" class="menu-item" role="menuitem" onpointerdown={keepFocus} onclick={addOutcome}>Add an outcome</button>
+					{/if}
 					{#if onrepeat}
 						<button type="button" class="menu-item" role="menuitem" onpointerdown={keepFocus} onclick={repeat}>Repeat</button>
 					{/if}
-					{#if hasOutputs}
+					{#if hasOutputs && !gate}
 						<button type="button" class="menu-item" role="menuitem" onpointerdown={keepFocus} onclick={removeOutputs}>Remove all outputs</button>
 					{/if}
 				</div>
@@ -426,9 +515,16 @@
 	</div>
 	{/if}
 
+	{#if gate}
+		<!-- IMM-3230: the gate's kind, so it reads apart from a prompt step at a glance. -->
+		<p class="kind" data-testid="step-kind">
+			<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M2.5 14V3M13.5 14V3M2.5 5.5h11M2.5 10h11M6.2 5.5v4.5M9.8 5.5v4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
+			Approval
+		</p>
+	{/if}
 	{#if readonly}
 	<p class="title text">{step.title || UNTITLED}</p>
-	<p class="prompt text" class:placeholder={empty}><span class="clamp" data-testid="prompt-text">{#if empty}No prompt{:else}{@render promptParts()}{/if}</span></p>
+	<p class="prompt text" class:placeholder={empty}><span class="clamp" data-testid="prompt-text">{#if empty}No {promptWord}{:else}{@render promptParts()}{/if}</span></p>
 	{:else}
 	{#if editing === 'title'}
 		<input bind:this={titleInput} bind:value={draft} class="title field" aria-label="Step title" onkeydown={titleKey} onblur={commit} />
@@ -443,8 +539,8 @@
 				bind:value={draft}
 				class="prompt field"
 				rows="1"
-				aria-label="Step prompt"
-				placeholder="What should this step do?"
+				aria-label={gate ? 'Gate message' : 'Step prompt'}
+				placeholder={gate ? 'What should the person check before answering?' : 'What should this step do?'}
 				role="combobox"
 				aria-autocomplete="list"
 				aria-haspopup="listbox"
@@ -473,16 +569,56 @@
 			<p class="sr-only" role="status">{listOpen ? `${matches.length} ${matches.length === 1 ? 'value' : 'values'} available` : ''}</p>
 		</div>
 	{:else}
-		<button type="button" class="prompt editable" class:placeholder={empty} aria-label={empty ? 'Add a prompt' : 'Edit prompt'} aria-describedby={empty ? undefined : `prompt-${step.id}-text`} onclick={() => edit('prompt')}><span class="clamp" id="prompt-{step.id}-text" data-testid="prompt-text">{#if empty}Add a prompt…{:else}{@render promptParts()}{/if}</span></button>
+		<button type="button" class="prompt editable" class:placeholder={empty} aria-label={empty ? `Add a ${promptWord}` : `Edit ${promptWord}`} aria-describedby={empty ? undefined : `prompt-${step.id}-text`} onclick={() => edit('prompt')}><span class="clamp" id="prompt-{step.id}-text" data-testid="prompt-text">{#if empty}Add a {promptWord}…{:else}{@render promptParts()}{/if}</span></button>
 		{#each fixes as [token, name] (token)}
 			<p class="prompt-note"><code class="chip bad">{`{{${token}}}`}</code> is not an input name. <button type="button" class="fix" onpointerdown={keepFocus} onclick={() => fix(token, name)}>Use {`{{${name}}}`}</button></p>
 		{/each}
 		{#if undeclared.length > 0}
 			<p class="prompt-note">
-				No input is called {undeclared.map((n) => `{{${n}}}`).join(', ')}{(help?.inputCount() ?? 0) >= MAX_INPUTS ? `: a workflow takes at most ${MAX_INPUTS} inputs.` : '; edit the prompt to add it.'}
+				No input is called {undeclared.map((n) => `{{${n}}}`).join(', ')}{(help?.inputCount() ?? 0) >= MAX_INPUTS ? `: a workflow takes at most ${MAX_INPUTS} inputs.` : `; edit the ${promptWord} to add it.`}
 			</p>
 		{/if}
 	{/if}
+	{/if}
+
+	{#if gate && (shown.length > 0 || addingShown)}
+		<!-- IMM-3230: the earlier outputs the person sees beside the message. -->
+		<div class="shown" role="group" aria-label="Outputs to show" data-testid="gate-shown">
+			<p class="shown-head">Shows</p>
+			{#if shown.length > 0}
+				<ul class="shown-list">
+					{#each shown as path (path)}
+						<li class="shown-item" data-testid="gate-shown-output">
+							<code title={path}>{shownLabel(path)}</code>
+							{#if !readonly}
+								<button type="button" class="icon shown-remove" onpointerdown={keepFocus} aria-label="Stop showing {path}" onclick={() => removeShown(path)}>
+									<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
+								</button>
+							{/if}
+						</li>
+					{/each}
+				</ul>
+			{/if}
+			{#if addingShown && !readonly}
+				<div class="shown-add">
+					{#if outputChoices.length > 0}
+						<select aria-label="Pick an output to show" onchange={(e) => e.currentTarget.value && addShown(e.currentTarget.value)}>
+							<option value="">Pick an earlier output…</option>
+							{#each outputChoices as v (v.path)}<option value={v.path}>{v.group}: {v.label}</option>{/each}
+						</select>
+					{/if}
+					<input bind:this={shownInput} bind:value={shownDraft} class="field shown-path" aria-label="Output path to show" aria-invalid={shownError !== ''} placeholder="steps.build.output.url" oninput={() => (shownError = '')} onkeydown={shownKey} />
+					<span class="shown-buttons">
+						<button type="button" class="fix" onclick={() => addShown(shownDraft)}>Add</button>
+						<button type="button" class="fix" onclick={() => (addingShown = false)}>Cancel</button>
+					</span>
+					{#if shownError}<p class="shown-error" role="alert">{shownError}</p>{/if}
+				</div>
+			{/if}
+		</div>
+	{/if}
+	{#if gate && !readonly && !addingShown && shown.length < MAX_SHOW_OUTPUTS}
+		<button type="button" class="show-output" onpointerdown={keepFocus} aria-label="Show an output to the person answering {step.title}" onclick={startShown}>+ Output to show</button>
 	{/if}
 
 	{#if !hasOutputs && !readonly}
@@ -493,7 +629,17 @@
 	{/if}
 </div>
 
-{#if hasOutputs}
+{#if gate}
+	<!-- IMM-3230: a gate's shared fields, then its answers as its exits. -->
+	{#if gateFieldOutcomes.length > 0}
+		<Outcomes bind:this={gateOutputs} {readonly} mode="fields" {reserved} stepTitle={step.title} outcomes={gateFieldOutcomes} onchange={gateFieldsChange} />
+	{/if}
+	<Outcomes bind:this={outputs} {readonly} mode="answers" stepTitle={step.title} outcomes={step.outcomes} onchange={(outcomes, unnamed) => onchange({ outcomes }, unnamed)} />
+	{#if !repeats}
+		<!-- IMM-3230: outside a Repeat's until the answer is recorded and the run goes on to the next step whatever it is. -->
+		<p class="gate-note" data-testid="gate-continues">Every answer continues to the next step</p>
+	{/if}
+{:else if hasOutputs}
 	<Outcomes bind:this={outputs} {readonly} stepTitle={step.title} outcomes={step.outcomes} onchange={(outcomes, unnamed) => onchange({ outcomes }, unnamed)} {onforeach} />
 {/if}
 {#if showMenu && runMenu && run}
@@ -544,6 +690,124 @@
 		background: var(--surface-raised);
 		color: var(--ink);
 		box-shadow: 0 1px 2px var(--shadow);
+	}
+
+	/* IMM-3230: an approval gate: the gate colour down its left edge (--wf-gate, set by the graph). */
+	.card.gate {
+		border-left-color: var(--wf-gate, var(--tone-orange));
+	}
+
+	.card.gate.empty {
+		border-left-color: color-mix(in srgb, var(--wf-gate, var(--tone-orange)) 35%, transparent);
+	}
+
+	/* IMM-3230: a quiet note under a gate's answers: in a plain row they all continue. */
+	.gate-note {
+		margin: 0;
+		padding: 0.125rem 0.5rem 0;
+		color: var(--ink-dim);
+		font-size: var(--text-s);
+	}
+
+	/* IMM-3230: the gate's kind over its title: its glyph and Approval, in the gate colour. */
+	.kind {
+		display: flex;
+		align-items: center;
+		gap: 0.3rem;
+		margin: 0;
+		padding: 0 0.375rem;
+		color: var(--wf-gate, var(--tone-orange));
+		font-size: var(--text-s);
+		font-weight: var(--font-semibold);
+		letter-spacing: 0.02em;
+		text-transform: uppercase;
+	}
+
+	/* IMM-3230: the outputs a gate shows, a compact list under its message. */
+	.shown {
+		display: grid;
+		gap: 0.25rem;
+		padding: 0 0.375rem;
+		font-size: var(--text-s);
+	}
+
+	.shown-head {
+		margin: 0;
+		color: var(--ink-dim);
+	}
+
+	.shown-list {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.25rem;
+		margin: 0;
+		padding: 0;
+		list-style: none;
+	}
+
+	.shown-item {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.125rem;
+		max-width: 100%;
+		padding: 0 0 0 0.375rem;
+		border: 1px solid var(--divider);
+		border-radius: var(--radius-xs);
+		background: var(--page);
+	}
+
+	.shown-item code {
+		font-family: var(--font-mono);
+		font-size: 0.95em;
+		overflow-wrap: anywhere;
+	}
+
+	.shown-remove {
+		width: 1.5rem;
+		height: 1.5rem;
+	}
+
+	.shown-add {
+		display: grid;
+		gap: 0.25rem;
+	}
+
+	.shown-add select {
+		font: inherit;
+		max-width: 100%;
+	}
+
+	.shown-path {
+		font-family: var(--font-mono);
+		font-size: var(--text-s);
+	}
+
+	.shown-buttons {
+		display: flex;
+		gap: 0.25rem;
+	}
+
+	.shown-error {
+		margin: 0;
+		color: var(--red);
+	}
+
+	.show-output {
+		justify-self: start;
+		padding: 0.125rem 0.375rem;
+		border: 1px dashed transparent;
+		border-radius: var(--radius-xs);
+		background: transparent;
+		color: var(--ink-dim);
+		font: inherit;
+		font-size: var(--text-s);
+		cursor: pointer;
+	}
+
+	.show-output:hover,
+	.show-output:focus-visible {
+		border-color: color-mix(in srgb, var(--wf-gate, var(--tone-orange)) 55%, transparent);
+		color: var(--wf-gate, var(--tone-orange));
 	}
 
 	/* Joined to its outputs below (IMM-3196): square bottom corners, so the two read as one. */

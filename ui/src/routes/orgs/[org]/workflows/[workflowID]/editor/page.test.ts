@@ -2789,3 +2789,122 @@ describe('workflow editor page: the agent stream popout (IMM-3214)', () => {
 		}
 	}, 15000);
 });
+
+describe('workflow editor page: approval steps (IMM-3230)', () => {
+	const declared = { ...flow, inputs: [{ name: 'issue', label: 'Issue', required: true, description: '' }] } as unknown as Workflow;
+	const me = { roles: [{ role: 'Contributor', domain: research.id }] } as unknown as Me;
+	const APPROVE = 'aaaaaaaa-0000-4000-8000-000000000001';
+	const CHANGES = 'aaaaaaaa-0000-4000-8000-000000000002';
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		orgsMock.mockResolvedValue([acme]);
+		localStorage.clear();
+		vi.mocked(getMe).mockResolvedValue(me);
+		vi.mocked(listProjects).mockResolvedValue([research]);
+	});
+
+	/** IMM-3230: Plan, then the gate Sign off, then Review, on the fake server; its runs are Research's. */
+	function setup(withGate = true) {
+		const gate = step('g', 'Sign off', 1, {
+			kind: 'approval',
+			prompt: 'Ship {{issue}}?',
+			answers: [
+				{ id: APPROVE, label: 'Approve', condition: '' },
+				{ id: CHANGES, label: 'Request changes', condition: '' }
+			],
+			show_outputs: ['steps.plan.output']
+		} as Partial<WorkflowStep>);
+		const steps = withGate ? [step('a', 'Plan', 0, { prompt: 'Fix {{issue}}' }), gate, step('b', 'Review', 2, { prompt: 'Check it' })] : [step('a', 'Plan', 0, { prompt: 'Fix {{issue}}' })];
+		const links = withGate ? [link('l1', 'a', 'g'), link('l2', 'g', 'b')] : [];
+		const server = workflowStepsServer(steps, links, [], { workflow: declared });
+		stepsMock.mockReturnValue(server.steps);
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		registryMock.mockReturnValue(server.workflow);
+		const get = vi.fn(server.runs.get);
+		vi.mocked(workflowRunsRegistry).mockReturnValue({ ...server.runs, get });
+		return { server, get };
+	}
+
+	const tools = () => within(screen.getByRole('group', { name: 'Editor' }));
+	const cardOf = (title: string) => screen.getAllByTestId('step-card').find((c) => c.textContent?.includes(title))!;
+	const button = (name: 'Undo' | 'Redo') => tools().getByRole('button', { name }) as HTMLButtonElement;
+	const gates = (server: ReturnType<typeof workflowStepsServer>) => server.state().steps.filter((s) => s.kind === 'approval');
+
+	it('loads a workflow with a gate editable, its card an Approval, with Run offered', async () => {
+		setup();
+		render(Page);
+		await screen.findByRole('button', { name: 'Edit title: Sign off' });
+		expect(screen.queryByRole('note')).toBeNull();
+		expect(cardOf('Sign off').dataset.kind).toBe('approval');
+		expect(within(cardOf('Sign off')).getByTestId('step-kind').textContent?.trim()).toBe('Approval');
+		expect(await screen.findByRole('button', { name: 'Run workflow' })).toBeTruthy();
+	});
+
+	it('adds a gate from + Approval, saved with its kind and answers; undo removes it and redo makes it again', async () => {
+		const { server } = setup(false);
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: '+ Approval' }));
+		await waitFor(() => expect(gates(server).map((s) => [s.name, s.answers!.map((a) => a.label)])).toEqual([['Approval', ['Approve', 'Request changes']]]));
+		const create = server.calls.find((c) => c[0] === 'create')!;
+		expect(create[1]).toMatchObject({ kind: 'approval', answers: [{ label: 'Approve' }, { label: 'Request changes' }] });
+		// IMM-3230: linked after Plan.
+		expect(server.state().links.map((l) => [l.from_step_id, l.to_step_id])).toEqual([['a', gates(server)[0].id]]);
+
+		await fireEvent.click(button('Undo'));
+		await waitFor(() => expect(gates(server)).toEqual([]));
+		await fireEvent.click(button('Redo'));
+		await waitFor(() => expect(gates(server).map((s) => s.kind)).toEqual(['approval']));
+		expect(screen.getByRole('button', { name: 'Edit title: Approval' })).toBeTruthy();
+	});
+
+	it('edits a gate’s answers with undo and redo, each saved', async () => {
+		const { server } = setup();
+		render(Page);
+		await screen.findByRole('button', { name: 'Edit title: Sign off' });
+		const answers = within(cardOf('Sign off').parentElement!).getByTestId('gate-answers');
+		await fireEvent.click(within(answers).getByRole('button', { name: 'Edit answer: Request changes' }));
+		const name = screen.getByRole('textbox', { name: 'Answer name' });
+		await fireEvent.input(name, { target: { value: 'Rework' } });
+		await fireEvent.keyDown(name, { key: 'Enter' });
+		const labels = () => gates(server)[0].answers!.map((a) => [a.id, a.label]);
+		await waitFor(() => expect(labels()).toEqual([[APPROVE, 'Approve'], [CHANGES, 'Rework']]));
+		await fireEvent.click(button('Undo'));
+		await waitFor(() => expect(labels()).toEqual([[APPROVE, 'Approve'], [CHANGES, 'Request changes']]));
+		await fireEvent.click(button('Redo'));
+		await waitFor(() => expect(labels()).toEqual([[APPROVE, 'Approve'], [CHANGES, 'Rework']]));
+		// IMM-3230: the shown output is kept by every write.
+		expect(gates(server)[0].show_outputs).toEqual(['steps.plan.output']);
+	});
+
+	it('runs a workflow with a gate: the card needs an answer, the answer is sent, and the run goes on to the next step', async () => {
+		const { server } = setup();
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Run workflow' }));
+		await fireEvent.input(await within(await screen.findByRole('alertdialog')).findByLabelText(/Issue/), { target: { value: 'IMM-1' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Start run' }));
+		await waitFor(() => expect(tools().getByRole('button', { name: 'Stop run' })).toBeTruthy());
+		const id = server.runIds()[0];
+		// IMM-3230: the run's snapshot has the gate as saved, with its answers.
+		const snap = server.state().steps;
+		expect(snap.map((s) => s.kind)).toEqual(['prompt', 'approval', 'prompt']);
+		const exec = (eid: string, stepID: string, seq: number, status: string, extra: object = {}) => ({ id: eid, seq, step_id: stepID, step_name: stepID, step_kind: 'prompt', status, answer: '', error: '', branch: '', created_at: '', ...extra });
+		server.advanceRun(id, { status: 'waiting', steps: [exec('x0', 'a', 0, 'finished'), exec('g1', 'g', 1, 'waiting', { step_kind: 'approval', request: { message: 'Ship IMM-1?' } })] as never });
+		await waitFor(() => expect(cardOf('Sign off').dataset.runState).toBe('waiting'), { timeout: 5000 });
+		expect(within(cardOf('Sign off')).getByTestId('run-badge').textContent).toContain('Needs answer');
+
+		await fireEvent.pointerEnter(cardOf('Sign off').parentElement!, { pointerType: 'mouse' });
+		const menu = screen.getByRole('region', { name: 'Run details for Sign off' });
+		expect(within(menu).getByTestId('gate-message').textContent).toBe('Ship IMM-1?');
+		await fireEvent.click(within(menu).getByRole('button', { name: 'Approve' }));
+		await waitFor(() => expect(cardOf('Sign off').dataset.runState).toBe('finished'));
+		expect(server.calls.filter((c) => c[0] === 'run-answer')).toEqual([['run-answer', id, 'g1', { answer_id: APPROVE, output: {} }]]);
+
+		// IMM-3230: the engine follows the answer to Review.
+		const run = await server.runs.get(id);
+		server.advanceRun(id, { status: 'running', steps: [...(run.steps ?? []), exec('x2', 'b', 2, 'running', { started_at: new Date().toISOString() })] as never });
+		await waitFor(() => expect(cardOf('Review').dataset.runState).toBe('running'), { timeout: 5000 });
+		expect(screen.getByTestId('editor-run-bar').textContent).toContain('Run running');
+	}, 15000);
+});

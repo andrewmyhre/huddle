@@ -82,6 +82,7 @@
 		ondelete,
 		onmove,
 		onadd,
+		onaddapproval,
 		onrowchange,
 		onforeach,
 		onremoveforeach,
@@ -97,6 +98,8 @@
 		ondelete: (id: string) => void;
 		onmove: (id: string, target: DropTarget) => void;
 		onadd: () => void;
+		/** IMM-3230: add an approval gate at the end; no button when unset. */
+		onaddapproval?: () => void;
 		onrowchange: (rowId: string, change: RowChange) => void;
 		/** Fan out over a step's list output. */
 		onforeach: (stepId: string, fieldId: string) => void;
@@ -354,7 +357,7 @@
 						<div class="slot" data-slot style:width="{drag.w}px" style:height="{drag.h}px" aria-hidden="true"></div>
 					{:else}
 						<div class="card-wrap" class:lifted>
-							<StepCard {step} {readonly} run={run?.graph.cards[step.id]} now={run?.now} runMenu={run?.menu} streaming={run?.streaming !== undefined && run.streaming === step.id} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} onforeach={(fieldId) => onforeach(step.id, fieldId)} onrepeat={onrepeat && canRepeat(flow, step.id) ? () => onrepeat(step.id) : undefined} />
+							<StepCard {step} {readonly} run={run?.graph.cards[step.id]} now={run?.now} runMenu={run?.menu} streaming={run?.streaming !== undefined && run.streaming === step.id} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} onforeach={(fieldId) => onforeach(step.id, fieldId)} onrepeat={onrepeat && canRepeat(flow, step.id) ? () => onrepeat(step.id) : undefined} repeats={rp !== undefined && repeatLast(row)?.id === step.id} />
 						</div>
 					{/if}
 					{#if group && mode === 'parallel'}<span class="join" aria-hidden="true"></span>{/if}
@@ -365,6 +368,10 @@
 	{#if !readonly}
 	<li class="add-item">
 		<button type="button" class="add" onclick={onadd}>+ Add step</button>
+		{#if onaddapproval}
+			<!-- IMM-3230: a step that waits for a person's answer. -->
+			<button type="button" class="add gate" title="Add a step that waits for a person to answer" onclick={onaddapproval}>+ Approval</button>
+		{/if}
 	</li>
 	{/if}
 </ol>
@@ -387,6 +394,8 @@
 		--wf-foreach: var(--tone-teal);
 		/* IMM-3194: a Repeat container. */
 		--wf-repeat: var(--tone-pink);
+		/* IMM-3230: an approval gate. */
+		--wf-gate: var(--tone-orange);
 		--line: var(--border);
 		--node-min: 11rem;
 		--node-max: 24rem;
@@ -414,6 +423,13 @@
 		position: relative;
 		display: flex;
 		justify-content: center;
+		gap: 0.5rem;
+	}
+
+	/* IMM-3230: adding an approval gate, in the gate colour. */
+	.add.gate {
+		border-color: color-mix(in srgb, var(--wf-gate) 55%, transparent);
+		color: var(--wf-gate);
 	}
 
 	.row {

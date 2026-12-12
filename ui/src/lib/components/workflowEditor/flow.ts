@@ -51,9 +51,30 @@ export interface StepNode {
 	 * outcome (label null) when it only has fields; or named outcomes, one of which the agent picks.
 	 */
 	outcomes: Outcome[];
+	/**
+	 * IMM-3230: set on an approval gate, which waits for a person. Its prompt is the message they see, its outcomes are
+	 * its answers (always named, never empty, with no fields of their own: the server refuses a gate field that names an
+	 * answer), `showOutputs` the earlier outputs shown beside the message and `gateFields` the values the person may fill
+	 * in, whatever they answer. Unset is a prompt step.
+	 */
+	kind?: 'approval';
+	showOutputs?: string[];
+	gateFields?: OutputFieldDraft[];
 }
 
-export type StepChange = Partial<Pick<StepNode, 'title' | 'prompt' | 'outcomes'>>;
+export type StepChange = Partial<Pick<StepNode, 'title' | 'prompt' | 'outcomes' | 'showOutputs' | 'gateFields'>>;
+
+/** IMM-3230: whether a step is an approval gate. */
+export const isGate = (step: StepNode): boolean => step.kind === 'approval';
+
+/** IMM-3230: the answers a new gate starts with, as the classic editor's. */
+export const GATE_ANSWERS = ['Approve', 'Request changes'];
+
+/** IMM-3230: the server's cap on a gate's shown outputs (maxShowOutputs, server/workflow_gates.go). */
+export const MAX_SHOW_OUTPUTS = 10;
+
+/** IMM-3230: the name a gate's output already uses for the person's comment, so no field of a gate may take it. */
+export const GATE_COMMENT = 'comment';
 
 /** How a group runs its steps: side by side at once, or one after another. */
 export type GroupMode = 'parallel' | 'sequential';
@@ -175,10 +196,32 @@ export function deleteStep(flow: Flow, id: string): Flow {
  * steps of one workflow with the same name (IMM-3189).
  */
 export function addStep(flow: Flow): Flow {
+	const step: StepNode = { id: nextId(flow, 'step'), title: freeTitle(flow, 'New step'), prompt: '', outcomes: [] };
+	return { rows: [...flow.rows, { id: nextId(flow, 'row'), steps: [step] }] };
+}
+
+/** A title no step of the flow has: the base, then the base with 2, 3, ... (IMM-3189). */
+function freeTitle(flow: Flow, base: string): string {
 	const taken = new Set(steps(flow).map((s) => s.title.trim().toLowerCase()));
-	let title = 'New step';
-	for (let i = 2; taken.has(title.toLowerCase()); i++) title = `New step ${i}`;
-	const step: StepNode = { id: nextId(flow, 'step'), title, prompt: '', outcomes: [] };
+	let title = base;
+	for (let i = 2; taken.has(title.toLowerCase()); i++) title = `${base} ${i}`;
+	return title;
+}
+
+/**
+ * IMM-3230: the flow with a new approval gate as its last row, titled Approval (or Approval 2, ...), with no message
+ * yet and the answers Approve and Request changes.
+ */
+export function addApproval(flow: Flow): Flow {
+	const step: StepNode = {
+		id: nextId(flow, 'step'),
+		title: freeTitle(flow, 'Approval'),
+		prompt: '',
+		kind: 'approval',
+		outcomes: GATE_ANSWERS.map((label) => newOutcome(label)),
+		showOutputs: [],
+		gateFields: []
+	};
 	return { rows: [...flow.rows, { id: nextId(flow, 'row'), steps: [step] }] };
 }
 
@@ -232,8 +275,8 @@ export function newOutcome(label: string | null = ''): Outcome {
 	return { id: `outcome-${++outcomeSeq}`, label, fields: [] };
 }
 
-/** Every field of a step, outcome by outcome (IMM-3196). */
-export const fieldsOf = (step: StepNode): OutputFieldDraft[] => step.outcomes.flatMap((o) => o.fields);
+/** Every field of a step, outcome by outcome (IMM-3196); a gate's are its shared ones (IMM-3230). */
+export const fieldsOf = (step: StepNode): OutputFieldDraft[] => [...(step.gateFields ?? []), ...step.outcomes.flatMap((o) => o.fields)];
 
 /** Whether a step has a named outcome, so more than the implicit one (IMM-3196). */
 export const hasNamedOutcome = (step: StepNode): boolean => step.outcomes.some((o) => o.label !== null);
@@ -399,4 +442,20 @@ export function giveRepeatOutcomes(flow: Flow, rowId: string): Flow {
 	const done = last.outcomes[0] ? { ...last.outcomes[0], label: DONE } : newOutcome(DONE);
 	const outcomes = [done, newOutcome(REPEAT_OUTCOMES[1])];
 	return updateRow(updateStep(flow, last.id, { outcomes }), rowId, { repeat: { untilOutcomeId: done.id } });
+}
+
+/** IMM-3230: a shown output as the server takes it (cleanShowOutputs): steps.<step>.output, or a field of it. */
+const SHOW_OUTPUT = /^steps\.[a-z0-9_]+\.output(\.([A-Za-z_][A-Za-z0-9_-]*|[0-9]+))*$/;
+
+/**
+ * IMM-3230: why a path may not be added to a gate's shown outputs, in the person's words, or null. As the server: at
+ * most 10, each steps.<step>.output or a field of it (at most 500 characters), none twice.
+ */
+export function showOutputProblem(shown: string[], path: string): string | null {
+	const p = path.trim();
+	if (p === '') return 'Pick or type an output to show.';
+	if (shown.length >= MAX_SHOW_OUTPUTS) return `A gate shows at most ${MAX_SHOW_OUTPUTS} outputs.`;
+	if (Array.from(p).length > 500 || !SHOW_OUTPUT.test(p)) return 'Use an earlier output, such as steps.build.output or steps.build.output.url.';
+	if (shown.includes(p)) return 'That output is shown already.';
+	return null;
 }
