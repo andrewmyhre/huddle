@@ -193,10 +193,11 @@ func (w *runWalk) stepOutputs(b *runBranch) func(string) (json.RawMessage, bool)
 }
 
 // scopeOf is what a template of b's step is resolved against: the run's
-// inputs, the steps b can see (stepOutputs) and, in a body's item run, the item
-// (IMM-3221). Inside a body the item hides an input named item.
+// inputs, the steps b can see (stepOutputs), the variables (IMM-3233) and, in a
+// body's item run, the item (IMM-3221). Inside a body the item hides an input
+// named item.
 func (w *runWalk) scopeOf(b *runBranch) templateScope {
-	return templateScope{Inputs: w.inputs, Steps: w.stepOutputs(b), HasItem: w.hasItem, Item: w.item, ItemIndex: w.itemIndex}
+	return templateScope{Inputs: w.inputs, Steps: w.stepOutputs(b), Vars: w.variables(b), HasItem: w.hasItem, Item: w.item, ItemIndex: w.itemIndex}
 }
 
 // latestStepOutput reads the stored output of the latest finished execution of

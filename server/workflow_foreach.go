@@ -146,6 +146,8 @@ func (w *runWalk) freezeScope(ctx context.Context, b *runBranch) (json.RawMessag
 			frozen[slug] = v
 		}
 	}
+	// The outer variables the body reads, as "var:<name>" (IMM-3233).
+	w.freezeVariables(b, step.Body.Steps, frozen)
 	raw, err := json.Marshal(frozen)
 	if err != nil {
 		return nil, fmt.Sprintf("the outputs of earlier steps its body reads could not be stored: %s", err), nil

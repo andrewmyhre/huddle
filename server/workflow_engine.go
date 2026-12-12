@@ -780,7 +780,7 @@ func stepSchema(step *RunSnapshotStep) (json.RawMessage, error) {
 
 var placeholder = regexp.MustCompile(`\{\{\s*([a-z][a-z0-9_]*)\s*\}\}`)
 
-// promptPlaceholder is a placeholder of a prompt: an input name, or a path into
+// promptPlaceholder is a placeholder of a prompt: an input or variable name (IMM-3233), or a path into
 // an earlier step's stored output, {{steps.<step>.output.<field>}} (IMM-3178),
 // or in a for-each body a path into the item, {{item.<path>}} (IMM-3221).
 var promptPlaceholder = regexp.MustCompile(`\{\{\s*([a-z][a-z0-9_]*|steps\.[A-Za-z0-9_.-]+|item\.[A-Za-z0-9_.-]+)\s*\}\}`)
@@ -812,6 +812,10 @@ func capPromptValue(v string) string {
 // {{item_index}} are the item, written as a template writes it and cut as a
 // step value is; there the item wins over an input of the same name. Outside a
 // body they are left to the input rules ({{item.<path>}} as written).
+//
+// A name that is not a declared input but is a variable in scope (IMM-3233)
+// is the variable's value, written as a template writes it and cut as a step
+// value is, and empty before its step has run. A declared input wins.
 func substitute(prompt string, declared []WorkflowDeclaredInput, values map[string]string, sc templateScope) string {
 	known := make(map[string]bool, len(declared))
 	for _, d := range declared {
@@ -835,6 +839,11 @@ func substitute(prompt string, declared []WorkflowDeclaredInput, values map[stri
 			return capPromptValue(renderValue(sc.resolveRef(ref)))
 		}
 		if !known[name] {
+			if sc.Vars != nil {
+				if v, ok, isVar := sc.Vars(name); isVar {
+					return capPromptValue(renderValue(v, ok))
+				}
+			}
 			return m
 		}
 		return values[name]

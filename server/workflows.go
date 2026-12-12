@@ -193,7 +193,7 @@ type PatchWorkflowInput struct {
 	Body       struct {
 		Name        Omittable[string]                     `json:"name,omitempty" required:"false" doc:"Omit to keep. Not null; the same rules as on create."`
 		Description Omittable[string]                     `json:"description,omitempty" required:"false" doc:"Omit to keep. Null or an empty string clears it."`
-		Inputs      Omittable[[]WorkflowDeclaredInputIn]  `json:"inputs,omitempty" required:"false" doc:"Omit to keep. Not null; the whole new list (an empty list removes every input), validated as on create."`
+		Inputs      Omittable[[]WorkflowDeclaredInputIn]  `json:"inputs,omitempty" required:"false" doc:"Omit to keep. Not null; the whole new list (an empty list removes every input), validated as on create. 422 for a name a step's output field promotes as a variable (IMM-3233)."`
 		Outputs     Omittable[[]WorkflowDeclaredOutputIn] `json:"outputs,omitempty" required:"false" doc:"Omit to keep. Not null; the whole new list (an empty list removes every output). Each is taken from a field of one of the workflow's steps: 422 for an unknown step or field, or a type that does not match."`
 	}
 }
@@ -404,6 +404,14 @@ func (a *WorkflowAPI) Patch(ctx context.Context, in *PatchWorkflowInput) (*Workf
 	if in.Body.Inputs.Sent {
 		list, err := cleanWorkflowInputs(in.Body.Inputs.Value)
 		if err != nil {
+			return nil, err
+		}
+		// An input may not take a variable's name (IMM-3233).
+		g, err := a.store.Graph(ctx, org, id)
+		if err != nil {
+			return nil, a.storeErr(ctx, "read the workflow's steps", err)
+		}
+		if err := checkInputVariables(list, g.Steps); err != nil {
 			return nil, err
 		}
 		inputs = inputsJSON(list)

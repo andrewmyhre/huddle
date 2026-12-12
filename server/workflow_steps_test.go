@@ -38,6 +38,8 @@ type memStepStore struct {
 	links []sqlc.WorkflowStepLink
 	// groups are the visual step groups (IMM-3170).
 	groups []sqlc.WorkflowStepGroup
+	// inputs are each workflow's declared inputs, for the variable rules (IMM-3233).
+	inputs map[pgtype.UUID][]WorkflowDeclaredInput
 }
 
 func (m *memStepStore) GetOrganization(_ context.Context, id pgtype.UUID) (sqlc.Organization, error) {
@@ -122,6 +124,9 @@ func (m *memStepStore) Create(_ context.Context, in createStepIn) (stepRow, erro
 	if err := checkStepScope(m.sorted(in.Workflow), in.ID, in.Kind, in.CallWorkflow, in.Parent, pgtype.UUID{}, in.Yield); err != nil {
 		return stepRow{}, err
 	}
+	if err := checkStepVariables(m.sorted(in.Workflow), m.inputs[in.Workflow], in.ID, in.OutputFields, in.Yield); err != nil {
+		return stepRow{}, err
+	}
 	m.now = m.now.Add(time.Minute)
 	ts := pgtype.Timestamptz{Time: m.now, Valid: true}
 	s := stepRow{WorkflowStep: sqlc.WorkflowStep{ID: in.ID, WorkflowID: in.Workflow, Kind: in.Kind, Name: in.Name, Prompt: in.Prompt, SkillName: in.Skill,
@@ -201,6 +206,9 @@ func (m *memStepStore) Update(_ context.Context, in changeStepIn) (stepRow, erro
 			parent = in.Parent
 		}
 		if err := checkStepScope(m.sorted(in.Workflow), in.ID, s.Kind, in.CallWorkflow, parent, group, in.Yield); err != nil {
+			return stepRow{}, err
+		}
+		if err := checkStepVariables(m.sorted(in.Workflow), m.inputs[in.Workflow], in.ID, in.OutputFields, in.Yield); err != nil {
 			return stepRow{}, err
 		}
 		moved := parent != s.ParentStepID
