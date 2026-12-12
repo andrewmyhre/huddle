@@ -60,7 +60,10 @@ func (f *engineFix) dbFrozenScope(run pgtype.UUID) string {
 
 // The run read's children carry their item cut to 500 characters by the
 // query: a string as its cut text, a short object whole (the handler writes it
-// compact), a long one as its text cut.
+// compact), a long one as its text cut. An item whose jsonb text is over 500
+// characters but at most 1000 comes whole too (IMM-3240), so the handler cuts
+// its compact form: whole when that fits, cut to 500 when not, never with
+// jsonb's spacing.
 func TestListChildWorkflowRunsCutsTheItemOverPostgres(t *testing.T) {
 	t.Parallel()
 	f := newEngineFix(t, dbIDs())
@@ -72,7 +75,9 @@ func TestListChildWorkflowRunsCutsTheItemOverPostgres(t *testing.T) {
 	}
 	long := strings.Repeat("é", 1000)
 	bigObject, _ := json.Marshal(map[string]string{"text": strings.Repeat("x", 1000)})
-	items := []string{`"short"`, `"` + long + `"`, `{"b": 2, "a": [1, 2]}`, string(bigObject)}
+	ones := func(n int) string { return "[" + strings.TrimSuffix(strings.Repeat("1,", n), ",") + "]" }
+	// 200 ones: 401 compact, 600 as jsonb text. 300 ones: 601 and 900.
+	items := []string{`"short"`, `"` + long + `"`, `{"b": 2, "a": [1, 2]}`, string(bigObject), ones(200), ones(300)}
 	for i, item := range items {
 		spec := subSpec{calleeID: top.WorkflowID, callee: WorkflowRunSnapshot{Name: "flow"}, inputs: map[string]string{}, name: "flow › Each", item: []byte(item)}
 		if _, err := f.eng.childRunAt(f.ctx, f.get(id), &sqlc.WorkflowRunStep{ID: exec}, spec, int32(i)); err != nil {
@@ -90,7 +95,7 @@ func TestListChildWorkflowRunsCutsTheItemOverPostgres(t *testing.T) {
 		}
 		labels[r.ItemIndex.Int32] = *childItemLabel(r.Item)
 	}
-	want := []string{"short", strings.Repeat("é", 500), `{"a":[1,2],"b":2}`, `{"text": "` + strings.Repeat("x", 500-len(`{"text": "`))}
+	want := []string{"short", strings.Repeat("é", 500), `{"a":[1,2],"b":2}`, `{"text": "` + strings.Repeat("x", 500-len(`{"text": "`)), ones(200), ones(300)[:500]}
 	for i, w := range want {
 		if labels[int32(i)] != w {
 			t.Errorf("item %d label = %.60q (%d runes), want %.60q", i, labels[int32(i)], len([]rune(labels[int32(i)])), w)
@@ -150,6 +155,13 @@ func TestBodyCrashAfterTheForEachBeganRestartsOverPostgres(t *testing.T) {
 		CREATE TRIGGER imm3241_no_child BEFORE INSERT ON workflow_runs FOR EACH ROW WHEN (NEW.parent_run_id IS NOT NULL) EXECUTE FUNCTION imm3241_no_child();`); err != nil {
 		t.Fatal(err)
 	}
+	// The trigger and its function go however the test ends (IMM-3240), so a
+	// failure before the DROP below leaves neither in the database.
+	t.Cleanup(func() {
+		if _, err := f.pool.Exec(context.Background(), `DROP TRIGGER IF EXISTS imm3241_no_child ON workflow_runs; DROP FUNCTION IF EXISTS imm3241_no_child();`); err != nil {
+			t.Errorf("drop the test trigger: %v", err)
+		}
+	})
 	base, stop := context.WithCancel(f.ctx)
 	f.eng.base = base
 	id := f.insertRun(scopedBodyFlow(), nil, RunPending)
@@ -311,5 +323,36 @@ func TestYieldsOverTheCapFailTheStepOverPostgres(t *testing.T) {
 	var hasOutput bool
 	if err := f.pool.QueryRow(f.ctx, `SELECT output IS NOT NULL FROM workflow_run_steps WHERE run_id = $1 AND step_name = 'Each'`, id).Scan(&hasOutput); err != nil || hasOutput {
 		t.Fatalf("the failed step has an output: %v (%v)", hasOutput, err)
+	}
+}
+
+// WorkflowItemSizes gives each item the size WorkflowOutputSize gives it on
+// its own (IMM-3240), in the list's order, so measuring the items of a body in
+// one query refuses the same items as one query per item did. A short item
+// (under 127 bytes) has a 1-byte header in the list, 3 bytes less.
+func TestWorkflowItemSizesMatchOneByOneOverPostgres(t *testing.T) {
+	t.Parallel()
+	pool := testDBPool(t)
+	q := sqlc.New(pool)
+	ctx := context.Background()
+	items := []string{`"short"`, `{"b": 2, "a": [1, 2]}`, `"` + strings.Repeat("x", 70000) + `"`, `null`, `[1, "é", {"k": true}]`, `12.5`, `"` + strings.Repeat("y", 300) + `"`}
+	sizes, err := q.WorkflowItemSizes(ctx, []byte("["+strings.Join(items, ",")+"]"))
+	if err != nil || len(sizes) != len(items) {
+		t.Fatalf("%d sizes for %d items (%v)", len(sizes), len(items), err)
+	}
+	for i, it := range items {
+		one, err := q.WorkflowOutputSize(ctx, []byte(it))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sizes[i] != one && (one >= 127 || sizes[i] != one-3) {
+			t.Errorf("item %d: %d in the list, %d alone", i, sizes[i], one)
+		}
+	}
+	if sizes[2] <= maxForEachItemBytes {
+		t.Errorf("the 70000-character item measures %d, not over the cap", sizes[2])
+	}
+	if empty, err := q.WorkflowItemSizes(ctx, []byte("[]")); err != nil || len(empty) != 0 {
+		t.Errorf("an empty list: %v (%v)", empty, err)
 	}
 }

@@ -1,4 +1,5 @@
 import { ApiError } from '$lib/api';
+import { MAX_BODY_DEPTH } from '$lib/components/workflowEditor/flow';
 import type { OutputField } from '$lib/api/outputFields';
 import { overrideBounds, parseQuantity, type ResourceLimits } from '$lib/api/resourceLimits';
 import type { AnswerInput, StepFields, WorkflowStep, WorkflowStepsRegistry } from '$lib/api/workflowSteps';
@@ -78,6 +79,8 @@ type Body = Partial<StepFields> & { position?: number; group_id?: string | null;
  * IMM-3222: `yield` as the server holds it (checkStepScope): only a step in a for-each body may yield, of any kind; on
  * create and patch a step that would be at the top level with yield true is a 422 in the server's words, so a move to
  * the top level must send yield false with it. Omitted keeps (false on create); null is a 422 on a patch.
+ * IMM-3240: bodies nest at most 4 deep (MAX_BODY_DEPTH), as checkStepScope holds it: a create or move that would put the
+ * step, or the deepest step of its own body, deeper is a 422 in the server's words, unless the step is that deep already.
  * IMM-3234: variables as server/workflow_variables.go holds them (IMM-3233), each a 422 in its words: a promoted field
  * (`variable: true`) is not item, item_index or steps, not the name of an input, and not promoted by another step
  * (bodies included); a yielding step promotes nothing, on create and patch alike. A workflow PATCH adding an input with
@@ -155,6 +158,27 @@ export function workflowStepsServer(
 				if (!r) break;
 				at = parentOf(r);
 			}
+			// IMM-3240: the depth cap, counting the step's own body, which moves with it. depth is the level of a step in
+			// for_each `from`'s body: the for-eaches from it up to the top.
+			const depth = (from: string | null) => {
+				let d = 0;
+				for (let at = from, seen = new Set<string>(); at !== null && !seen.has(at); d++) {
+					seen.add(at);
+					const r = steps.get(at);
+					at = r ? parentOf(r) : null;
+				}
+				return d;
+			};
+			const height = (at: string, seen = new Set<string>()): number => {
+				if (seen.has(at)) return 0;
+				seen.add(at);
+				return Math.max(0, ...[...steps.values()].filter((r) => parentOf(r) === at).map((r) => 1 + height(r.id, seen)));
+			};
+			const cur = steps.get(id);
+			const now = cur && parentOf(cur) !== null ? depth(parentOf(cur)) + height(id) : 0;
+			const next = depth(parent) + height(id);
+			if (next > MAX_BODY_DEPTH && next > now)
+				throw refuse('for-each bodies nest at most 4 deep: each body item is a child run, and a run tree has 5 depth levels; put this step in a shallower body, or have the for-each call a workflow');
 		}
 		if (kind === 'for_each' && callee && [...steps.values()].some((r) => parentOf(r) === id))
 			throw refuse('this for_each has body steps, so it cannot call a workflow: a for_each has either a called workflow or a body, not both');
@@ -548,6 +572,9 @@ export function workflowStepsServer(
 		if (from.length > 500) return fail('from is too long');
 		if (!m) return fail('from must look like steps.<step>.output.<field> or steps.<step>.answer');
 		const found = ordered().filter((s) => parentOf(s) === null && slugOfName(s.name) === m[1]);
+		// IMM-3240: in the server's words, a body step is named as such.
+		const inBody = ordered().filter((s) => parentOf(s) !== null && slugOfName(s.name) === m[1]).at(-1);
+		if (found.length === 0 && inBody) return fail(`step "${inBody.name}" is inside a for-each body, so it cannot be a workflow output: choose a top-level step, such as the for-each`);
 		if (found.length === 0) return fail(`the workflow has no step "${m[1]}"`);
 		if (found.length > 1) return fail(`more than one step is called "${found[0].name}", so it cannot be chosen: rename one`);
 		const s = found[0];

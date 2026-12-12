@@ -70,7 +70,10 @@ func outputsOf(raw []byte) []WorkflowDeclaredOutput {
 
 // outputSource finds what an output's from names in steps: its type and, for a
 // list of objects, the object's fields. problem is worded for the person
-// choosing, "" when found.
+// choosing, "" when found. Only a top-level step is a source (IMM-3240): a
+// body step runs in a child run per item and is invisible outside its body
+// (ADR 0006 section 3.4), and the export and import check outputs against the
+// top level.
 func outputSource(steps []graphStep, from string) (typ string, subs []OutputSubField, problem string) {
 	if len(from) > maxOutputFrom {
 		return "", nil, "from is too long"
@@ -80,12 +83,20 @@ func outputSource(steps []graphStep, from string) (typ string, subs []OutputSubF
 		return "", nil, "from must look like steps.<step>.output.<field> or steps.<step>.answer"
 	}
 	var found []graphStep
+	inBody := ""
 	for _, s := range steps {
-		if stepSlugOf(s.Name) == ref.Name {
-			found = append(found, s)
+		if stepSlugOf(s.Name) != ref.Name {
+			continue
 		}
+		if s.Parent != "" {
+			inBody = s.Name
+			continue
+		}
+		found = append(found, s)
 	}
 	switch {
+	case len(found) == 0 && inBody != "":
+		return "", nil, "step " + quote(inBody) + " is inside a for-each body, so it cannot be a workflow output: choose a top-level step, such as the for-each"
 	case len(found) == 0:
 		return "", nil, "the workflow has no step " + quote(ref.Name)
 	case len(found) > 1:

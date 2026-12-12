@@ -121,6 +121,16 @@ WHERE id = sqlc.arg(id) AND status IN ('pending', 'running');
 -- the engine refuses an over-cap output itself instead of failing the write.
 SELECT pg_column_size(sqlc.arg(output)::jsonb)::int AS size;
 
+-- name: WorkflowItemSizes :many
+-- The size WorkflowOutputSize gives each element of a JSON array, in the
+-- array's order (IMM-3240): a for-each body measures its items in one round
+-- trip rather than one per item. An element under 127 bytes has the 1-byte
+-- header a stored short value has, 3 bytes less than WorkflowOutputSize
+-- gives it alone; anything near the 64 KiB item cap measures the same.
+SELECT pg_column_size(e.value)::int AS size
+FROM jsonb_array_elements(sqlc.arg(list)::jsonb) WITH ORDINALITY AS e(value, n)
+ORDER BY e.n;
+
 -- name: InsertChildWorkflowRun :one
 -- IMM-3166 (ADR 0005 5.3): the child run of one step execution (item_index 0 for
 -- a sub-workflow). Idempotent: the unique (parent_step_execution_id, item_index)
