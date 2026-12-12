@@ -156,11 +156,17 @@ func (w *runWalk) calledMap(ctx context.Context) (map[string]WorkflowRunSnapshot
 }
 
 // subSpec is what a sub-workflow step starts: the callee as it was when the top
-// run began, and the inputs its map gives it.
+// run began, and the inputs its map gives it. A for-each body's item (IMM-3220)
+// is a spec too: the body as callee, under the run's own workflow.
 type subSpec struct {
 	calleeID string
 	callee   WorkflowRunSnapshot
 	inputs   map[string]string
+	// name is the child's workflow_name when it is not the callee's: a body
+	// item's is "<run's name> › <for-each name>" (IMM-3220).
+	name string
+	// item is the item a body's child runs for, stored as workflow_runs.item.
+	item json.RawMessage
 }
 
 // stepOutputs is the scope's view of the executions b can see (5.6): the stored
@@ -487,9 +493,13 @@ func (e *WorkflowEngine) childRunAt(ctx context.Context, run sqlc.WorkflowRun, e
 	if limit == 0 {
 		limit = maxTreeChildren
 	}
+	name := spec.callee.Name
+	if spec.name != "" {
+		name = spec.name
+	}
 	c, err := e.q.InsertChildWorkflowRun(ctx, sqlc.InsertChildWorkflowRunParams{
-		ID: id, WorkflowID: stepUUID(spec.calleeID), WorkflowName: spec.callee.Name, Inputs: inputs, Snapshot: snap,
-		ParentStepExecutionID: exec.ID, ItemIndex: index, ParentRunID: run.ID, MaxChildren: int32(limit),
+		ID: id, WorkflowID: stepUUID(spec.calleeID), WorkflowName: name, Inputs: inputs, Snapshot: snap,
+		ParentStepExecutionID: exec.ID, ItemIndex: index, ParentRunID: run.ID, MaxChildren: int32(limit), Item: spec.item,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		// Either another engine made it just now, or the tree is full, or the

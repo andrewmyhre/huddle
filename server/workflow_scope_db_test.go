@@ -15,8 +15,8 @@ import (
 // Per-scope validation and its run refusals over the real test Postgres
 // (IMM-3218, ADR 0006 section 3.8), with the PR #181 review's cases: deleting
 // a for-each whose workflow has run history keeps the history readable, and
-// the "not runnable yet" refusal reaches through two levels of callees and
-// through a for_each callee. Runs only where HUDDLE_TEST_DATABASE_URL is set
+// a workflow two levels of callees, or a for_each callee, above a body starts
+// (the "not runnable yet" refusal is gone since IMM-3220). Runs only where HUDDLE_TEST_DATABASE_URL is set
 // (CI).
 func TestWorkflowScopesOverPostgres(t *testing.T) {
 	t.Parallel()
@@ -155,20 +155,24 @@ func TestWorkflowScopesOverPostgres(t *testing.T) {
 	_, err = start(itemTop)
 	want("start with a top-level for-each over item", err, http.StatusUnprocessableEntity, "no_list_path")
 
-	// The body refusal reaches through two levels of callees (outer, mid,
-	// then the workflow with a body) and through a for_each callee.
+	// A body is runnable (IMM-3220): a start two levels of callees above it
+	// (outer, mid, then the workflow with a body) and through a for_each
+	// callee is not refused, and the body is in the called map's snapshot.
 	mid := mkFlow("mid")
 	mk(mid, stepSpec{name: "Call bodies", kind: kindSubWorkflow, callee: bodies})
 	outer := mkFlow("outer")
 	mk(outer, stepSpec{name: "Call mid", kind: kindSubWorkflow, callee: mid})
-	_, err = start(outer)
-	want("start two levels above a body", err, http.StatusUnprocessableEntity, "for-each bodies are not runnable yet")
+	ran, err := start(outer)
+	want("start two levels above a body", err, http.StatusOK, "")
+	if c, ok := ran.Snapshot.Called[bodies]; !ok || len(c.Steps) != 2 || c.Steps[1].Body == nil || len(c.Steps[1].Body.Steps) != 3 {
+		t.Errorf("the called map's body workflow = %+v", ran.Snapshot.Called[bodies])
+	}
 	loop := mkFlow("loops over bodies")
 	lt := mk(loop, stepSpec{name: "Top"})
 	le := mk(loop, stepSpec{name: "Each", kind: kindForEach, callee: bodies, list: "steps.top.output.items"})
 	link(loop, lt.ID, le.ID)
 	_, err = start(loop)
-	want("start with a for_each calling a body", err, http.StatusUnprocessableEntity, "for-each bodies are not runnable yet")
+	want("start with a for_each calling a body", err, http.StatusOK, "")
 
 	// Deleting a for-each, and its body, keeps the run history of its
 	// workflow: workflow_run_steps name step ids but hold no foreign key to

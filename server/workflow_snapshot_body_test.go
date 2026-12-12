@@ -50,8 +50,8 @@ func TestSnapshotNestsBodies(t *testing.T) {
 	if got := names(snap.Steps); got != "Top,Each,After" {
 		t.Fatalf("top-level steps = %s, want Top,Each,After", got)
 	}
-	if !snap.HasBody {
-		t.Error("HasBody is false with body steps")
+	if len(snap.Unplaced) != 0 {
+		t.Errorf("unplaced body steps %v", snap.Unplaced)
 	}
 	if len(snap.Links) != 2 || snap.Links[0].FromStepID != uuidString(top) || snap.Links[1].FromStepID != uuidString(each) {
 		t.Errorf("top-level links = %+v, want Top>Each then Each>After", snap.Links)
@@ -97,7 +97,7 @@ func TestSnapshotNestsBodies(t *testing.T) {
 	}
 	// A for-each with no body steps has no body.
 	plain := snapshotOf(w, workflowGraph{Steps: []stepRow{step(each, "Each", 0, kindForEach, none)}})
-	if plain.Steps[0].Body != nil || plain.HasBody {
+	if plain.Steps[0].Body != nil || len(plain.Unplaced) != 0 {
 		t.Errorf("a for-each with no body: %+v", plain)
 	}
 	if raw, _ := json.Marshal(plain); strings.Contains(string(raw), `"body"`) {
@@ -138,7 +138,7 @@ func TestOldSnapshotStillReads(t *testing.T) {
 		`"links":[{"from_step_id":"11111111-1111-4111-8111-111111111111","answer_id":"33333333-3333-4333-8333-333333333333","to_step_id":"22222222-2222-4222-8222-222222222222"},{"from_step_id":"22222222-2222-4222-8222-222222222222"}]}`
 	d := runDetailOut(runRow{Run: sqlc.WorkflowRun{Snapshot: []byte(stored)}})
 	s := d.Snapshot
-	if s.Name != "Old" || len(s.Inputs) != 1 || len(s.Steps) != 2 || len(s.Links) != 2 || s.HasBody {
+	if s.Name != "Old" || len(s.Inputs) != 1 || len(s.Steps) != 2 || len(s.Links) != 2 || len(s.Unplaced) != 0 {
 		t.Fatalf("old snapshot = %+v", s)
 	}
 	if s.Steps[0].Name != "Code" || s.Steps[0].Kind != "" || len(s.Steps[0].Answers) != 1 || s.Steps[1].Name != "Review" {
@@ -162,5 +162,44 @@ func TestOldSnapshotStillReads(t *testing.T) {
 	// The start check over it is what it was: nothing blocks.
 	if bl := blockingWarnings(snapshotWarnings(s)); len(bl) != 0 {
 		t.Errorf("blocking warnings over the old snapshot = %+v", bl)
+	}
+}
+
+// IMM-3220 (the IMM-3219 review): a workflow with no body snapshots exactly as
+// before bodies, byte for byte: no body key, top-level steps and links as they
+// were. The golden JSON pins it.
+func TestNoBodySnapshotGoldenJSON(t *testing.T) {
+	t.Parallel()
+	id := func(s string) pgtype.UUID { u, _ := parseUUID(s); return u }
+	wid, code, each, review, ok, callee := id("8b0c6c55-6e0f-4b8e-9a52-1f1e0f1c2d3e"), id("11111111-1111-4111-8111-111111111111"),
+		id("22222222-2222-4222-8222-222222222222"), id("44444444-4444-4444-8444-444444444444"), id("33333333-3333-4333-8333-333333333333"), id("55555555-5555-4555-8555-555555555555")
+	w := sqlc.Workflow{ID: wid, Name: "Golden", Description: "no bodies", Inputs: []byte(`[{"name":"repo","label":"Repo","required":true}]`)}
+	g := workflowGraph{
+		Steps: []stepRow{
+			{WorkflowStep: sqlc.WorkflowStep{ID: code, WorkflowID: wid, Name: "Code", Prompt: "code {{repo}}", Position: 0, Kind: kindPrompt, InputMap: []byte(`{}`), Concurrency: 1},
+				Answers: []sqlc.WorkflowStepAnswer{{ID: ok, StepID: code, Label: "ok"}}},
+			{WorkflowStep: sqlc.WorkflowStep{ID: each, WorkflowID: wid, Name: "Each", Position: 1, Kind: kindForEach, CallWorkflowID: callee,
+				InputMap: []byte(`{"q":"{{item}}"}`), ListPath: "steps.code.output.ids", Concurrency: 2}},
+			{WorkflowStep: sqlc.WorkflowStep{ID: review, WorkflowID: wid, Name: "Review", Prompt: "review", Position: 2, Kind: kindPrompt, InputMap: []byte(`{}`), Concurrency: 1}},
+		},
+		Links: []sqlc.WorkflowStepLink{
+			{ID: id("66666666-6666-4666-8666-666666666666"), FromStepID: review},
+			{ID: id("77777777-7777-4777-8777-777777777777"), FromStepID: each, ToStepID: review},
+			{ID: id("88888888-8888-4888-8888-888888888888"), FromStepID: code, AnswerID: ok, ToStepID: each},
+		},
+	}
+	raw, err := json.Marshal(snapshotOf(w, g))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const golden = `{"workflow_id":"8b0c6c55-6e0f-4b8e-9a52-1f1e0f1c2d3e","name":"Golden","description":"no bodies","inputs":[{"name":"repo","label":"Repo","required":true,"description":""}],"steps":[` +
+		`{"id":"11111111-1111-4111-8111-111111111111","name":"Code","prompt":"code {{repo}}","skill":"","profile":"","position":0,"answers":[{"id":"33333333-3333-4333-8333-333333333333","label":"ok","condition":""}],"kind":"prompt"},` +
+		`{"id":"22222222-2222-4222-8222-222222222222","name":"Each","prompt":"","skill":"","profile":"","position":1,"answers":[],"kind":"for_each","call_workflow_id":"55555555-5555-4555-8555-555555555555","input_map":{"q":"{{item}}"},"list_path":"steps.code.output.ids","concurrency":2},` +
+		`{"id":"44444444-4444-4444-8444-444444444444","name":"Review","prompt":"review","skill":"","profile":"","position":2,"answers":[],"kind":"prompt"}],` +
+		`"links":[{"from_step_id":"44444444-4444-4444-8444-444444444444"},` +
+		`{"from_step_id":"11111111-1111-4111-8111-111111111111","answer_id":"33333333-3333-4333-8333-333333333333","to_step_id":"22222222-2222-4222-8222-222222222222"},` +
+		`{"from_step_id":"22222222-2222-4222-8222-222222222222","to_step_id":"44444444-4444-4444-8444-444444444444"}]}`
+	if string(raw) != golden {
+		t.Errorf("snapshot JSON changed:\n got %s\nwant %s", raw, golden)
 	}
 }

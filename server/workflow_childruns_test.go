@@ -50,7 +50,7 @@ func (m *memEngineStore) InsertChildWorkflowRun(_ context.Context, a sqlc.Insert
 	}
 	r := &sqlc.WorkflowRun{ID: a.ID, ProjectID: p.ProjectID, WorkflowID: a.WorkflowID, WorkflowName: a.WorkflowName, Status: RunPending,
 		Inputs: a.Inputs, Snapshot: a.Snapshot, StartedBy: p.StartedBy, ParentRunID: p.ID, ParentStepExecutionID: a.ParentStepExecutionID,
-		RootRunID: root, Depth: p.Depth + 1, ItemIndex: a.ItemIndex}
+		RootRunID: root, Depth: p.Depth + 1, ItemIndex: a.ItemIndex, Item: a.Item}
 	m.runs[a.ID] = r
 	return *r, nil
 }

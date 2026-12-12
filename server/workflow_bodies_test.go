@@ -278,30 +278,38 @@ func TestValidateGraphStartsAtTheFirstTopLevelStep(t *testing.T) {
 	}
 }
 
-func TestStartRefusesAWorkflowWithABody(t *testing.T) {
+// IMM-3220: a workflow with a body runs; only body steps the snapshot cannot
+// place (a parent cycle, refused on write) refuse the start, never silently.
+func TestStartRefusesOnlyUnplacedBodySteps(t *testing.T) {
 	each, _ := newUUID()
 	body, _ := newUUID()
-	plain := snapshotOf(sqlcWorkflowNamed("w"), workflowGraph{Steps: []stepRow{stepRowOf(each, pgtype.UUID{}, kindForEach)}})
-	if err := errBodiesNotRunnable(plain); err != nil {
-		t.Fatalf("a workflow with no body is refused: %v", err)
-	}
 	withBody := snapshotOf(sqlcWorkflowNamed("w"), workflowGraph{Steps: []stepRow{stepRowOf(each, pgtype.UUID{}, kindForEach), stepRowOf(body, each, kindPrompt)}})
-	err := errBodiesNotRunnable(withBody)
-	if err == nil || !strings.Contains(err.Error(), "for-each bodies are not runnable yet") {
-		t.Fatalf("a workflow with a body: %v, want the 422", err)
+	if err := errUnplacedSteps(withBody); err != nil {
+		t.Fatalf("a workflow with a body is refused: %v", err)
+	}
+	// Two for-eachs that are each other's parent reach no top level.
+	a, _ := newUUID()
+	b, _ := newUUID()
+	cycle := snapshotOf(sqlcWorkflowNamed("w"), workflowGraph{Steps: []stepRow{stepRowOf(each, pgtype.UUID{}, kindForEach), stepRowOf(a, b, kindForEach), stepRowOf(b, a, kindForEach)}})
+	if len(cycle.Steps) != 1 || len(cycle.Unplaced) != 2 {
+		t.Fatalf("cycle snapshot: %d top steps, unplaced %v", len(cycle.Steps), cycle.Unplaced)
+	}
+	err := errUnplacedSteps(cycle)
+	if err == nil || !strings.Contains(err.Error(), "2 body step(s)") {
+		t.Fatalf("a parent cycle: %v, want the 422", err)
 	}
 	if code := err.(interface{ GetStatus() int }).GetStatus(); code != http.StatusUnprocessableEntity {
 		t.Errorf("status = %d, want 422", code)
 	}
-	// A called workflow with a body refuses the run too.
-	plain.Called = map[string]WorkflowRunSnapshot{"x": withBody}
-	if errBodiesNotRunnable(plain) == nil {
-		t.Error("a run whose callee has a body is not refused")
+	// A called workflow with one refuses the run too.
+	withBody.Called = map[string]WorkflowRunSnapshot{"x": cycle}
+	if errUnplacedSteps(withBody) == nil {
+		t.Error("a run whose callee has unplaced steps is not refused")
 	}
-	// The flag is not part of the stored snapshot.
-	b, _ := json.Marshal(withBody)
-	if strings.Contains(strings.ToLower(string(b)), "hasbody") {
-		t.Errorf("the snapshot JSON carries the body flag: %s", b)
+	// The list is not part of the stored snapshot.
+	raw, _ := json.Marshal(cycle)
+	if strings.Contains(strings.ToLower(string(raw)), "unplaced") {
+		t.Errorf("the snapshot JSON carries the unplaced steps: %s", raw)
 	}
 }
 

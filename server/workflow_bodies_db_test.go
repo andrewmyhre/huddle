@@ -227,7 +227,9 @@ func TestWorkflowBodiesOverPostgres(t *testing.T) {
 	_, err = patch(flow, top.ID, moveTo(each.ID))
 	want("grouped step into a body", err, http.StatusUnprocessableEntity, "one scope")
 
-	// A run of a workflow with a body is refused, and so is one calling it.
+	// A body is runnable since IMM-3220, but this workflow's Inner is a
+	// for-each with neither body nor callee: a run of it is refused for that
+	// (empty_body), and so is one calling it.
 	var n0 int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM workflow_runs WHERE project_id = $1`, project).Scan(&n0); err != nil {
 		t.Fatal(err)
@@ -238,7 +240,7 @@ func TestWorkflowBodiesOverPostgres(t *testing.T) {
 		_, err := runs.Start(sctx, in)
 		return err
 	}
-	want("start with a body", start(flow), http.StatusUnprocessableEntity, "for-each bodies are not runnable yet")
+	want("start with a body", start(flow), http.StatusUnprocessableEntity, "empty_body")
 	outer := mkFlow("calls bodies")
 	sub := mk(outer, "Sub", kindSubWorkflow, "")
 	if _, err := patch(outer, sub.ID, func(in *PatchWorkflowStepInput) {
@@ -246,7 +248,7 @@ func TestWorkflowBodiesOverPostgres(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	want("start calling a body", start(outer), http.StatusUnprocessableEntity, "for-each bodies are not runnable yet")
+	want("start calling a body", start(outer), http.StatusUnprocessableEntity, "empty_body")
 	var n1 int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM workflow_runs WHERE project_id = $1`, project).Scan(&n1); err != nil {
 		t.Fatal(err)

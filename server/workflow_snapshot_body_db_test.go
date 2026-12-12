@@ -72,7 +72,7 @@ func TestSnapshotBodiesOverPostgres(t *testing.T) {
 	flow, deepCallee, eachCallee, further := mkFlow("snap bodies"), mkFlow("deep callee"), mkFlow("each callee"), mkFlow("further")
 	mk(further, "F", "", "", "")
 	mk(deepCallee, "D", "", "", "")
-	// The deep callee calls on in turn, so the walk follows a callee's calls.
+	// The each callee calls on in turn, so the walk follows a callee's calls.
 	mk(eachCallee, "Again", kindSubWorkflow, "", further)
 	each := mk(flow, "Each", kindForEach, "", "")
 	plan := mk(flow, "Plan", "", each.ID, "")
@@ -92,7 +92,7 @@ func TestSnapshotBodiesOverPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !snap.HasBody || len(snap.Steps) != 2 || snap.Steps[0].ID != each.ID || snap.Steps[1].ID != after.ID {
+	if len(snap.Unplaced) != 0 || len(snap.Steps) != 2 || snap.Steps[0].ID != each.ID || snap.Steps[1].ID != after.ID {
 		t.Fatalf("top-level steps = %+v, want Each and After", snap.Steps)
 	}
 	if len(snap.Links) != 1 || snap.Links[0].FromStepID != each.ID {
@@ -117,8 +117,8 @@ func TestSnapshotBodiesOverPostgres(t *testing.T) {
 	if len(snap.Called) != 3 {
 		t.Errorf("called map has %d entries, want 3", len(snap.Called))
 	}
-	// The refusal of IMM-3217 still holds, whatever the snapshot now carries.
-	if errBodiesNotRunnable(snap) == nil {
-		t.Error("a snapshot with bodies is not refused")
+	// Every body step is placed, so the start does not refuse it (IMM-3220).
+	if err := errUnplacedSteps(snap); err != nil {
+		t.Errorf("a snapshot with bodies is refused: %v", err)
 	}
 }
