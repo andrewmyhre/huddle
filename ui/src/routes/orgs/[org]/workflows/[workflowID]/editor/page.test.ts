@@ -2709,7 +2709,7 @@ describe('workflow editor page: Run and Stop (IMM-3212)', () => {
 		expect(tools().queryByRole('button', { name: 'Stop run' })).toBeNull();
 	});
 
-	it('says a workflow with a for-each body cannot run yet, in the server’s words (IMM-3226)', async () => {
+	it('starts a workflow with a for-each body, its snapshot holding the body (IMM-3229; refused before IMM-3220)', async () => {
 		const items = { name: 'items', label: 'Items', type: 'text_list', description: '' } as const;
 		const server = setup(
 			[
@@ -2721,10 +2721,11 @@ describe('workflow editor page: Run and Stop (IMM-3212)', () => {
 		);
 		render(Page);
 		await startRun();
-		const alert = await within(screen.getByRole('alertdialog')).findByRole('alert');
-		expect(alert.textContent).toContain('for-each bodies are not runnable yet (the workflow, or one it calls, has a for_each with body steps)');
+		await waitFor(() => expect(tools().getByRole('button', { name: 'Stop run' })).toBeTruthy());
 		expect(server.calls.filter((c) => c[0] === 'run-start')).toHaveLength(1);
-		expect(tools().queryByRole('button', { name: 'Stop run' })).toBeNull();
+		const run = await server.runs.get(server.runIds()[0]);
+		expect(run.snapshot?.steps?.map((s) => s.id)).toEqual(['a', 'fe']);
+		expect(run.snapshot?.steps?.[1].body?.steps?.map((s) => s.id)).toEqual(['b']);
 	});
 
 	it('Stop asks first, cancels the run and turns back into Run', async () => {
@@ -2933,7 +2934,177 @@ describe('workflow editor page: the run on the graph (IMM-3213)', () => {
 		await waitFor(() => expect(screen.getByTestId('frame-run').textContent).toContain('1 of 2 items done'), { timeout: 5000 });
 		expect(within(bar()).queryByRole('note')).toBeNull();
 		expect(within(screen.getByTestId('foreach-body-flow')).getByTestId('call-card')).toBeTruthy();
+		// IMM-3229: the strip, on the running item by default, and the call card shows that item's run of the callee.
+		const pills = within(screen.getByRole('listbox', { name: 'Items of For each Items' })).getAllByRole('option');
+		expect(pills.map((p) => p.getAttribute('aria-selected'))).toEqual(['false', 'true']);
+		expect(screen.getByTestId('call-run').textContent).toContain('Item 2: running');
+		expect(within(screen.getByTestId('call-run')).getByRole('link', { name: 'Open run of item 2' }).getAttribute('href')).toContain('run=child-1');
+		await fireEvent.click(pills[0]);
+		expect(screen.getByTestId('call-run').textContent).toContain('Item 1: done');
+		expect(within(screen.getByTestId('call-run')).getByRole('link', { name: 'Open run of item 1' }).getAttribute('href')).toContain('run=child-0');
 	}, 10000);
+
+	describe('a for-each with a body (IMM-3229)', () => {
+		/** Plan lists items; for each, Build then Check (a gate when it runs). */
+		function bodied() {
+			const items = { name: 'items', label: 'Items', type: 'text_list', description: '' } as const;
+			const server = workflowStepsServer(
+				[
+					step('a', 'Plan', 0, { prompt: 'Fix {{issue}}', output_fields: [items] } as Partial<WorkflowStep>),
+					step('fe', 'Each issue', 1, { kind: 'for_each', prompt: '', list_path: 'steps.plan.output.items', concurrency: 2, call_workflow_id: null, input_map: {} } as Partial<WorkflowStep>),
+					step('b', 'Build', 2, { prompt: 'Build {{item}}', parent_step_id: 'fe' } as Partial<WorkflowStep>),
+					step('c', 'Check', 3, { prompt: 'Is it right?', parent_step_id: 'fe' } as Partial<WorkflowStep>)
+				],
+				[link('l1', 'a', 'fe'), link('l2', 'b', 'c')],
+				[],
+				{ workflow: declared }
+			);
+			stepsMock.mockReturnValue(server.steps);
+			linksMock.mockReturnValue(server.links);
+			groupsMock.mockReturnValue(server.groups);
+			registryMock.mockReturnValue(server.workflow);
+			const get = vi.fn(server.runs.get);
+			vi.mocked(workflowRunsRegistry).mockReturnValue({ ...server.runs, get });
+			return { server, get };
+		}
+		const strip = () => screen.getByRole('listbox', { name: 'Items of Each issue' });
+		const pills = () => within(strip()).getAllByRole('option');
+
+		it('shows the items, draws the body from the selected item’s run, switches on a pick, and answers a gate in the body', async () => {
+			const { server, get } = bodied();
+			render(Page);
+			await startRun();
+			const id = server.runIds()[0];
+			// The engine starts the for-each: item 1 done, item 2 building.
+			const k0 = server.startItemRun(id, { execution: 'x1', forEachStepID: 'fe', index: 0, item: 'alpha', status: 'finished' });
+			const k1 = server.startItemRun(id, { execution: 'x1', forEachStepID: 'fe', index: 1, item: 'beta' });
+			server.advanceRun(k0, { status: 'finished', steps: [exec('y0', 'b', 0, 'finished', { output: { answer: 'Any', output: { built: 'alpha' } } }), exec('y1', 'c', 1, 'finished')] as never });
+			server.advanceRun(k1, { status: 'running', steps: [exec('z0', 'b', 0, 'running', { session_id: 'sess-b', started_at: new Date().toISOString() })] as never });
+			server.advanceRun(id, { status: 'running', steps: [exec('x0', 'a', 0, 'finished'), { ...exec('x1', 'fe', 1, 'running'), step_kind: 'for_each' }] as never });
+
+			// The running item is selected, and the body's cards are its run's.
+			await waitFor(() => expect(pills()).toHaveLength(2), { timeout: 5000 });
+			expect(pills().map((p) => p.getAttribute('aria-label'))).toEqual(['Item 1, done: alpha', 'Item 2, running: beta']);
+			expect(pills().map((p) => p.getAttribute('aria-selected'))).toEqual(['false', 'true']);
+			await waitFor(() => expect(cardOf('Build').dataset.runState).toBe('running'), { timeout: 5000 });
+			expect(cardOf('Check').dataset.runState).toBe('pending');
+			expect(within(bar()).queryByRole('note')).toBeNull();
+			expect(get.mock.calls.some((c) => c[0] === k1)).toBe(true);
+			expect(get.mock.calls.some((c) => c[0] === k0)).toBe(false);
+
+			// The body step's hover menu is its item run's, with its agent stream.
+			await fireEvent.pointerEnter(cardOf('Build').parentElement!, { pointerType: 'mouse' });
+			const menu = screen.getByRole('region', { name: 'Run details for Build' });
+			expect(within(menu).getByTestId('run-step-state').textContent).toBe('Running');
+			expect(within(menu).getByRole('button', { name: 'Open agent stream' })).toBeTruthy();
+			await fireEvent.pointerLeave(cardOf('Build').parentElement!, { pointerType: 'mouse' });
+
+			// Picking item 1 reads its run and shows it.
+			await fireEvent.click(pills()[0]);
+			await waitFor(() => expect(cardOf('Check').dataset.runState).toBe('finished'));
+			expect(cardOf('Build').dataset.runState).toBe('finished');
+			expect(get.mock.calls.some((c) => c[0] === k0)).toBe(true);
+			await fireEvent.pointerEnter(cardOf('Build').parentElement!, { pointerType: 'mouse' });
+			expect(within(screen.getByRole('region', { name: 'Run details for Build' })).getByTestId('run-step-output').textContent).toContain('"built": "alpha"');
+			await fireEvent.pointerLeave(cardOf('Build').parentElement!, { pointerType: 'mouse' });
+
+			// The keyboard moves back to item 2, whose Check now waits as a gate.
+			const answers = [{ id: 'approve', label: 'Approve' }, { id: 'reject', label: 'Reject' }];
+			const child = await server.runs.get(k1);
+			const snap = child.snapshot!;
+			server.advanceRun(k1, {
+				status: 'waiting',
+				snapshot: { ...snap, steps: snap.steps!.map((s) => (s.id === 'c' ? { ...s, answers } : s)) } as never,
+				steps: [exec('z0', 'b', 0, 'finished'), exec('g1', 'c', 1, 'waiting', { step_kind: 'approval', request: { message: 'Is beta right?' } })] as never
+			});
+			server.advanceRun(id, { status: 'running' });
+			pills()[0].focus();
+			await fireEvent.keyDown(pills()[0], { key: 'ArrowRight' });
+			await waitFor(() => expect(pills()[1].getAttribute('aria-selected')).toBe('true'));
+			expect(document.activeElement).toBe(pills()[1]);
+			await waitFor(() => expect(cardOf('Check').dataset.runState).toBe('waiting'), { timeout: 5000 });
+
+			// Answered on the item's run, from the body step's hover menu.
+			await fireEvent.pointerEnter(cardOf('Check').parentElement!, { pointerType: 'mouse' });
+			const gate = screen.getByRole('region', { name: 'Run details for Check' });
+			expect(within(gate).getByTestId('gate-message').textContent).toBe('Is beta right?');
+			await fireEvent.click(within(gate).getByRole('button', { name: 'Approve' }));
+			await waitFor(() => expect(cardOf('Check').dataset.runState).toBe('finished'));
+			expect(server.calls.filter((c) => c[0] === 'run-answer')).toEqual([['run-answer', k1, 'g1', { answer_id: 'approve', output: {} }]]);
+		}, 30000);
+
+		/** A run started, its for-each with item 1 done and item 2 running, item 2 shown. */
+		async function twoItems() {
+			const b = bodied();
+			render(Page);
+			await startRun();
+			const id = b.server.runIds()[0];
+			const k0 = b.server.startItemRun(id, { execution: 'x1', forEachStepID: 'fe', index: 0, item: 'alpha', status: 'finished' });
+			const k1 = b.server.startItemRun(id, { execution: 'x1', forEachStepID: 'fe', index: 1, item: 'beta' });
+			b.server.advanceRun(k0, { status: 'finished', steps: [exec('y0', 'b', 0, 'finished'), exec('y1', 'c', 1, 'finished')] as never });
+			b.server.advanceRun(k1, { status: 'running', steps: [exec('z0', 'b', 0, 'running', { started_at: new Date().toISOString() })] as never });
+			b.server.advanceRun(id, { status: 'running', steps: [exec('x0', 'a', 0, 'finished'), { ...exec('x1', 'fe', 1, 'running'), step_kind: 'for_each' }] as never });
+			await waitFor(() => expect(pills()).toHaveLength(2), { timeout: 5000 });
+			return { ...b, id, k0, k1 };
+		}
+
+		it('says Already answered when a gate in an item’s run was answered first (409), and reads that run again', async () => {
+			const { server, id, k1 } = await twoItems();
+			await waitFor(() => expect(cardOf('Build').dataset.runState).toBe('running'), { timeout: 5000 });
+			const answers = [{ id: 'approve', label: 'Approve' }, { id: 'reject', label: 'Reject' }];
+			const snap = (await server.runs.get(k1)).snapshot!;
+			server.advanceRun(k1, {
+				status: 'waiting',
+				snapshot: { ...snap, steps: snap.steps!.map((s) => (s.id === 'c' ? { ...s, answers } : s)) } as never,
+				steps: [exec('z0', 'b', 0, 'finished'), exec('g1', 'c', 1, 'waiting', { step_kind: 'approval', request: { message: 'Is beta right?' } })] as never
+			});
+			server.advanceRun(id, { status: 'running' });
+			await waitFor(() => expect(cardOf('Check').dataset.runState).toBe('waiting'), { timeout: 5000 });
+			await fireEvent.pointerEnter(cardOf('Check').parentElement!, { pointerType: 'mouse' });
+			const gate = screen.getByRole('region', { name: 'Run details for Check' });
+			// Someone else answers it first.
+			await server.runs.answerGate(k1, 'g1', { answer_id: 'reject' });
+			await fireEvent.click(within(gate).getByRole('button', { name: 'Approve' }));
+			await waitFor(() => expect(screen.getByRole('region', { name: 'Run details for Check' }).textContent).toContain('Already answered.'));
+			expect(cardOf('Check').dataset.runState).toBe('finished');
+		}, 15000);
+
+		it('stops reading the item’s run on Back to editing', async () => {
+			const { get, k1 } = await twoItems();
+			await waitFor(() => expect(cardOf('Build').dataset.runState).toBe('running'), { timeout: 5000 });
+			await fireEvent.click(within(bar()).getByRole('button', { name: 'Back to editing' }));
+			const reads = () => get.mock.calls.filter((c) => c[0] === k1).length;
+			const before = reads();
+			await new Promise((r) => setTimeout(r, 3500));
+			expect(reads()).toBe(before);
+		}, 15000);
+
+		it('notes on the for-each an item’s run it cannot read (403), and stops reading it', async () => {
+			const b = bodied();
+			const k1Get = vi.fn(b.server.runs.get);
+			render(Page);
+			await startRun();
+			const id = b.server.runIds()[0];
+			const k1 = b.server.startItemRun(id, { execution: 'x1', forEachStepID: 'fe', index: 1, item: 'beta' });
+			vi.mocked(workflowRunsRegistry).mockReturnValue({
+				...b.server.runs,
+				get: vi.fn(async (runID: string) => {
+					if (runID !== k1) return b.get(runID);
+					await k1Get(runID);
+					throw new ApiError(403, 'GET x');
+				})
+			});
+			b.server.advanceRun(id, { status: 'running', steps: [exec('x0', 'a', 0, 'finished'), { ...exec('x1', 'fe', 1, 'running'), step_kind: 'for_each' }] as never });
+			const note = await screen.findByTestId('child-run-error', {}, { timeout: 5000 });
+			expect(note.textContent).toContain("Couldn't read item 2's run.");
+			expect(within(screen.getByTestId('foreach-body-flow')).getByTestId('child-run-error')).toBe(note);
+			// The top run's next read keeps it.
+			const top = b.get.mock.calls.filter((c) => c[0] === id).length;
+			await waitFor(() => expect(b.get.mock.calls.filter((c) => c[0] === id).length).toBeGreaterThan(top), { timeout: 5000 });
+			expect(screen.getByTestId('child-run-error')).toBe(note);
+			expect(k1Get).toHaveBeenCalledTimes(1);
+		}, 15000);
+	});
 
 	describe('a waiting gate', () => {
 		/** Plan waits as a gate with Approve and Reject (the editor shows a prompt card for its id). */
@@ -3077,6 +3248,52 @@ describe('workflow editor page: the agent stream popout (IMM-3214)', () => {
 		await fireEvent.click(button);
 		return button;
 	}
+
+	it('opens a body step’s stream from its item’s run, and keeps it while the highlight follows the item (IMM-3229)', async () => {
+		const items = { name: 'items', label: 'Items', type: 'text_list', description: '' } as const;
+		const server = workflowStepsServer(
+			[
+				step('a', 'Plan', 0, { prompt: 'Fix {{issue}}', output_fields: [items] } as Partial<WorkflowStep>),
+				step('fe', 'Each issue', 1, { kind: 'for_each', prompt: '', list_path: 'steps.plan.output.items', concurrency: 2, call_workflow_id: null, input_map: {} } as Partial<WorkflowStep>),
+				step('b', 'Build', 2, { prompt: 'Build {{item}}', parent_step_id: 'fe' } as Partial<WorkflowStep>)
+			],
+			[link('l1', 'a', 'fe')],
+			[],
+			{ workflow: declared }
+		);
+		stepsMock.mockReturnValue(server.steps);
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		registryMock.mockReturnValue(server.workflow);
+		vi.mocked(workflowRunsRegistry).mockReturnValue(server.runs);
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Run workflow' }));
+		await fireEvent.input(await within(await screen.findByRole('alertdialog')).findByLabelText(/Issue/), { target: { value: 'IMM-1' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Start run' }));
+		await waitFor(() => expect(tools().getByRole('button', { name: 'Stop run' })).toBeTruthy());
+		const id = server.runIds()[0];
+		const k0 = server.startItemRun(id, { execution: 'x1', forEachStepID: 'fe', index: 0, item: 'alpha', status: 'finished' });
+		const k1 = server.startItemRun(id, { execution: 'x1', forEachStepID: 'fe', index: 1, item: 'beta' });
+		server.advanceRun(k0, { status: 'finished', steps: [exec('y0', 'b', 0, 'finished', { session_id: 'sess-a' })] as never });
+		server.advanceRun(k1, { status: 'running', steps: [exec('z0', 'b', 0, 'running', { session_id: 'sess-b', started_at: new Date().toISOString() })] as never });
+		server.advanceRun(id, { status: 'running', steps: [exec('x0', 'a', 0, 'finished', { session_id: 'sess-1' }), { ...exec('x1', 'fe', 1, 'running'), step_kind: 'for_each' }] as never });
+		await waitFor(() => expect(cardOf('Build').dataset.runState).toBe('running'), { timeout: 5000 });
+
+		await openFrom('Build');
+		expect(panel()!.dataset.sessionId).toBe('sess-b');
+		expect(cardOf('Build').hasAttribute('data-streaming')).toBe(true);
+
+		// Item 1's Build is another execution: the popout keeps item 2's session and the highlight goes off.
+		const pills = () => within(screen.getByRole('listbox', { name: 'Items of Each issue' })).getAllByRole('option');
+		await fireEvent.click(pills()[0]);
+		await waitFor(() => expect(cardOf('Build').dataset.runState).toBe('finished'), { timeout: 5000 });
+		expect(panel()!.dataset.sessionId).toBe('sess-b');
+		expect(cardOf('Build').hasAttribute('data-streaming')).toBe(false);
+		// Back on item 2, it is highlighted again.
+		await fireEvent.click(pills()[1]);
+		await waitFor(() => expect(cardOf('Build').dataset.runState).toBe('running'), { timeout: 5000 });
+		expect(cardOf('Build').hasAttribute('data-streaming')).toBe(true);
+	}, 20000);
 
 	it('opens over the graph, switches to another step, stays across Back to editing and Show run, and closes', async () => {
 		await running();

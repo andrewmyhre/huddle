@@ -62,6 +62,8 @@ export interface ItemView {
 	/** Absent for an item that was skipped (it never started a run). */
 	runID?: string;
 	status: string;
+	/** IMM-3229: the item a body's child run is for, as the run's `children` carry it (cut to 500 characters). */
+	item?: string;
 }
 
 export interface ItemsView {
@@ -141,13 +143,14 @@ type ItemOut = { index?: number; run_id?: string; status?: string };
 /** The items of a for-each step, from the run's children of its latest execution and the step's own output (the output also has the skipped items). */
 export function deriveItems(last: WorkflowRunStep, children: NonNullable<WorkflowRunDetail['children']>): ItemsView {
 	const byIndex = new Map<number, ItemView>();
-	for (const c of children.filter((c) => c.parent_step_execution_id === last.id)) byIndex.set(c.item_index, { index: c.item_index, runID: c.id, status: c.status });
+	for (const c of children.filter((c) => c.parent_step_execution_id === last.id)) byIndex.set(c.item_index, { index: c.item_index, runID: c.id, status: c.status, ...(c.item !== undefined ? { item: c.item } : {}) });
 	// The stored output is exactly {answer, output: {items, count, ...}}.
 	const inner = (last.output as { output?: { items?: ItemOut[]; count?: number } } | null | undefined)?.output;
 	const stored = Array.isArray(inner?.items) ? inner.items : [];
 	for (const it of stored) {
 		if (typeof it.index !== 'number') continue;
-		byIndex.set(it.index, { index: it.index, runID: it.run_id || byIndex.get(it.index)?.runID, status: it.status ?? byIndex.get(it.index)?.status ?? 'pending' });
+		const known = byIndex.get(it.index);
+		byIndex.set(it.index, { index: it.index, runID: it.run_id || known?.runID, status: it.status ?? known?.status ?? 'pending', ...(known?.item !== undefined ? { item: known.item } : {}) });
 	}
 	const list = [...byIndex.values()].sort((a, b) => a.index - b.index);
 	const n = (f: (s: string) => boolean) => list.filter((i) => f(i.status)).length;

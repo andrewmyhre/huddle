@@ -9,7 +9,20 @@
 	 * is open in the popout, whose card is highlighted. `menu` gets a `close` that closes the card's menu. IMM-3238:
 	 * `answerOf`, a named outcome's server answer id, so the route a run took is found by the execution's `answer_id`.
 	 */
-	export type GraphRun = { graph: RunGraph; now: number; menu: Snippet<[Step, CardRun, () => void]>; runHref?: (runID: string) => string; streaming?: string; answerOf?: (outcomeId: string) => string | undefined };
+	export type GraphRun = {
+		graph: RunGraph;
+		now: number;
+		menu: Snippet<[Step, CardRun, () => void]>;
+		runHref?: (runID: string) => string;
+		streaming?: string;
+		/** IMM-3229: the run the open stream's execution is of (CardRun `runID`): a body card is highlighted only on that item. */
+		streamingRun?: string;
+		answerOf?: (outcomeId: string) => string | undefined;
+		/** IMM-3229: a for-each's item picked in its item strip, by the row's selection key (RowRun `key`); no strip when unset. */
+		onitem?: (key: string, index: number) => void;
+		/** IMM-3229: why a child run could not be read, by run id (EditorRunState `childErrors`), noted on its for-each. */
+		childErrors?: Readonly<Record<string, string>>;
+	};
 </script>
 
 <script lang="ts">
@@ -19,6 +32,7 @@
 	import StepCard from './StepCard.svelte';
 	import WorkflowStepCard from './WorkflowStepCard.svelte';
 	import ForEachBody, { type ForEachCalls } from './ForEachBody.svelte';
+	import ItemStrip from './ItemStrip.svelte';
 	import { targetAt, type Box, type Snapshot } from './dropZones';
 	import { callFormView } from './serverFlow';
 	import { NAMING, type Naming, type Unnamed } from './history';
@@ -585,6 +599,22 @@
 				<!-- IMM-3224: the body as a nested flow; the call form (IMM-3191) shows as its one Workflow card (ADR 0006 3.6). -->
 				<div class="body" data-body={row.id} data-depth={depth + 1} data-testid="foreach-body-flow" style:padding-left={lanePad(bodyLanes.get(row.id)?.left)} style:padding-right={lanePad(bodyLanes.get(row.id)?.right)}>
 					<ol class="flow nested" aria-label="Steps of {fe.name}, run for each item of {listName}">
+						{#if rowRun?.kind === 'foreach' && rowRun.key && rowRun.items && rowRun.items.list.length > 0 && run?.onitem}
+							<!-- IMM-3229: the items, one pill each; the selected item's child run is what the body's cards show. -->
+							{@const key = rowRun.key}
+							{@const pick = run.onitem}
+							<li class="fe-items">
+								<ItemStrip items={rowRun.items.list} selected={rowRun.selected} label="Items of {fe.name}" {phone} onselect={(i) => pick(key, i)} />
+							</li>
+						{/if}
+						{#if rowRun?.kind === 'foreach' && rowRun.selected !== undefined}
+							{@const picked = rowRun.items?.list.find((i) => i.index === rowRun.selected)}
+							{@const why = picked?.runID ? run?.childErrors?.[picked.runID] : undefined}
+							{#if picked && why}
+								<!-- IMM-3229: the selected item's run could not be read, so its cards are not shown. -->
+								<li class="fe-note"><p class="fe-warning" role="alert" data-testid="child-run-error">Couldn't read item {picked.index + 1}'s run. {why}</p></li>
+							{/if}
+						{/if}
 						<li class="start-item" data-testid="flow-node" data-kind="start">
 							<div class="start">Start</div>
 						</li>
@@ -595,8 +625,9 @@
 							{#if !callForm && !readonly}
 								<li class="row drop-empty" data-testid="body-drop" class:over={drag?.target?.kind === 'row' && drag.target.scope === row.id}>Drop steps here</li>
 							{/if}
+							{@const call = rowRun?.kind === 'foreach' ? rowRun.call : undefined}
 							<li class="row call">
-								<ForEachBody rowId={row.id} forEach={view.forEach} {warning} {calls} {readonly} onpick={(next) => onrowchange(row.id, { forEach: view.pick(next) })} />
+								<ForEachBody rowId={row.id} forEach={view.forEach} {warning} {calls} {readonly} run={call ? { index: call.index, status: call.status, href: call.runID ? run?.runHref?.(call.runID) : undefined } : undefined} onpick={(next) => onrowchange(row.id, { forEach: view.pick(next) })} />
 							</li>
 						{/if}
 						{#if !readonly}{@render adds(row.id, fe.name)}{/if}
@@ -664,7 +695,7 @@
 								<!-- IMM-3227: a Workflow step: picker, preview, input mapping and answers. -->
 								<WorkflowStepCard {step} {readonly} {calls} inBody={scope !== null} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} thens={onthen ? thenChoices(flow, step.id) : undefined} ownThens={onthen && canRouteAny(flow, step.id) ? thenChoices(flow, step.id) : undefined} onthen={onthen ? (o, t) => onthen(step.id, o, t) : undefined} />
 							{:else}
-							<StepCard {step} {readonly} run={run?.graph.cards[step.id]} now={run?.now} runMenu={run?.menu} streaming={run?.streaming !== undefined && run.streaming === step.id} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} onforeach={canAddForEach(flow, step.id) ? (fieldId) => onforeach(step.id, fieldId) : undefined} onrepeat={onrepeat && canRepeat(flow, step.id) ? () => onrepeat(step.id) : undefined} repeats={rp !== undefined && repeatLast(row)?.id === step.id} thens={onthen ? thenChoices(flow, step.id) : undefined} ownThens={onthen && canRouteAny(flow, step.id) ? thenChoices(flow, step.id) : undefined} onthen={onthen ? (o, t) => onthen(step.id, o, t) : undefined} />
+							<StepCard {step} {readonly} run={run?.graph.cards[step.id]} now={run?.now} runMenu={run?.menu} streaming={run?.streaming !== undefined && run.streaming === step.id && run.graph.cards[step.id]?.runID === run.streamingRun} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} onforeach={canAddForEach(flow, step.id) ? (fieldId) => onforeach(step.id, fieldId) : undefined} onrepeat={onrepeat && canRepeat(flow, step.id) ? () => onrepeat(step.id) : undefined} repeats={rp !== undefined && repeatLast(row)?.id === step.id} thens={onthen ? thenChoices(flow, step.id) : undefined} ownThens={onthen && canRouteAny(flow, step.id) ? thenChoices(flow, step.id) : undefined} onthen={onthen ? (o, t) => onthen(step.id, o, t) : undefined} />
 							{/if}
 						</div>
 					{/if}
@@ -867,6 +898,15 @@
 	.flow.nested {
 		--gap: 1.75rem;
 		padding: 0;
+	}
+
+	/* IMM-3229: the item strip fills the body's width without widening it, so a long strip scrolls instead. */
+	.fe-items {
+		display: flex;
+		justify-content: center;
+		box-sizing: border-box;
+		width: 0;
+		min-width: 100%;
 	}
 
 	/* IMM-3224: an empty body: where steps are dropped. */
