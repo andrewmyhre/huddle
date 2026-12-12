@@ -208,7 +208,9 @@ func bodyVariables(steps []RunSnapshotStep, into map[string]bool) {
 // variables over the executions b can see, then, in a body's item run, the
 // outer variables its for-each froze. A variable of a body below is a
 // variable with no value here (it is not visible outside its body), so a
-// prompt writes it empty rather than as written.
+// prompt writes it empty rather than as written. So is one of a body this
+// item run is not in (a sibling body's): the for-each froze it as null
+// (freezeVariables), since the item run's snapshot holds only its body.
 func (w *runWalk) variables(b *runBranch) varLookup {
 	own := snapshotVariables(w.snap)
 	input := map[string]bool{}
@@ -252,12 +254,22 @@ func (w *runWalk) freezeVariables(b *runBranch, body []RunSnapshotStep, frozen m
 		return
 	}
 	own := snapshotVariables(w.snap)
+	// The body variables of other bodies: every one under this snapshot less
+	// those the body itself (or a body in it) promotes.
+	below, inBody := map[string]bool{}, map[string]bool{}
+	bodyVariables(w.snap.Steps, below)
+	bodyVariables([]RunSnapshotStep{{Body: &RunSnapshotBody{Steps: body}}}, inBody)
 	vars := w.variables(b)
 	for n := range names {
 		// Only a variable visible here: the snapshot's own, or one frozen
-		// further out. A body's own variable is the body's to resolve.
+		// further out. Any other body's variable (of a sibling body, say) is
+		// frozen as null, so it reads empty in the body as it does here; a
+		// body's own variable still wins there, as its own.
 		if _, mine := own[n]; !mine {
 			if _, outer := w.outer[frozenVarPrefix+n]; !outer {
+				if below[n] && !inBody[n] {
+					frozen[frozenVarPrefix+n] = json.RawMessage("null")
+				}
 				continue
 			}
 		}
@@ -332,8 +344,13 @@ func templateNames(prompt string, inputMap map[string]string, listPath string, s
 
 // ---- the graph check ----
 
-// Kind of GraphWarning for a variable read where its step is not upstream.
-const warnVariableNotUpstream = "variable_not_upstream"
+// Kinds of GraphWarning for variables.
+const (
+	// warnVariableNotUpstream: a variable read where its step is not upstream.
+	warnVariableNotUpstream = "variable_not_upstream"
+	// warnUnknownVariable: a bare name that is neither an input nor a variable.
+	warnUnknownVariable = "unknown_variable"
+)
 
 // variableWarnings are the advice on variables (IMM-3233): a step that reads a
 // variable whose promoting step is not upstream of it (variable_not_upstream;
@@ -341,9 +358,13 @@ const warnVariableNotUpstream = "variable_not_upstream"
 // (body_step_ref; it is always empty there), and a for-each that runs over a
 // variable that is not a list (not_a_list). Upstream is reachability along
 // the links within the promoting step's scope: from it to the reading step,
-// or to the for-each whose body holds the reader. A name that no step
-// promotes is not checked (it may be an input).
-func variableWarnings(steps []graphStep, links []graphLink, sc graphScopes) []GraphWarning {
+// or to the for-each whose body holds the reader. A bare name that no step
+// promotes and inputs does not declare is unknown_variable (a typo, or a
+// variable whose step was deleted or un-promoted): a prompt keeps it as
+// written, a gate shows nothing and a for-each fails. A for-each's bare list path
+// that names an input rather than a variable is not_a_list (an input is
+// text).
+func variableWarnings(steps []graphStep, links []graphLink, sc graphScopes, inputs []WorkflowDeclaredInput) []GraphWarning {
 	type def struct {
 		step  graphStep
 		field OutputField
@@ -356,8 +377,9 @@ func variableWarnings(steps []graphStep, links []graphLink, sc graphScopes) []Gr
 			}
 		}
 	}
-	if len(defs) == 0 {
-		return nil
+	input := map[string]bool{}
+	for _, in := range inputs {
+		input[in.Name] = true
 	}
 	next := map[string][]string{}
 	for _, l := range links {
@@ -387,6 +409,18 @@ func variableWarnings(steps []graphStep, links []graphLink, sc graphScopes) []Gr
 		for _, n := range templateNames(s.Prompt, s.InputMap, s.ListPath, s.ShowOutputs) {
 			d, ok := defs[n]
 			if !ok {
+				isList := s.Kind == kindForEach && strings.TrimSpace(s.ListPath) == n
+				switch {
+				case isList && input[n]:
+					out = append(out, GraphWarning{Kind: warnNotAList, StepID: s.ID,
+						Message: fmt.Sprintf("step %s runs over the input %s, which is text, not a list: run over a list variable or a list field", quote(s.Name), quote(n))})
+				case isList:
+					out = append(out, GraphWarning{Kind: warnUnknownVariable, StepID: s.ID,
+						Message: fmt.Sprintf("step %s runs over %s, but no step promotes a variable named %s, so a run fails the step: it is not a list", quote(s.Name), quote(n), quote(n))})
+				case !input[n]:
+					out = append(out, GraphWarning{Kind: warnUnknownVariable, StepID: s.ID,
+						Message: fmt.Sprintf("step %s uses %s, which is neither an input of the workflow nor a variable a step promotes: a prompt keeps it as written, and anything else reads it as empty", quote(s.Name), quote(n))})
+				}
 				continue
 			}
 			// The reader, or the for-each holding it, in the promoter's scope.

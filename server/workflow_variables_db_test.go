@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -94,5 +95,61 @@ func TestWorkflowVariablesOverPostgres(t *testing.T) {
 	// An unpromoted field on a yielding step passes the CHECK.
 	if _, err := create("Y2", "", each.ID, true, field("y", false)); err != nil {
 		t.Fatalf("a yielding step with a plain field: %v", err)
+	}
+}
+
+// A step PATCH promoting x and a workflow PATCH adding an input x, at once:
+// both take the workflow's row lock and check against what the other
+// committed, so at most one wins and the workflow never holds both.
+func TestWorkflowVariableConcurrentPromoteAndInput(t *testing.T) {
+	t.Parallel()
+	d := newStepDB(t, "wfv-conc")
+	wfAPI := NewWorkflowAPI(d.pool, nil)
+	for round := 0; round < 20; round++ {
+		name := fmt.Sprintf("v%d", round)
+		st, err := d.add("s" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		errs := together(
+			func() error {
+				in := &PatchWorkflowStepInput{OrgID: uuidString(d.org), WorkflowID: uuidString(d.flow), StepID: st.ID}
+				in.Body.OutputFields.Sent, in.Body.OutputFields.Value = true, []OutputField{{Name: name, Label: "X", Type: fieldText, Variable: true}}
+				_, err := d.api.Patch(d.ctx, in)
+				return err
+			},
+			func() error {
+				in := &PatchWorkflowInput{OrgID: uuidString(d.org), WorkflowID: uuidString(d.flow)}
+				in.Body.Inputs.Sent, in.Body.Inputs.Value = true, []WorkflowDeclaredInputIn{{Name: name, Label: "I"}}
+				_, err := wfAPI.Patch(d.ctx, in)
+				return err
+			},
+		)
+		for i, err := range errs {
+			var se interface{ GetStatus() int }
+			if err != nil && (!errors.As(err, &se) || se.GetStatus() != http.StatusUnprocessableEntity) {
+				t.Fatalf("round %d: call %d: %v, want success or a 422", round, i, err)
+			}
+		}
+		w, err := d.q.GetWorkflow(d.ctx, sqlc.GetWorkflowParams{ID: d.flow, OrganizationID: d.org})
+		if err != nil {
+			t.Fatal(err)
+		}
+		hasInput := false
+		for _, in := range inputsOf(w.Inputs) {
+			hasInput = hasInput || in.Name == name
+		}
+		var promoted bool
+		for _, s := range d.list() {
+			for _, f := range s.OutputFields {
+				promoted = promoted || (f.Variable && f.Name == name)
+			}
+		}
+		if hasInput && promoted {
+			t.Fatalf("round %d: the workflow has both an input and a variable named %q", round, name)
+		}
+		if (errs[0] == nil) == (errs[1] == nil) {
+			t.Fatalf("round %d: errors %v, want exactly one refused", round, errs)
+		}
 	}
 }

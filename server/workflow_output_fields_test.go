@@ -219,7 +219,7 @@ func TestTypedGraphWarnings(t *testing.T) {
 		{"the whole output is not checked", each("steps.split.output.issue_ids", map[string]string{"issue": "{{steps.split.output}}"}), ""},
 		{"a free output is not checked", each("steps.free.output.anything", map[string]string{"issue": "{{steps.free.output.x.y}}"}), ""},
 	} {
-		w := validateGraph([]graphStep{split, free, c.step}, nil)
+		w := validateGraph([]graphStep{split, free, c.step}, nil, nil)
 		var got []string
 		for _, x := range w {
 			if x.Kind == warnUnknownField || x.Kind == warnNotAList || x.Kind == warnNoListPath {
@@ -233,7 +233,7 @@ func TestTypedGraphWarnings(t *testing.T) {
 	// Two steps sharing a slug is the ambiguity check's, not a field check.
 	dup := graphStep{ID: "d", Name: "split", OutputFields: allTypes}
 	e := each("steps.split.output.ghost", nil)
-	for _, x := range validateGraph([]graphStep{split, dup, e}, nil) {
+	for _, x := range validateGraph([]graphStep{split, dup, e}, nil, nil) {
 		if x.Kind == warnUnknownField {
 			t.Errorf("an ambiguous slug was field-checked: %+v", x)
 		}

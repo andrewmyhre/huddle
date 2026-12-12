@@ -198,7 +198,7 @@ func TestValidateGraphKinds(t *testing.T) {
 			[]graphLink{{"s", "", "a"}}, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if got := kindsOf(validateGraph(c.steps, c.links)); got != c.want {
+			if got := kindsOf(validateGraph(c.steps, c.links, []WorkflowDeclaredInput{{Name: "x", Label: "X"}})); got != c.want {
 				t.Errorf("warnings = %q, want %q", got, c.want)
 			}
 		})
@@ -244,7 +244,7 @@ func TestValidateGraphParallelAndJoins(t *testing.T) {
 			[]graphLink{{"a", "", "b"}, {"a", "", "c"}, {"b", "", "j"}, {"c", "", "j"}}, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if got := kindsOf(validateGraph(c.steps, c.links)); got != c.want {
+			if got := kindsOf(validateGraph(c.steps, c.links, nil)); got != c.want {
 				t.Errorf("warnings = %q, want %q", got, c.want)
 			}
 		})

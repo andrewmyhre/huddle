@@ -265,14 +265,14 @@ func TestValidateGraphStartsAtTheFirstTopLevelStep(t *testing.T) {
 		{ID: "f", Name: "Each", Kind: kindForEach, ListPath: "steps.top.output.list", CallWorkflow: ""},
 	}
 	links := []graphLink{{From: "t", To: "f"}}
-	for _, w := range validateGraph(steps, links) {
+	for _, w := range validateGraph(steps, links, nil) {
 		if w.Kind == warnUnreachable && (w.StepID == "t" || w.StepID == "f") {
 			t.Errorf("top-level step %s is unreachable: the start is not the first top-level step", w.StepID)
 		}
 	}
 	// With no body steps the start is position 0, as before.
 	flat := []graphStep{{ID: "a", Name: "A"}, {ID: "b", Name: "B"}}
-	ws := validateGraph(flat, nil)
+	ws := validateGraph(flat, nil, nil)
 	if len(ws) != 1 || ws[0].Kind != warnUnreachable || ws[0].StepID != "b" {
 		t.Errorf("flat warnings = %+v, want only B unreachable", ws)
 	}

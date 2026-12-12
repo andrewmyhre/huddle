@@ -101,7 +101,7 @@ func TestValidateGraphScopes(t *testing.T) {
 			[]graphStep{split, each("f", "Each", "", "steps.split.output.names"), called(each("g", "Tags", "f", "item.nope"))}, topLinks, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if got := kindsOf(validateGraph(c.steps, c.links)); got != c.want {
+			if got := kindsOf(validateGraph(c.steps, c.links, nil)); got != c.want {
 				t.Errorf("warnings = %q, want %q", got, c.want)
 			}
 		})
@@ -119,7 +119,7 @@ func TestValidateGraphDeepBody(t *testing.T) {
 	}
 	steps = append(steps, graphStep{ID: "leaf", Name: "Leaf", Parent: "f5"})
 	var deep []string
-	for _, w := range validateGraph(steps, nil) {
+	for _, w := range validateGraph(steps, nil, nil) {
 		switch w.Kind {
 		case warnDeepBody:
 			deep = append(deep, w.StepID)
@@ -132,7 +132,7 @@ func TestValidateGraphDeepBody(t *testing.T) {
 		t.Errorf("deep_body on %v, want f5", deep)
 	}
 	// Four levels are fine.
-	if ws := validateGraph(steps[:4], nil); strings.Contains(kindsOf(ws), warnDeepBody) {
+	if ws := validateGraph(steps[:4], nil, nil); strings.Contains(kindsOf(ws), warnDeepBody) {
 		t.Errorf("four levels warn: %s", kindsOf(ws))
 	}
 }

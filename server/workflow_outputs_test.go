@@ -258,7 +258,7 @@ func TestCallerWarnsWhenTheCalleeNoLongerDeclaresWhatItReads(t *testing.T) {
 		{"a callee with free output is not checked", "{{steps.run_free.output.anything}}", ""},
 	} {
 		var got []string
-		for _, x := range validateGraph([]graphStep{run, runFree, reader(c.tmpl)}, nil) {
+		for _, x := range validateGraph([]graphStep{run, runFree, reader(c.tmpl)}, nil, nil) {
 			if x.Kind == warnUnknownField || x.Kind == warnNotAList {
 				got = append(got, x.Kind)
 			}
@@ -269,7 +269,7 @@ func TestCallerWarnsWhenTheCalleeNoLongerDeclaresWhatItReads(t *testing.T) {
 	}
 	// A list path that now names a text output is no longer a list.
 	each := graphStep{ID: "e", Name: "Each", Kind: kindForEach, CallWorkflow: "w", Callee: &graphCallee{Name: "N", Inputs: []WorkflowDeclaredInput{{Name: "x"}}}, ListPath: "steps.run_build.output.pr_url"}
-	if w := validateGraph([]graphStep{run, each}, nil); !strings.Contains(kindsOf(w), "not_a_list") {
+	if w := validateGraph([]graphStep{run, each}, nil, nil); !strings.Contains(kindsOf(w), "not_a_list") {
 		t.Errorf("a text callee output as a for-each list: %s", kindsOf(w))
 	}
 	// The snapshot's check sees the same, through the called map.

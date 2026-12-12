@@ -354,6 +354,35 @@ func TestVariableBodyScope(t *testing.T) {
 	}
 }
 
+// A body step reading a variable a sibling body promotes reads it empty, as
+// the top level does, rather than keeping {{inner}} as written.
+func TestVariableSiblingBodyIsEmpty(t *testing.T) {
+	t.Parallel()
+	f := newNoticeFix(t, func(step string, n int) StepResult {
+		switch step {
+		case "Split":
+			return reply("Ok", map[string]any{"ids": []string{"x"}})
+		case "B1":
+			return reply("Ok", map[string]any{"inner": "I"})
+		}
+		return answerWith("Ok")
+	})
+	top := wf(flowSpec{names: []string{"Split", "E1", "E2", "After"}, links: []string{"Split:*>E1", "E1:*>E2", "E2:*>After"},
+		prompts: map[string]string{"After": "after [{{inner}}]"}})
+	promote(&top, "Split", OutputField{Name: "ids", Type: fieldTextList})
+	b1 := wf(flowSpec{names: []string{"B1"}, prompts: map[string]string{"B1": "b1"}})
+	promote(&b1, "B1", OutputField{Name: "inner"})
+	withBody(&top, "E1", b1, "ids", 1)
+	withBody(&top, "E2", wf(flowSpec{names: []string{"C1"}, prompts: map[string]string{"C1": "c1 [{{inner}}]"}}), "ids", 1)
+	id := f.insertSnap(top, nil, RunPending)
+	f.run(id)
+	if r := f.status(id); r.Status != RunFinished {
+		t.Fatalf("run is %s: %s", r.Status, r.Error)
+	}
+	eq(t, f.headsOf("C1"), []string{"c1 []"})
+	eq(t, f.headsOf("After"), []string{"after []"})
+}
+
 // A nested body inherits the outer variable and its parent body's variable.
 func TestVariableNestedBodyInherits(t *testing.T) {
 	t.Parallel()
@@ -435,9 +464,9 @@ func TestVariableGraphWarnings(t *testing.T) {
 		{ID: "c", Name: "C", Prompt: "{{x}}"},
 	}
 	links := []graphLink{{From: "a", To: "b"}, {From: "b", To: "c"}}
-	eq(t, kinds(validateGraph(steps, links)), []string{"variable_not_upstream@a", "variable_not_upstream@b"})
+	eq(t, kinds(validateGraph(steps, links, nil)), []string{"variable_not_upstream@a", "variable_not_upstream@b"})
 	// A loop back makes B (and A) downstream of B.
-	eq(t, kinds(validateGraph(steps, append(links, graphLink{From: "c", To: "a"}))), nil)
+	eq(t, kinds(validateGraph(steps, append(links, graphLink{From: "c", To: "a"}), nil)), nil)
 
 	// Parallel branches: B reads A's variable, a sibling; J after the join is fine.
 	steps = []graphStep{
@@ -448,7 +477,7 @@ func TestVariableGraphWarnings(t *testing.T) {
 		{ID: "g", Name: "G", Kind: kindApproval, Answers: []graphAnswer{{ID: "go", Label: "Go"}}, Prompt: "ok {{x}}?", ShowOutputs: []string{"x"}},
 	}
 	links = []graphLink{{From: "s", To: "a"}, {From: "s", To: "b"}, {From: "a", To: "j"}, {From: "b", To: "j"}, {From: "j", To: "g"}}
-	eq(t, kinds(validateGraph(steps, links)), []string{"variable_not_upstream@b"})
+	eq(t, kinds(validateGraph(steps, links, nil)), []string{"variable_not_upstream@b"})
 
 	// Bodies: an outer variable upstream of the for-each is fine inside; a
 	// body variable read outside is body_step_ref; a for-each over a text
@@ -462,12 +491,52 @@ func TestVariableGraphWarnings(t *testing.T) {
 		{ID: "after", Name: "After", Prompt: "{{inner}}"},
 	}
 	links = []graphLink{{From: "p", To: "e"}, {From: "e", To: "after"}, {From: "b1", To: "n"}}
-	eq(t, kinds(validateGraph(steps, links)), []string{"not_a_list@n", "body_step_ref@after"})
+	eq(t, kinds(validateGraph(steps, links, nil)), []string{"not_a_list@n", "body_step_ref@after"})
 	// The outer variable read in a body whose for-each is not downstream.
 	links = []graphLink{{From: "e", To: "p"}, {From: "p", To: "after"}, {From: "b1", To: "n"}}
-	got := kinds(validateGraph(steps, links))
+	got := kinds(validateGraph(steps, links, nil))
 	if !strings.Contains(strings.Join(got, ","), "variable_not_upstream@b1") {
 		t.Fatalf("an outer variable from downstream of the for-each: %v", got)
+	}
+}
+
+// A bare name that is neither an input nor a variable is unknown_variable,
+// in a prompt, an input map, a gate's message and shown outputs and a
+// for-each's list path; an input's name is fine, except as a list path.
+func TestVariableGraphUnknownNames(t *testing.T) {
+	t.Parallel()
+	kinds := func(ws []GraphWarning) []string {
+		var out []string
+		for _, w := range ws {
+			if w.Kind == warnUnknownVariable || w.Kind == warnNotAList {
+				out = append(out, w.Kind+"@"+w.StepID)
+			}
+		}
+		return out
+	}
+	steps := []graphStep{
+		{ID: "p", Name: "P", Prompt: "{{repo}} {{summary}}", OutputFields: []OutputField{{Name: "summary", Label: "S", Type: fieldText, Variable: true}}},
+		{ID: "typo", Name: "Typo", Prompt: "{{sumary}} {{item}} {{steps.p.output.summary}}"},
+		{ID: "map", Name: "Map", Kind: kindSubWorkflow, CallWorkflow: "w", InputMap: map[string]string{"q": "{{gone}}"}},
+		{ID: "g", Name: "G", Kind: kindApproval, Answers: []graphAnswer{{ID: "go", Label: "Go"}}, Prompt: "ok {{repo}}?", ShowOutputs: []string{"summary", "repo", "nope"}},
+		{ID: "e", Name: "E", Kind: kindForEach, ListPath: "idz"},
+		{ID: "b", Name: "B", Parent: "e"},
+		{ID: "f", Name: "F", Kind: kindForEach, ListPath: "repo"},
+		{ID: "c", Name: "C", Parent: "f"},
+	}
+	links := []graphLink{{From: "p", To: "typo"}, {From: "typo", To: "map"}, {From: "map", To: "g"}, {From: "g", To: "e"}, {From: "e", To: "f"}}
+	inputs := []WorkflowDeclaredInput{{Name: "repo", Label: "Repo"}}
+	eq(t, kinds(validateGraph(steps, links, inputs)), []string{"unknown_variable@typo", "unknown_variable@map", "unknown_variable@g", "unknown_variable@e", "not_a_list@f"})
+	// None is blocking: a run is not refused for them.
+	for _, w := range blockingWarnings(validateGraph(steps, links, inputs)) {
+		if w.Kind == warnUnknownVariable {
+			t.Fatalf("unknown_variable is blocking: %+v", w)
+		}
+	}
+	// Without the input, {{repo}} is unknown too.
+	got := strings.Join(kinds(validateGraph(steps, links, nil)), ",")
+	if !strings.Contains(got, "unknown_variable@p") || !strings.Contains(got, "unknown_variable@f") {
+		t.Fatalf("without the input: %s", got)
 	}
 }
 

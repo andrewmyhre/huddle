@@ -413,13 +413,13 @@ func TestGateWarnings(t *testing.T) {
 		{ID: "2", Name: "Review", Kind: kindApproval, Prompt: "See {{steps.design.output.plan}} and {{steps.ghost.output}}", ShowOutputs: []string{"steps.design.output.nope"}, OutputFields: graphFields(kindApproval, nil)},
 	}
 	got := map[string]int{}
-	for _, w := range validateGraph(steps, nil) {
+	for _, w := range validateGraph(steps, nil, nil) {
 		got[w.Kind]++
 	}
 	if got[warnGateWithoutAnswers] != 1 || got[warnUnknownStepRef] != 1 || got[warnUnknownField] != 1 {
 		t.Fatalf("warnings %v", got)
 	}
-	if blocking := blockingWarnings(validateGraph(steps, nil)); len(blocking) == 0 {
+	if blocking := blockingWarnings(validateGraph(steps, nil, nil)); len(blocking) == 0 {
 		t.Fatal("a gate with no answer must block a run")
 	}
 }
