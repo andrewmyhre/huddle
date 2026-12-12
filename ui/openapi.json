@@ -9634,6 +9634,27 @@
         ],
         "type": "object"
       },
+      "RunSnapshotGroup": {
+        "additionalProperties": false,
+        "properties": {
+          "color": {
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "color"
+        ],
+        "type": "object"
+      },
       "RunSnapshotLink": {
         "additionalProperties": false,
         "properties": {
@@ -9696,6 +9717,11 @@
             "type": "integer"
           },
           "cpu_limit": {
+            "type": "string"
+          },
+          "group_id": {
+            "description": "The visual group the step was in when the run started (IMM-3262), an id in the snapshot's groups; absent when in none, and in a run stored before this. Groups never change how a run executes.",
+            "format": "uuid",
             "type": "string"
           },
           "id": {
@@ -12335,6 +12361,16 @@
           },
           "description": {
             "type": "string"
+          },
+          "groups": {
+            "description": "The visual groups the steps are in, each once, in the order the steps first use them (IMM-3262); the groups no step is in are left out. Absent when no step is in a group, and in a run stored before groups.",
+            "items": {
+              "$ref": "#/components/schemas/RunSnapshotGroup"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "inputs": {
             "items": {

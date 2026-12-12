@@ -83,7 +83,7 @@ export function outlineOf(flow: Flow, sections: { key: string; name: string; col
 	if (firstAt > 0) section(flow.rows.slice(0, firstAt), { id: 'section:', label: 'Untitled', rowId: flow.rows[0].id });
 	bands.forEach((b, i) => {
 		const end = bands[i + 1]?.index ?? flow.rows.length;
-		section(flow.rows.slice(b.index, end), { id: `section:${b.section.key}`, label: b.section.name, color: b.section.color, sectionKey: b.section.key, rowId: b.rowId });
+		section(flow.rows.slice(b.index, end), { id: `section:${b.section.key}`, label: b.section.name.trim() || 'Untitled section', color: b.section.color, sectionKey: b.section.key, rowId: b.rowId });
 	});
 	return out;
 }

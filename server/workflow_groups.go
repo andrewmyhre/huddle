@@ -18,8 +18,8 @@ import (
 // The workflow step groups API (IMM-3170, ADR 0005 section 4.4, epic
 // IMM-3162): a group is a labelled box on the graph editor's canvas around some
 // of a workflow's steps, under /orgs/{orgID}/workflows/{workflowID}/groups.
-// Groups are visual only: the engine never reads them and the run snapshot
-// leaves them out. No geometry is stored (the box is the bounding box of its
+// Groups are visual only: the engine never reads them. The run snapshot
+// carries the ones its steps are in, for the run page to draw (IMM-3262). No geometry is stored (the box is the bounding box of its
 // members) and collapsed or expanded is a browser preference.
 //
 // Membership is the step's group_id, set through the step's PATCH. A step is in
