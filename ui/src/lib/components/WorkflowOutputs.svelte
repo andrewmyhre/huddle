@@ -48,8 +48,8 @@
 					callee.push({ id, outputs: [] });
 				}
 			}
-			// IMM-3249: an approval gate's comment is a source too.
-			const gates = new Set(steps.filter((s) => s.kind === 'approval').map((s) => stepSlug(s.name)));
+			// IMM-3249: an approval gate's comment is a source too, but not a body gate's (IMM-3253).
+			const gates = new Set(steps.filter((s) => s.kind === 'approval' && !s.parent_step_id).map((s) => stepSlug(s.name)));
 			sources = withGateComments(outputValues(availableValues({ steps, workflows: callee })), (slug) => gates.has(slug));
 			loadError = null;
 		} catch (err) {
