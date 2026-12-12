@@ -119,14 +119,14 @@ func (m *memStepStore) Create(_ context.Context, in createStepIn) (stepRow, erro
 	if m.taken(in.Workflow, in.Name, pgtype.UUID{}) {
 		return stepRow{}, errStepNameTaken
 	}
-	if err := checkStepScope(m.sorted(in.Workflow), in.ID, in.Kind, in.CallWorkflow, in.Parent, pgtype.UUID{}); err != nil {
+	if err := checkStepScope(m.sorted(in.Workflow), in.ID, in.Kind, in.CallWorkflow, in.Parent, pgtype.UUID{}, in.Yield); err != nil {
 		return stepRow{}, err
 	}
 	m.now = m.now.Add(time.Minute)
 	ts := pgtype.Timestamptz{Time: m.now, Valid: true}
 	s := stepRow{WorkflowStep: sqlc.WorkflowStep{ID: in.ID, WorkflowID: in.Workflow, Kind: in.Kind, Name: in.Name, Prompt: in.Prompt, SkillName: in.Skill,
 		CallWorkflowID: in.CallWorkflow, InputMap: inputMapJSON(in.InputMap), ListPath: in.ListPath, Concurrency: concurrencyOf(in.Concurrency), JoinRule: joinRuleOf(in.JoinRule), OutputFields: outputFieldsJSON(in.OutputFields),
-		ParentStepID: in.Parent, Position: int32(len(m.sorted(in.Workflow))), CreatedBy: in.Actor, UpdatedBy: in.Actor, CreatedAt: ts, UpdatedAt: ts}}
+		ParentStepID: in.Parent, Yield: in.Yield, Position: int32(len(m.sorted(in.Workflow))), CreatedBy: in.Actor, UpdatedBy: in.Actor, CreatedAt: ts, UpdatedAt: ts}}
 	s.Answers = m.answers(s.ID, nil, in.Answers)
 	m.rows = append(m.rows, s)
 	m.touched[in.Workflow] = in.Actor
@@ -200,11 +200,11 @@ func (m *memStepStore) Update(_ context.Context, in changeStepIn) (stepRow, erro
 		if in.SetParent {
 			parent = in.Parent
 		}
-		if err := checkStepScope(m.sorted(in.Workflow), in.ID, s.Kind, in.CallWorkflow, parent, group); err != nil {
+		if err := checkStepScope(m.sorted(in.Workflow), in.ID, s.Kind, in.CallWorkflow, parent, group, in.Yield); err != nil {
 			return stepRow{}, err
 		}
 		moved := parent != s.ParentStepID
-		s.GroupID, s.ParentStepID = group, parent
+		s.GroupID, s.ParentStepID, s.Yield = group, parent, in.Yield
 		m.now = m.now.Add(time.Minute)
 		s.Name, s.Prompt, s.SkillName, s.UpdatedBy = in.Name, in.Prompt, in.Skill, in.Actor
 		s.CallWorkflowID, s.InputMap, s.ListPath, s.Concurrency = in.CallWorkflow, inputMapJSON(in.InputMap), in.ListPath, concurrencyOf(in.Concurrency)

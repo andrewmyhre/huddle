@@ -132,7 +132,7 @@ func (s pgWorkflowStore) Import(ctx context.Context, p importPlan) (sqlc.Workflo
 		ml, mr, cl := resourceText(in.Resources)
 		if _, err := q.InsertWorkflowStep(ctx, sqlc.InsertWorkflowStepParams{ID: in.ID, WorkflowID: wf, OrganizationID: org,
 			Kind: in.Kind, Name: in.Name, Prompt: in.Prompt, SkillName: in.Skill, ProfileName: in.Profile, MemoryLimit: ml, MemoryRequest: mr, CpuLimit: cl,
-			CallWorkflowID: in.CallWorkflow, InputMap: inputMapJSON(in.InputMap), ListPath: in.ListPath, Concurrency: concurrencyOf(in.Concurrency), JoinRule: joinRuleOf(in.JoinRule), OutputFields: outputFieldsJSON(in.OutputFields), ShowOutputs: showOutputsJSON(in.ShowOutputs), GroupID: st.Group, ParentStepID: in.Parent, CreatedBy: p.Actor}); err != nil {
+			CallWorkflowID: in.CallWorkflow, InputMap: inputMapJSON(in.InputMap), ListPath: in.ListPath, Concurrency: concurrencyOf(in.Concurrency), JoinRule: joinRuleOf(in.JoinRule), OutputFields: outputFieldsJSON(in.OutputFields), ShowOutputs: showOutputsJSON(in.ShowOutputs), GroupID: st.Group, ParentStepID: in.Parent, Yield: in.Yield, CreatedBy: p.Actor}); err != nil {
 			if isUniqueViolation(err) {
 				return out, errStepNameTaken
 			}
@@ -454,7 +454,7 @@ func checkPlanScopes(plan *importPlan) []Problem {
 	rows := make([]stepRow, 0, len(plan.Steps))
 	paths := make(map[pgtype.UUID]string, len(plan.Steps))
 	for _, st := range plan.Steps {
-		r := stepRow{WorkflowStep: sqlc.WorkflowStep{ID: st.In.ID, Kind: st.In.Kind, CallWorkflowID: st.In.CallWorkflow, ParentStepID: st.In.Parent, GroupID: st.Group}}
+		r := stepRow{WorkflowStep: sqlc.WorkflowStep{ID: st.In.ID, Kind: st.In.Kind, CallWorkflowID: st.In.CallWorkflow, ParentStepID: st.In.Parent, GroupID: st.Group, Yield: st.In.Yield}}
 		for i := range st.In.Answers {
 			r.Answers = append(r.Answers, sqlc.WorkflowStepAnswer{ID: st.AnswerIDs[i], StepID: st.In.ID})
 		}
@@ -463,7 +463,7 @@ func checkPlanScopes(plan *importPlan) []Problem {
 	}
 	var probs []Problem
 	for _, r := range rows {
-		if err := checkStepScope(rows, r.ID, r.Kind, r.CallWorkflowID, r.ParentStepID, r.GroupID); err != nil {
+		if err := checkStepScope(rows, r.ID, r.Kind, r.CallWorkflowID, r.ParentStepID, r.GroupID, r.Yield); err != nil {
 			probs = append(probs, Problem{Path: paths[r.ID], Message: err.Error()})
 		}
 	}
