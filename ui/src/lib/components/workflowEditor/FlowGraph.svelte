@@ -19,6 +19,7 @@
 	import WorkflowStepCard from './WorkflowStepCard.svelte';
 	import ForEachBody, { type ForEachCalls } from './ForEachBody.svelte';
 	import { targetAt, type Box, type Snapshot } from './dropZones';
+	import { callFormView } from './serverFlow';
 	import { NAMING, type Naming, type Unnamed } from './history';
 	import {
 		allRows,
@@ -371,8 +372,10 @@
 				</div>
 				<!-- IMM-3191: the engine's only fan-in for a for-each (ADR 0005 D7), so no picker. -->
 				<span class="join-label" title="After an item fails no more start, and the for-each fails">Continue when all succeed</span>
-				{@const body = bodyOf(fe)}
-				{@const callForm = body.length === 0 && fe.workflowId !== null}
+				<!-- IMM-3225: a call form loaded as its one-step body draws as the call form, as before. -->
+				{@const view = callFormView({ ...row, forEach: fe })}
+				{@const body = bodyOf(view.forEach)}
+				{@const callForm = body.length === 0 && view.forEach.workflowId !== null}
 				<!-- IMM-3224: the body as a nested flow; the call form (IMM-3191) shows as its one Workflow card (ADR 0006 3.6). -->
 				<div class="body" data-body={row.id} data-depth={depth + 1} data-testid="foreach-body-flow">
 					<ol class="flow nested" aria-label="Steps of {fe.name}, run for each item of {listName}">
@@ -387,7 +390,7 @@
 								<li class="row drop-empty" data-testid="body-drop" class:over={drag?.target?.kind === 'row' && drag.target.scope === row.id}>Drop steps here</li>
 							{/if}
 							<li class="row call">
-								<ForEachBody rowId={row.id} forEach={fe} {warning} {calls} {readonly} onpick={(next) => onrowchange(row.id, { forEach: next })} />
+								<ForEachBody rowId={row.id} forEach={view.forEach} {warning} {calls} {readonly} onpick={(next) => onrowchange(row.id, { forEach: view.pick(next) })} />
 							</li>
 						{/if}
 						{#if !readonly}{@render adds(row.id, fe.name)}{/if}

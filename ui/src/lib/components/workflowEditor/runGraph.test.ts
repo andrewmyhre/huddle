@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { WorkflowRunDetail, WorkflowRunStep } from '$lib/api/workflowRuns';
 import type { Flow, StepNode } from './flow';
 import { elapsed, formatDuration, runElapsed, runGraph } from './runGraph';
-import { joinKey, startKey } from './serverFlow';
+import { callKey, joinKey, startKey } from './serverFlow';
 
 // IMM-3213: a run's executions mapped onto the editor's cards and containers.
 
@@ -120,6 +120,17 @@ describe('runGraph (IMM-3213)', () => {
 		const g = runGraph(flow, serverOf, run('waiting', [exec('a', 'finished'), fe], { children } as Partial<WorkflowRunDetail>));
 		const row = g.rows['row-4'];
 		expect(row).toMatchObject({ kind: 'foreach', waiting: { index: 1, runID: 'child-1' } });
+	});
+
+	it('reads a call form loaded as its one-step body as the for-each: not a change, its items pill by row id (IMM-3225)', () => {
+		const call: StepNode = { id: callKey('row-4'), title: 'Workflow step', prompt: '', outcomes: [], kind: 'workflow', callWorkflowId: 'w-2', inputMap: {}, yield: true };
+		const loaded: Flow = { rows: flow.rows.map((r) => (r.forEach ? { ...r, forEach: { ...r.forEach, workflowId: null, body: [{ id: 'row-5', steps: [call] }] } } : r)) };
+		const fe = exec('fe', 'running');
+		const children = [0, 1].map((i) => ({ id: `child-${i}`, parent_step_execution_id: fe.id, item_index: i, status: i === 0 ? 'finished' : 'running', workflow_name: 'Each', error: '' }));
+		const g = runGraph(loaded, serverOf, run('running', [exec('a', 'finished'), fe], { children } as Partial<WorkflowRunDetail>));
+		expect(g.changed).toBe(false);
+		expect(g.cards[callKey('row-4')]).toBeUndefined();
+		expect(g.rows['row-4']).toMatchObject({ kind: 'foreach', card: { serverId: 'fe', state: 'running' }, items: { total: 2, finished: 1 } });
 	});
 
 	it('says the workflow changed when the snapshot and the editor have different steps, and skips the ids it cannot map', () => {

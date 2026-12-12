@@ -105,6 +105,13 @@ export const callKey = (rowId: string) => `${rowId}:call`;
 export const TOP_REASON = "This workflow has parts the new editor can't show yet.";
 
 /**
+ * IMM-3225: why a workflow with a saved for-each body or Workflow step (sub_workflow) is read-only until IMM-3226 saves
+ * them: it is drawn, but a save can't write them yet, and nothing is lost while it can't be edited. A call form is
+ * neither, and stays editable.
+ */
+export const BODY_REASON = 'Bodies and Workflow steps can be edited here once IMM-3226 lands; use the classic editor meanwhile.';
+
+/**
  * One character lowercased as Go's unicode.ToLower does (IMM-3191): one code point to one. JS lowercases a whole
  * string with full case mapping, where İ becomes i plus a combining dot and Σ depends on its neighbours; the simple
  * mapping Go uses is the first code point of the character's own lowercase.
@@ -521,7 +528,11 @@ export function fromServer(
 	const top = load(null, []);
 	// A step under a parent that is not a for-each of this workflow, or under its own body, is never reached.
 	if (placed.size !== steps.length) reason("Some steps are in a for-each body the new editor can't find.");
-	const editable = top !== null && reasons.length === 0;
+	// IMM-3225: drawn as loaded, but read-only while it has a saved body or Workflow step (BODY_REASON).
+	const drawn = top !== null && reasons.length === 0;
+	const waiting = steps.some((s) => parentOf(s) !== null || kindOf(s) === 'sub_workflow');
+	if (drawn && waiting) reason(BODY_REASON);
+	const editable = drawn && !waiting;
 	const ids: Ids = { steps: new Map(), fields: new Map(), answers: new Map(), groups: new Map() };
 	const resumed: string[] = [];
 	const node = (s: WorkflowStep): StepNode => {
@@ -550,7 +561,7 @@ export function fromServer(
 			return { id: s.id, title: s.name, prompt: '', outcomes: answerOutcomes(), kind: 'workflow', callWorkflowId: s.call_workflow_id ?? null, inputMap: { ...(s.input_map ?? {}) } };
 		}
 		let outcomes: Outcome[];
-		const entry = editable && !outcomesFit(s) ? resumable(s, journal) : null;
+		const entry = drawn && !outcomesFit(s) ? resumable(s, journal) : null;
 		if (entry) resumed.push(s.id);
 		if (answersOf(s).length > 0 && (outcomesFit(s) || entry)) {
 			// Its answers as named outcomes in order, each with its own fields (IMM-3197): by answer_id, or by the
@@ -616,7 +627,7 @@ export function fromServer(
 		return { id, steps: r.steps.map(node), ...(r.mode ? { mode: r.mode } : {}), ...waitFor };
 	};
 	// Read-only: every step in position order, one to a row, body steps included (positions are depth first).
-	const scope: LoadedScope = editable ? top! : { rows: [...steps].sort((a, b) => a.position - b.position).map((s) => ({ steps: [s] })), bodies: new Map() };
+	const scope: LoadedScope = drawn ? top! : { rows: [...steps].sort((a, b) => a.position - b.position).map((s) => ({ steps: [s] })), bodies: new Map() };
 	const rows = scope.rows.map((r) => rowOf(r, scope.bodies));
 	for (let i = 0; i < later.length; i++) later[i]();
 	return { flow: { rows }, ids, editable, resumed, reasons: editable ? [] : reasons.length > 0 ? reasons : [TOP_REASON] };
@@ -665,6 +676,26 @@ export function asCallForm(flow: Flow): Flow {
 			return r.forEach.body ? { ...r, forEach: { ...r.forEach, body: fold(r.forEach.body) } } : r;
 		});
 	return { rows: fold(flow.rows) };
+}
+
+/**
+ * IMM-3225: a for-each row as the graph draws it. A call form loaded as its one-step body (`callKey`) reads as the call
+ * form, as on main, so ForEachBody shows its call card with Change. `pick` writes a pick from there back: a new
+ * workflow into that one call step, and Change (no workflow) to an empty body, ready for the picker or steps.
+ */
+export function callFormView(row: Row & { forEach: ForEach }): { forEach: ForEach; pick: (next: ForEach) => ForEach } {
+	const fe = row.forEach;
+	const folded = asCallForm({ rows: [row] }).rows[0].forEach!;
+	const loaded = bodyOf(fe).length > 0 && bodyOf(folded).length === 0;
+	if (!loaded) return { forEach: fe, pick: (next) => next };
+	const callRow = bodyOf(fe)[0];
+	return {
+		forEach: folded,
+		pick: (next) =>
+			next.workflowId === null
+				? { ...next, inputMap: {}, body: [] }
+				: { ...next, workflowId: null, inputMap: {}, body: [{ ...callRow, steps: [{ ...callRow.steps[0], callWorkflowId: next.workflowId, inputMap: { ...next.inputMap } }] }] }
+	};
 }
 
 /**
