@@ -59,17 +59,29 @@ type workflowStore interface {
 	// Update changes the name and description of the workflow in org, the
 	// values to keep included.
 	Update(ctx context.Context, p sqlc.UpdateWorkflowParams) (sqlc.Workflow, error)
-	// UpdateInputs is Update with new inputs (p.Inputs, inputs parsed), under
-	// the workflow's row lock: it reads the steps in that transaction and
-	// refuses an input named like a variable one of them promotes (IMM-3233),
-	// so a step write promoting that name cannot commit beside it.
-	UpdateInputs(ctx context.Context, p sqlc.UpdateWorkflowParams, inputs []WorkflowDeclaredInput) (sqlc.Workflow, error)
+	// UpdateLocked is Update under the workflow's row lock, which every step
+	// write takes too: it reads the steps in that transaction and calls check
+	// with them, which may refuse the change or fill p in, then writes p. So an
+	// input named like a variable a step promotes (IMM-3233), or an output
+	// taken from a step a concurrent delete or rename removes (IMM-3249),
+	// cannot commit beside that step write. get reads another workflow of the
+	// organization in the same transaction (a called workflow's outputs).
+	UpdateLocked(ctx context.Context, p sqlc.UpdateWorkflowParams, check workflowUpdateCheck) (sqlc.Workflow, error)
 	Delete(ctx context.Context, org, id pgtype.UUID) error
 	// Graph reads a workflow's steps and links from one snapshot (export).
 	Graph(ctx context.Context, org, workflow pgtype.UUID) (workflowGraph, error)
 	// Import writes a whole workflow in one transaction (IMM-3082).
 	Import(ctx context.Context, p importPlan) (sqlc.Workflow, error)
 }
+
+// workflowUpdateCheck checks a workflow change against its steps (g holds
+// only the steps), read under the workflow's lock, and may fill p in. get
+// reads a workflow of the organization from the same transaction
+// (IMM-3249).
+type workflowUpdateCheck func(g workflowGraph, get workflowGetter, p *sqlc.UpdateWorkflowParams) error
+
+// workflowGetter reads the workflow id of org; errWorkflowNotFound when none.
+type workflowGetter func(ctx context.Context, org, id pgtype.UUID) (sqlc.Workflow, error)
 
 type pgWorkflowStore struct {
 	pool *pgxpool.Pool
@@ -107,7 +119,7 @@ func (s pgWorkflowStore) Update(ctx context.Context, p sqlc.UpdateWorkflowParams
 	return w, err
 }
 
-func (s pgWorkflowStore) UpdateInputs(ctx context.Context, p sqlc.UpdateWorkflowParams, inputs []WorkflowDeclaredInput) (sqlc.Workflow, error) {
+func (s pgWorkflowStore) UpdateLocked(ctx context.Context, p sqlc.UpdateWorkflowParams, check workflowUpdateCheck) (sqlc.Workflow, error) {
 	var w sqlc.Workflow
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -125,7 +137,14 @@ func (s pgWorkflowStore) UpdateInputs(ctx context.Context, p sqlc.UpdateWorkflow
 	if err != nil {
 		return w, err
 	}
-	if err := checkInputVariables(inputs, steps); err != nil {
+	get := func(ctx context.Context, org, id pgtype.UUID) (sqlc.Workflow, error) {
+		w, err := q.GetWorkflow(ctx, sqlc.GetWorkflowParams{ID: id, OrganizationID: org})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return w, errWorkflowNotFound
+		}
+		return w, err
+	}
+	if err := check(workflowGraph{Steps: steps}, get, &p); err != nil {
 		return w, err
 	}
 	w, err = q.UpdateWorkflow(ctx, p)
@@ -310,7 +329,7 @@ func (a *WorkflowAPI) storeErr(ctx context.Context, what string, err error) erro
 	var se huma.StatusError
 	switch {
 	case errors.As(err, &se):
-		// A rule the store checks under its lock (UpdateInputs).
+		// A rule the store checks under its lock (UpdateLocked).
 		return err
 	case errors.Is(err, errWorkflowNameTaken):
 		return huma.Error409Conflict("a workflow with that name already exists in this organization")
@@ -450,29 +469,33 @@ func (a *WorkflowAPI) Patch(ctx context.Context, in *PatchWorkflowInput) (*Workf
 		}
 		inputs = inputsJSON(inputList)
 	}
-	var outputs []byte // nil keeps the stored outputs
-	if in.Body.Outputs.Sent {
-		g, err := a.store.Graph(ctx, org, id)
-		if err != nil {
-			return nil, a.storeErr(ctx, "read the workflow's steps", err)
-		}
-		callees, err := a.outputCallees(ctx, org, g)
-		if err != nil {
-			return nil, a.internal(ctx, "read the workflows the steps call", err)
-		}
-		steps, _ := graphOf(g, callees)
-		list, err := cleanWorkflowOutputs(in.Body.Outputs.Value, steps)
-		if err != nil {
-			return nil, err
-		}
-		outputs = outputsJSON(list)
-	}
-	p := sqlc.UpdateWorkflowParams{ID: id, OrganizationID: org, Name: name, Description: desc, Inputs: inputs, Outputs: outputs, UpdatedBy: actor}
+	// p.Outputs nil keeps the stored outputs.
+	p := sqlc.UpdateWorkflowParams{ID: id, OrganizationID: org, Name: name, Description: desc, Inputs: inputs, UpdatedBy: actor}
 	var w sqlc.Workflow
-	if in.Body.Inputs.Sent {
-		// An input may not take a variable's name (IMM-3233), checked against
-		// the steps under the workflow's lock.
-		w, err = a.store.UpdateInputs(ctx, p, inputList)
+	if in.Body.Inputs.Sent || in.Body.Outputs.Sent {
+		// An input may not take a variable's name (IMM-3233), and an output's
+		// source must exist (IMM-3249): both checked against the steps under
+		// the workflow's lock, so a step write cannot slip in between.
+		w, err = a.store.UpdateLocked(ctx, p, func(g workflowGraph, get workflowGetter, p *sqlc.UpdateWorkflowParams) error {
+			if in.Body.Inputs.Sent {
+				if err := checkInputVariables(inputList, g.Steps); err != nil {
+					return err
+				}
+			}
+			if in.Body.Outputs.Sent {
+				callees, err := outputCallees(ctx, org, g, get)
+				if err != nil {
+					return err
+				}
+				steps, _ := graphOf(g, callees)
+				list, err := cleanWorkflowOutputs(in.Body.Outputs.Value, steps)
+				if err != nil {
+					return err
+				}
+				p.Outputs = outputsJSON(list)
+			}
+			return nil
+		})
 	} else {
 		w, err = a.store.Update(ctx, p)
 	}
@@ -508,7 +531,7 @@ func (a *WorkflowAPI) Delete(ctx context.Context, in *WorkflowInput) (*struct{},
 
 // outputCallees reads the workflows the steps of g call, so an output may be
 // taken from a field they declare; one that is gone is left out.
-func (a *WorkflowAPI) outputCallees(ctx context.Context, org pgtype.UUID, g workflowGraph) (map[string]*graphCallee, error) {
+func outputCallees(ctx context.Context, org pgtype.UUID, g workflowGraph, get workflowGetter) (map[string]*graphCallee, error) {
 	out := map[string]*graphCallee{}
 	for _, st := range g.Steps {
 		if !st.CallWorkflowID.Valid {
@@ -518,7 +541,7 @@ func (a *WorkflowAPI) outputCallees(ctx context.Context, org pgtype.UUID, g work
 		if _, done := out[id]; done {
 			continue
 		}
-		w, err := a.store.Get(ctx, org, st.CallWorkflowID)
+		w, err := get(ctx, org, st.CallWorkflowID)
 		if errors.Is(err, errWorkflowNotFound) {
 			continue
 		} else if err != nil {
