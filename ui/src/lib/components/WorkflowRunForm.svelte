@@ -40,14 +40,13 @@
 	/** IMM-3236: '' is the project default (nothing sent). */
 	let mode: PermissionMode | '' = $state('');
 	let projectDefault: PermissionMode | null = $state(null);
-	onMount(() => {
+	onMount(async () => {
 		if (!canReadMode) return;
-		getProjectPermissionMode(undefined, projectID).then(
-			(d) => (projectDefault = d.mode),
-			() => {
-				// Unreadable: the option just says "Project default".
-			}
-		);
+		try {
+			projectDefault = (await getProjectPermissionMode(undefined, projectID)).mode;
+		} catch {
+			// Unreadable: the option just says "Project default".
+		}
 	});
 	const NEEDS_RIGHT = 'Needs the right to add always-allow rules';
 
@@ -95,9 +94,9 @@
 			{#if i.description}<small id="run-input-{i.name}">{i.description}</small>{/if}
 		</label>
 	{/each}
-	<label class="field" for="{uid}-mode">
-		<span>Permission mode</span>
-		<select id="{uid}-mode" bind:value={mode} aria-describedby="{uid}-mode-says">
+	<div class="field">
+		<label for="{uid}-mode">Permission mode</label>
+		<select id="{uid}-mode" value={mode} onchange={(e) => (mode = e.currentTarget.value as PermissionMode | '')} aria-describedby="{uid}-mode-says">
 			<option value="">{projectDefault ? `Project default (${RUN_MODE_NAMES[projectDefault]})` : 'Project default'}</option>
 			<option value="ask">Ask: every tool call waits for a person</option>
 			<option value="accept_edits" disabled={!canChooseMode}>Auto-accept edits{canChooseMode ? ': file edits in the working directory run without a prompt' : ` (${NEEDS_RIGHT})`}</option>
@@ -106,7 +105,7 @@
 		<small id="{uid}-mode-says" data-testid="run-mode-says"
 			>{#if mode === 'auto'}Every step session allows each tool call its agent asks for, with no prompt, including commands and file changes.{:else if !canChooseMode}Auto-accept edits and Auto: {NEEDS_RIGHT.toLowerCase()} in this project.{:else}Every step session of the run starts in this mode.{/if}</small
 		>
-	</label>
+	</div>
 	{#if error}<p class="error" role="alert">{error}</p>{/if}
 </ConfirmDialog>
 

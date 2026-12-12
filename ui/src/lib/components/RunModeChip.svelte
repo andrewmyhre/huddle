@@ -15,7 +15,7 @@
 
 {#if mode === 'auto' || mode === 'accept_edits'}
 	<span class="chip" class:auto={mode === 'auto'} data-testid="run-mode-chip" data-mode={mode} title="Permission mode: {RUN_MODE_NAMES[mode]}"
-		><span class="visually-hidden">Permission mode: </span>{RUN_MODE_NAMES[mode]}</span
+		><span class="visually-hidden">{'Permission mode: '}</span>{RUN_MODE_NAMES[mode]}</span
 	>
 {/if}
 

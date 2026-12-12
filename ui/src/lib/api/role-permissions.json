@@ -74,6 +74,20 @@
 		"Organization Admin",
 		"Organization Owner"
 	],
+	"PermissionRules: Create": [
+		"Contributor",
+		"Organization Admin",
+		"Organization Manager",
+		"Organization Owner",
+		"Project Manager"
+	],
+	"PermissionRules: Read": [
+		"Contributor",
+		"Organization Admin",
+		"Organization Manager",
+		"Organization Owner",
+		"Project Manager"
+	],
 	"ProjectFiles: Read": [
 		"Contributor",
 		"Organization Admin",
