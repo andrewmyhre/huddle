@@ -1,7 +1,7 @@
 import { ApiError } from '$lib/api';
 import { MAX_BODY_DEPTH } from '$lib/components/workflowEditor/flow';
 import { conditionProblem, DECLARATION_TOO_LARGE, goJSONBytes, MAX_DECLARATION_BYTES } from '$lib/components/workflowEditor/fieldRules';
-import type { OutputField } from '$lib/api/outputFields';
+import { splitType, type OutputField } from '$lib/api/outputFields';
 import { overrideBounds, parseQuantity, type ResourceLimits } from '$lib/api/resourceLimits';
 import type { AnswerInput, StepFields, WorkflowStep, WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 import type { WorkflowLinksRegistry, WorkflowStepLink } from '$lib/api/workflowLinks';
@@ -595,8 +595,8 @@ export function workflowStepsServer(
 	}
 
 	/** IMM-3246: the server's outputSource, over the top-level steps only (IMM-3240). */
-	function outputSource(from: string): { type: string; problem: string } {
-		const fail = (problem: string) => ({ type: '', problem });
+	function outputSource(from: string): { type: string; list: boolean; problem: string } {
+		const fail = (problem: string) => ({ type: '', list: false, problem });
 		const m = /^steps\.([a-z0-9_]+)\.(.+)$/.exec(from);
 		if (from.length > 500) return fail('from is too long');
 		if (!m) return fail('from must look like steps.<step>.output.<field> or steps.<step>.answer');
@@ -608,17 +608,17 @@ export function workflowStepsServer(
 		if (found.length > 1) return fail(`more than one step is called "${found[0].name}", so it cannot be chosen: rename one`);
 		const s = found[0];
 		const path = m[2].split('.');
-		if (path.length === 1 && path[0] === 'answer') return { type: 'text', problem: '' };
+		if (path.length === 1 && path[0] === 'answer') return { type: 'text', list: false, problem: '' };
 		if (path.length !== 2 || path[0] !== 'output') return fail('from must look like steps.<step>.output.<field> or steps.<step>.answer');
 		const field = path[1];
 		switch (s.kind) {
 			case 'sub_workflow': {
 				if (!s.call_workflow_id) return fail(`step "${s.name}" has no workflow to call`);
 				const o = (opts.calleeOutputs?.[s.call_workflow_id] ?? []).find((x) => x.name === field);
-				return o ? { type: o.type, problem: '' } : fail(`the workflow step "${s.name}" calls does not declare an output "${field}"`);
+				return o ? { ...splitType(o.type, o.list), problem: '' } : fail(`the workflow step "${s.name}" calls does not declare an output "${field}"`);
 			}
 			case 'for_each':
-				return ['count', 'finished', 'failed', 'skipped'].includes(field) ? { type: 'number', problem: '' } : fail('a for-each step offers the counts count, finished, failed and skipped');
+				return ['count', 'finished', 'failed', 'skipped'].includes(field) ? { type: 'number', list: false, problem: '' } : fail('a for-each step offers the counts count, finished, failed and skipped');
 			case 'join':
 				return fail('a join has no fields to choose');
 			default: {
@@ -626,7 +626,7 @@ export function workflowStepsServer(
 				const fields = [...(s.kind === 'approval' ? [{ name: 'comment', label: 'Comment', type: 'text' }] : []), ...(s.output_fields ?? [])];
 				if (fields.length === 0) return fail(`step "${s.name}" does not declare output fields: declare "${field}" on it first`);
 				const f = fields.find((x) => x.name === field);
-				return f ? { type: f.type, problem: '' } : fail(`step "${s.name}" does not declare a field "${field}"`);
+				return f ? { ...splitType(f.type, (f as { list?: boolean }).list), problem: '' } : fail(`step "${s.name}" does not declare a field "${field}"`);
 			}
 		}
 	}
@@ -645,20 +645,24 @@ export function workflowStepsServer(
 			if (Array.from(label).length < 1 || Array.from(label).length > 100) throw refuse(where + 'label must be 1 to 100 characters');
 			if (Array.from(description).length > 500) throw refuse(where + 'description must be at most 500 characters');
 			seen.add(x.name);
-			const { type, problem } = outputSource(x.from);
+			const { type, list, problem } = outputSource(x.from);
 			if (problem) throw refuse(where + problem);
-			if (x.type && x.type !== type) throw refuse(where + `type mismatch: "${x.from}" is ${TYPE_NAME[type] ?? type}, not "${x.type}"`);
-			return { name: x.name, label, description, from: x.from, type } as WorkflowDeclaredOutput;
+			// IMM-3274: a legacy list type implies the list flag; a type sent with no list is not checked for it.
+			const sent = splitType(x.type ?? '', false);
+			const sentList = x.list ?? sent.list;
+			if ((x.type && sent.type !== type) || ((x.list !== undefined || sent.list) && sentList !== list)) throw refuse(where + `type mismatch: "${x.from}" is ${typeName(type, list)}, not ${typeName(x.type ? sent.type : type, sentList)}`);
+			return { name: x.name, label, description, from: x.from, type, ...(list ? { list: true } : {}) } as WorkflowDeclaredOutput;
 		});
 	}
 
 	/** IMM-3246: the server's outputWarnings, for the stored outputs. */
 	function outputWarnings() {
 		return (workflow?.outputs ?? []).flatMap((o) => {
-			const { type, problem } = outputSource(o.from);
+			const { type, list, problem } = outputSource(o.from);
 			if (problem) return [{ kind: 'missing_output_source', message: `the workflow output "${o.name}" is taken from "${o.from}", which is gone (${problem}): choose its source again` }];
-			if (type !== o.type)
-				return [{ kind: 'missing_output_source', message: `the workflow output "${o.name}" was ${TYPE_NAME[o.type] ?? o.type} and its source "${o.from}" is now ${TYPE_NAME[type] ?? type}: save the outputs again` }];
+			const was = splitType(o.type, o.list);
+			if (type !== was.type || list !== was.list)
+				return [{ kind: 'missing_output_source', message: `the workflow output "${o.name}" was ${typeName(was.type, was.list)} and its source "${o.from}" is now ${typeName(type, list)}: save the outputs again` }];
 			return [];
 		});
 	}
@@ -878,8 +882,11 @@ export function workflowStepsServer(
 const INPUT_NAME = /^[a-z][a-z0-9_]*$/;
 /** IMM-3246: the server's stepSlugOf: lowercase, each run of other characters is "_", trimmed. */
 const slugOfName = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-/** IMM-3246: the server's typeName, for a type mismatch. */
-const TYPE_NAME: Record<string, string> = { text: 'text', number: 'a number', yes_no: 'yes or no (true or false)', text_list: 'a list of text', object_list: 'a list of objects' };
+/** IMM-3246: the server's typeName, for a type mismatch (IMM-3274: a base type and a list flag). */
+function typeName(type: string, list: boolean): string {
+	if (list) return ({ text: 'a list of text', number: 'a list of numbers', yes_no: 'a list of yes or no values', object: 'a list of objects' } as Record<string, string>)[type] ?? `a list of ${type}`;
+	return ({ text: 'text', number: 'a number', yes_no: 'yes or no (true or false)', object: 'an object' } as Record<string, string>)[type] ?? type;
+}
 const PATH_KEY = /^[A-Za-z_][A-Za-z0-9_-]*$/;
 const PATH_INDEX = /^[0-9]+$/;
 const STEP_SLUG = /^[a-z0-9_]+$/;
@@ -967,9 +974,10 @@ function cleanListPath(raw: string, refuse: (d: string) => ApiError): string {
 /**
  * IMM-3245: the server's cleanOutputFields (server/workflow_output_fields.go), each refusal in its words: at most 20
  * fields; each a name `[a-z][a-z0-9_]*` of at most 40, a label of 1 to 100 characters and a description of at most 500
- * once trimmed, no NUL, a name not declared twice; a type of text, number, yes_no, text_list or object_list; only an
- * object_list has fields, at least 1 and at most 20, each with the same head rules, unique in the object, of type text,
- * number, yes_no or text_list (no list of objects inside one). Returns the fields trimmed, as the server stores them.
+ * once trimmed, no NUL, a name not declared twice; a type of text, number, yes_no or object (IMM-3274: each optionally a
+ * list; the legacy text_list and object_list read as text and object with list); only an object has fields, at least 1
+ * and at most 20, each with the same head rules, unique in the object, of type text, number or yes_no, each optionally a
+ * list (no object inside one). Returns the fields trimmed, as the server stores them.
  */
 function cleanOutputFields(fields: OutputField[], refuse: (detail: string) => ApiError): OutputField[] {
 	const NAME = /^[a-z][a-z0-9_]*$/;
@@ -991,14 +999,15 @@ function cleanOutputFields(fields: OutputField[], refuse: (detail: string) => Ap
 		const where = `output field "${h.name}"`;
 		if (seen.has(h.name)) throw refuse(`${where} is declared twice`);
 		seen.add(h.name);
-		if (!['text', 'number', 'yes_no', 'text_list', 'object_list'].includes(f.type)) throw refuse(`${where}: type must be one of text, number, yes_no, text_list, object_list`);
-		const { fields: subs, ...rest } = f;
-		const out: OutputField = { ...rest, ...h };
-		if (f.type !== 'object_list') {
-			if ((subs ?? []).length > 0) throw refuse(`${where}: only an object_list field has fields`);
+		const base = splitType(f.type, f.list);
+		if (!['text', 'number', 'yes_no', 'object'].includes(base.type)) throw refuse(`${where}: type must be one of text, number, yes_no, object`);
+		const { fields: subs, list: _list, ...rest } = f;
+		const out: OutputField = { ...rest, ...h, type: base.type as OutputField['type'], ...(base.list ? { list: true } : {}) };
+		if (base.type !== 'object') {
+			if ((subs ?? []).length > 0) throw refuse(`${where}: only an object field has fields`);
 			return out;
 		}
-		if ((subs ?? []).length === 0) throw refuse(`${where}: a list of objects needs at least one field for the objects`);
+		if ((subs ?? []).length === 0) throw refuse(`${where}: an object needs at least one field`);
 		if (subs!.length > 20) throw refuse(`${where}: an object has at most 20 fields`);
 		const subSeen = new Set<string>();
 		out.fields = subs!.map((x, j) => {
@@ -1006,9 +1015,10 @@ function cleanOutputFields(fields: OutputField[], refuse: (detail: string) => Ap
 			const sw = `${where} field "${sh.name}"`;
 			if (subSeen.has(sh.name)) throw refuse(`${sw} is declared twice`);
 			subSeen.add(sh.name);
-			if ((x.type as string) === 'object_list') throw refuse(`${sw}: a list of objects cannot hold another list of objects; declare it with fields of text, number, yes_no or text_list`);
-			if (!['text', 'number', 'yes_no', 'text_list'].includes(x.type)) throw refuse(`${sw}: type must be one of text, number, yes_no, text_list`);
-			return { name: sh.name, label: sh.label, type: x.type, description: sh.description };
+			const sb = splitType(x.type, x.list);
+			if (sb.type === 'object') throw refuse(`${sw}: an object cannot hold another object; declare it with fields of text, number or yes_no, each of which may be a list`);
+			if (!['text', 'number', 'yes_no'].includes(sb.type)) throw refuse(`${sw}: type must be one of text, number, yes_no`);
+			return { name: sh.name, label: sh.label, type: sb.type as 'text' | 'number' | 'yes_no', ...(sb.list ? { list: true } : {}), description: sh.description };
 		});
 		return out;
 	});

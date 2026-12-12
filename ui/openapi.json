@@ -6559,7 +6559,7 @@
             "type": "string"
           },
           "fields": {
-            "description": "object_list only: the fields of each object, at least 1 and at most 20, of type text, number, yes_no or text_list.",
+            "description": "object only: the fields of the object (or of each item of a list of objects), at least 1 and at most 20, of type text, number or yes_no, each optionally a list.",
             "items": {
               "$ref": "#/components/schemas/OutputSubField"
             },
@@ -6572,16 +6572,21 @@
             "description": "What the field is called to a person: 1 to 100 characters once trimmed.",
             "type": "string"
           },
+          "list": {
+            "description": "True when the field is a list of its type (a list of text, of numbers, of yes/no values or of objects). Omitted is false.",
+            "type": "boolean"
+          },
           "name": {
             "description": "The field's name: a lowercase letter, then lowercase letters, digits and underscores, at most 40 characters. Unique in the step. Later steps read it as steps.\u003cstep\u003e.output.\u003cname\u003e.",
             "type": "string"
           },
           "type": {
-            "description": "text (a string), number, yes_no (true or false), text_list (a list of strings) or object_list (a list of objects with the fields below). Every declared field is required in the agent's reply, but an empty string or an empty list is a valid value.",
+            "description": "text (a string), number, yes_no (true or false) or object (an object with the fields below). The legacy text_list and object_list are still accepted and mean text and object with list set. Every declared field is required in the agent's reply, but an empty string or an empty list is a valid value.",
             "enum": [
               "text",
               "number",
               "yes_no",
+              "object",
               "text_list",
               "object_list"
             ],
@@ -6610,12 +6615,16 @@
             "description": "What the field is called to a person: 1 to 100 characters once trimmed.",
             "type": "string"
           },
+          "list": {
+            "description": "True when the field is a list of its type. Omitted is false.",
+            "type": "boolean"
+          },
           "name": {
             "description": "The field's name: a lowercase letter, then lowercase letters, digits and underscores, at most 40 characters. Unique in the object.",
             "type": "string"
           },
           "type": {
-            "description": "text (a string), number, yes_no (true or false) or text_list (a list of strings).",
+            "description": "text (a string), number or yes_no (true or false). The legacy text_list is still accepted and means text with list set.",
             "enum": [
               "text",
               "number",
@@ -11804,7 +11813,7 @@
             "type": "string"
           },
           "fields": {
-            "description": "For an object_list: the fields of each object.",
+            "description": "For an object: the fields of the object (or of each item of a list of objects).",
             "items": {
               "$ref": "#/components/schemas/OutputSubField"
             },
@@ -11821,16 +11830,21 @@
             "description": "What a person sees: 1 to 100 characters once trimmed.",
             "type": "string"
           },
+          "list": {
+            "description": "True when the source field was a list of its type. Omitted is false.",
+            "type": "boolean"
+          },
           "name": {
             "description": "What a caller reads: steps.\u003cstep\u003e.output.\u003cname\u003e. A lowercase letter, then lowercase letters, digits and underscores, at most 40 characters. Unique in the workflow.",
             "type": "string"
           },
           "type": {
-            "description": "The type of the source field when the workflow was saved.",
+            "description": "The base type of the source field when the workflow was saved. The legacy text_list and object_list mean text and object with list set.",
             "enum": [
               "text",
               "number",
               "yes_no",
+              "object",
               "text_list",
               "object_list"
             ],
@@ -11861,12 +11875,16 @@
             "description": "1 to 100 characters once trimmed.",
             "type": "string"
           },
+          "list": {
+            "description": "Whether the editor showed the source as a list. When sent it must equal the source field's list flag (422 otherwise). Omitted is not checked.",
+            "type": "boolean"
+          },
           "name": {
             "description": "A lowercase letter, then lowercase letters, digits and underscores, at most 40 characters. Unique in the workflow.",
             "type": "string"
           },
           "type": {
-            "description": "The type the editor showed for the source. When sent it must equal the source field's type, so a form that is out of date is refused (422). Omitted is not checked.",
+            "description": "The base type the editor showed for the source. When sent it must equal the source field's type, so a form that is out of date is refused (422). Omitted is not checked. The legacy text_list and object_list mean text and object with list set.",
             "type": "string"
           }
         },

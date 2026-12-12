@@ -5,11 +5,11 @@ import { toFields, type FieldRow, type SubRow } from '$lib/api/outputFields';
  * docs/workflows.md "Declared step outputs"), so the new editor pauses saving in the server's words rather than send a
  * declaration it would refuse. Names are made from labels (outputFields.ts), so the name rule always holds and names
  * are unique; the rest is checked here: at most 20 fields per step and per object, a label of 1 to 100 characters, a
- * description of at most 500, no NUL, and a list of objects with at least one field (of type text, number, yes_no or
- * text_list: the editor offers no other). IMM-3244: and the whole declaration at most 60000 bytes as JSON.
+ * description of at most 500, no NUL, and an object with at least one field (of type text, number or yes_no, each
+ * optionally a list: the editor offers no other). IMM-3244: and the whole declaration at most 60000 bytes as JSON.
  */
 
-/** The server's maxOutputFields: per step, and per object of a list of objects. */
+/** The server's maxOutputFields: per step, and per object. */
 export const MAX_OUTPUT_FIELDS = 20;
 /** The server's maxOutputFieldLabel, in characters once trimmed. */
 export const MAX_FIELD_LABEL = 100;
@@ -19,7 +19,7 @@ export const MAX_FIELD_DESCRIPTION = 500;
 /** The server's words for a full object. */
 export const OBJECT_FULL = 'an object has at most 20 fields';
 /** The server's words for a list of objects with no field. */
-export const OBJECT_EMPTY = 'a list of objects needs at least one field for the objects';
+export const OBJECT_EMPTY = 'an object needs at least one field';
 
 /** IMM-3244: the server's maxOutputFieldsBytes, the most a declaration may take as JSON. */
 export const MAX_DECLARATION_BYTES = 60000;
@@ -75,7 +75,7 @@ export function declarationProblem(rows: FieldRow[]): string | null {
 		const where = `Output field “${r.label.trim()}”`;
 		const head = headProblem(r.label, r.description);
 		if (head) return `${where}: ${head}.`;
-		if (r.type !== 'object_list') continue;
+		if (r.type !== 'object') continue;
 		const subs = r.fields.filter(written);
 		if (subs.length === 0) return `${where}: ${OBJECT_EMPTY}.`;
 		if (subs.length > MAX_OUTPUT_FIELDS) return `${where}: ${OBJECT_FULL}.`;

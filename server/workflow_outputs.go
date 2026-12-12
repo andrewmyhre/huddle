@@ -35,8 +35,22 @@ type WorkflowDeclaredOutput struct {
 	Label       string           `json:"label" doc:"What a person sees: 1 to 100 characters once trimmed."`
 	Description string           `json:"description" doc:"At most 500 characters; empty when none."`
 	From        string           `json:"from" doc:"The step field it is taken from: steps.<step>.output.<field>, or steps.<step>.answer."`
-	Type        string           `json:"type" enum:"text,number,yes_no,text_list,object_list" doc:"The type of the source field when the workflow was saved."`
-	Fields      []OutputSubField `json:"fields,omitempty" required:"false" doc:"For an object_list: the fields of each object."`
+	Type        string           `json:"type" enum:"text,number,yes_no,object,text_list,object_list" doc:"The base type of the source field when the workflow was saved. The legacy text_list and object_list mean text and object with list set."`
+	List        bool             `json:"list,omitempty" required:"false" doc:"True when the source field was a list of its type. Omitted is false."`
+	Fields      []OutputSubField `json:"fields,omitempty" required:"false" doc:"For an object: the fields of the object (or of each item of a list of objects)."`
+}
+
+// UnmarshalJSON reads the legacy text_list and object_list as their base type
+// with List set (IMM-3274), so stored outputs and snapshots load unchanged.
+func (o *WorkflowDeclaredOutput) UnmarshalJSON(b []byte) error {
+	type plain WorkflowDeclaredOutput
+	p := plain(*o)
+	if err := json.Unmarshal(b, &p); err != nil {
+		return err
+	}
+	p.Type, p.List = legacyType(p.Type, p.List)
+	*o = WorkflowDeclaredOutput(p)
+	return nil
 }
 
 // WorkflowDeclaredOutputIn is one entry of the outputs a caller sends.
@@ -45,7 +59,22 @@ type WorkflowDeclaredOutputIn struct {
 	Label       string `json:"label" doc:"1 to 100 characters once trimmed."`
 	Description string `json:"description,omitempty" required:"false" doc:"At most 500 characters. Omitted is empty."`
 	From        string `json:"from" doc:"The source: steps.<step>.output.<field> for a field a prompt step declares, a declared output of the workflow a sub-workflow step calls, or a for-each count; steps.<step>.answer for a step's chosen answer. The step is named by its slug (lowercase, digits and underscores)."`
-	Type        string `json:"type,omitempty" required:"false" doc:"The type the editor showed for the source. When sent it must equal the source field's type, so a form that is out of date is refused (422). Omitted is not checked."`
+	Type        string `json:"type,omitempty" required:"false" doc:"The base type the editor showed for the source. When sent it must equal the source field's type, so a form that is out of date is refused (422). Omitted is not checked. The legacy text_list and object_list mean text and object with list set."`
+	List        *bool  `json:"list,omitempty" required:"false" doc:"Whether the editor showed the source as a list. When sent it must equal the source field's list flag (422 otherwise). Omitted is not checked."`
+}
+
+// storedOutputs is the declared outputs in the stored form (storedType), as a copy.
+func storedOutputs(in []WorkflowDeclaredOutput) []WorkflowDeclaredOutput {
+	if in == nil {
+		return nil
+	}
+	out := make([]WorkflowDeclaredOutput, len(in))
+	for i, o := range in {
+		o.Type, o.List = storedType(o.Type, o.List)
+		o.Fields = storedSubFields(o.Fields)
+		out[i] = o
+	}
+	return out
 }
 
 // outputsJSON is the stored form of the outputs.
@@ -53,7 +82,7 @@ func outputsJSON(in []WorkflowDeclaredOutput) []byte {
 	if len(in) == 0 {
 		return []byte("[]")
 	}
-	b, _ := json.Marshal(in) // plain strings and slices cannot fail
+	b, _ := json.Marshal(storedOutputs(in)) // plain strings and slices cannot fail
 	return b
 }
 
@@ -74,13 +103,13 @@ func outputsOf(raw []byte) []WorkflowDeclaredOutput {
 // body step runs in a child run per item and is invisible outside its body
 // (ADR 0006 section 3.4), and the export and import check outputs against the
 // top level.
-func outputSource(steps []graphStep, from string) (typ string, subs []OutputSubField, problem string) {
+func outputSource(steps []graphStep, from string) (typ string, list bool, subs []OutputSubField, problem string) {
 	if len(from) > maxOutputFrom {
-		return "", nil, "from is too long"
+		return "", false, nil, "from is too long"
 	}
 	ref, err := parseListPath(from)
 	if err != nil || ref.Kind != refStep {
-		return "", nil, "from must look like steps.<step>.output.<field> or steps.<step>.answer"
+		return "", false, nil, "from must look like steps.<step>.output.<field> or steps.<step>.answer"
 	}
 	var found []graphStep
 	inBody := ""
@@ -96,52 +125,52 @@ func outputSource(steps []graphStep, from string) (typ string, subs []OutputSubF
 	}
 	switch {
 	case len(found) == 0 && inBody != "":
-		return "", nil, "step " + quote(inBody) + " is inside a for-each body, so it cannot be a workflow output: choose a top-level step, such as the for-each"
+		return "", false, nil, "step " + quote(inBody) + " is inside a for-each body, so it cannot be a workflow output: choose a top-level step, such as the for-each"
 	case len(found) == 0:
-		return "", nil, "the workflow has no step " + quote(ref.Name)
+		return "", false, nil, "the workflow has no step " + quote(ref.Name)
 	case len(found) > 1:
-		return "", nil, "more than one step is called " + quote(found[0].Name) + ", so it cannot be chosen: rename one"
+		return "", false, nil, "more than one step is called " + quote(found[0].Name) + ", so it cannot be chosen: rename one"
 	}
 	s := found[0]
 	if len(ref.Path) == 1 && ref.Path[0] == "answer" {
-		return typeAnswer, nil, ""
+		return typeAnswer, false, nil, ""
 	}
 	if len(ref.Path) != 2 || ref.Path[0] != "output" {
-		return "", nil, "from must look like steps.<step>.output.<field> or steps.<step>.answer"
+		return "", false, nil, "from must look like steps.<step>.output.<field> or steps.<step>.answer"
 	}
 	field := ref.Path[1]
 	switch s.Kind {
 	case kindSubWorkflow:
 		if s.Callee == nil {
-			return "", nil, "step " + quote(s.Name) + " has no workflow to call"
+			return "", false, nil, "step " + quote(s.Name) + " has no workflow to call"
 		}
 		for _, o := range s.Callee.Outputs {
 			if o.Name == field {
-				return o.Type, o.Fields, ""
+				return o.Type, o.List, o.Fields, ""
 			}
 		}
-		return "", nil, "the workflow step " + quote(s.Name) + " calls does not declare an output " + quote(field)
+		return "", false, nil, "the workflow step " + quote(s.Name) + " calls does not declare an output " + quote(field)
 	case kindForEach:
 		switch field {
 		case "count", "finished", "failed", "skipped":
-			return fieldNumber, nil, ""
+			return fieldNumber, false, nil, ""
 		}
-		return "", nil, "a for-each step offers the counts count, finished, failed and skipped"
+		return "", false, nil, "a for-each step offers the counts count, finished, failed and skipped"
 	case kindJoin:
-		return "", nil, "a join has no fields to choose"
+		return "", false, nil, "a join has no fields to choose"
 	case "", kindPrompt, kindApproval:
 		// An approval gate always has the comment (graphFields adds it).
 		if len(s.OutputFields) == 0 {
-			return "", nil, "step " + quote(s.Name) + " does not declare output fields: declare " + quote(field) + " on it first"
+			return "", false, nil, "step " + quote(s.Name) + " does not declare output fields: declare " + quote(field) + " on it first"
 		}
 		for _, f := range s.OutputFields {
 			if f.Name == field {
-				return f.Type, f.Fields, ""
+				return f.Type, f.List, f.Fields, ""
 			}
 		}
-		return "", nil, "step " + quote(s.Name) + " does not declare a field " + quote(field)
+		return "", false, nil, "step " + quote(s.Name) + " does not declare a field " + quote(field)
 	}
-	return "", nil, "step " + quote(s.Name) + " has no fields to choose"
+	return "", false, nil, "step " + quote(s.Name) + " has no fields to choose"
 }
 
 // cleanWorkflowOutputs validates the list a caller sends against the
@@ -170,14 +199,26 @@ func cleanWorkflowOutputs(in []WorkflowDeclaredOutputIn, steps []graphStep) ([]W
 			return nil, huma.Error422UnprocessableEntity(where + "description must be at most 500 characters")
 		}
 		seen[name] = true
-		typ, subs, problem := outputSource(steps, x.From)
+		typ, list, subs, problem := outputSource(steps, x.From)
 		if problem != "" {
 			return nil, huma.Error422UnprocessableEntity(where + problem)
 		}
-		if x.Type != "" && x.Type != typ {
-			return nil, huma.Error422UnprocessableEntity(where + "type mismatch: " + quote(x.From) + " is " + typeName(typ) + ", not " + quote(x.Type))
+		// A legacy list type implies the list flag; a type sent with no list is not checked for it.
+		sentType, sentList := legacyType(x.Type, false)
+		if x.List != nil && !*x.List && (x.Type == legacyTextList || x.Type == legacyObjectList) {
+			return nil, huma.Error422UnprocessableEntity(where + "type " + quote(x.Type) + " means a list, which contradicts list false: send type " + quote(sentType) + " with list false, or list true")
 		}
-		out = append(out, WorkflowDeclaredOutput{Name: name, Label: label, Description: desc, From: x.From, Type: typ, Fields: subs})
+		if x.List != nil {
+			sentList = *x.List
+		}
+		sentTyped := x.Type != "" && sentType != typ
+		if sentTyped || ((x.List != nil || sentList) && sentList != list) {
+			if x.Type == "" {
+				sentType = typ
+			}
+			return nil, huma.Error422UnprocessableEntity(where + "type mismatch: " + quote(x.From) + " is " + typeName(typ, list) + ", not " + typeName(sentType, sentList))
+		}
+		out = append(out, WorkflowDeclaredOutput{Name: name, Label: label, Description: desc, From: x.From, Type: typ, List: list, Fields: subs})
 	}
 	if b, _ := json.Marshal(out); len(b) > maxWorkflowOutputsJSON {
 		return nil, huma.Error422UnprocessableEntity("the outputs are too large: shorten the labels and descriptions or declare fewer")
@@ -192,14 +233,14 @@ func cleanWorkflowOutputs(in []WorkflowDeclaredOutputIn, steps []graphStep) ([]W
 func outputWarnings(steps []graphStep, outs []WorkflowDeclaredOutput) []GraphWarning {
 	var w []GraphWarning
 	for _, o := range outs {
-		typ, _, problem := outputSource(steps, o.From)
+		typ, list, _, problem := outputSource(steps, o.From)
 		switch {
 		case problem != "":
 			w = append(w, GraphWarning{Kind: warnMissingOutputSource,
 				Message: "the workflow output " + quote(o.Name) + " is taken from " + quote(o.From) + ", which is gone (" + problem + "): choose its source again"})
-		case typ != o.Type:
+		case typ != o.Type || list != o.List:
 			w = append(w, GraphWarning{Kind: warnMissingOutputSource,
-				Message: "the workflow output " + quote(o.Name) + " was " + typeName(o.Type) + " and its source " + quote(o.From) + " is now " + typeName(typ) + ": save the outputs again"})
+				Message: "the workflow output " + quote(o.Name) + " was " + typeName(o.Type, o.List) + " and its source " + quote(o.From) + " is now " + typeName(typ, list) + ": save the outputs again"})
 		}
 	}
 	return w
@@ -285,7 +326,7 @@ func outputsOfOrNil(raw []byte) []WorkflowDeclaredOutput {
 func calleeFields(outs []WorkflowDeclaredOutput) []OutputField {
 	fields := make([]OutputField, 0, len(outs))
 	for _, o := range outs {
-		fields = append(fields, OutputField{Name: o.Name, Label: o.Label, Type: o.Type, Description: o.Description, Fields: o.Fields})
+		fields = append(fields, OutputField{Name: o.Name, Label: o.Label, Type: o.Type, List: o.List, Description: o.Description, Fields: o.Fields})
 	}
 	return fields
 }

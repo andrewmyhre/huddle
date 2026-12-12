@@ -2493,7 +2493,7 @@ describe('workflow editor page: undo, redo and the toolbar (IMM-3201)', () => {
 			await toolbar();
 			await fireEvent.click(await screen.findByRole('button', { name: 'Add a field to Plan' }));
 			const name = await screen.findByRole('textbox', { name: 'Field name' });
-			const list = within(screen.getByRole('toolbar', { name: 'Field Unnamed field' })).getByRole('button', { name: 'List field' });
+			const list = within(screen.getByRole('toolbar', { name: 'Field Unnamed field' })).getByRole('button', { name: 'Make Unnamed field a list' });
 			await fireEvent.pointerDown(list);
 			await fireEvent.click(list);
 			// Still being named: the retype did not finish (and so drop) the empty name.
@@ -2502,7 +2502,7 @@ describe('workflow editor page: undo, redo and the toolbar (IMM-3201)', () => {
 			await fireEvent.keyDown(name, { key: 'Enter' });
 			await waitFor(() => expect(fieldLabels(server)).toEqual(['Summary', 'Risks']));
 			await noBlank();
-			expect(server.state().steps[0].output_fields!.find((f) => f.label === 'Risks')!.type).toBe('text_list');
+			expect(server.state().steps[0].output_fields!.find((f) => f.label === 'Risks')).toMatchObject({ type: 'text', list: true });
 
 			await fireEvent.click(button('Undo'));
 			await waitFor(() => expect(fieldLabels(server)).toEqual(['Summary']));
@@ -4768,7 +4768,7 @@ describe('workflow editor page: yes/no and list-of-objects fields (IMM-3245)', (
 		render(Page);
 		await screen.findByRole('button', { name: 'Edit field: Done, Yes/no' });
 		expect(screen.queryByRole('note')).toBeNull();
-		expect(screen.getByRole('button', { name: 'Edit field: Issues, List of objects' })).toBeTruthy();
+		expect(screen.getByRole('button', { name: 'Edit field: Issues, Object list' })).toBeTruthy();
 		expect(screen.getByRole('button', { name: 'Edit description of Issues' }).textContent).toBe('Every open issue');
 		await fireEvent.blur(window);
 		await new Promise((r) => setTimeout(r, 50));
@@ -4823,16 +4823,17 @@ describe('workflow editor page: yes/no and list-of-objects fields (IMM-3245)', (
 		render(Page);
 		await fireEvent.click(await screen.findByRole('button', { name: 'Edit field: Done, Yes/no' }));
 		await fireEvent.keyDown(screen.getByRole('textbox', { name: 'Field name' }), { key: 'Escape' });
-		await fireEvent.click(within(screen.getByRole('toolbar', { name: 'Field Done' })).getByRole('button', { name: 'List of objects field' }));
+		await fireEvent.click(within(screen.getByRole('toolbar', { name: 'Field Done' })).getByRole('button', { name: 'Object field' }));
+		await fireEvent.click(within(screen.getByRole('toolbar', { name: 'Field Done' })).getByRole('button', { name: 'Make Done a list' }));
 		await fireEvent.blur(window);
-		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Output field “Done”: a list of objects needs at least one field for the objects.'));
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Output field “Done”: an object needs at least one field.'));
 		expect(server.calls).toEqual([]);
 		await fireEvent.click(screen.getByRole('button', { name: 'Add a field to each Done item' }));
 		const name = await screen.findByRole('textbox', { name: 'Name of a field of each Done item' });
 		await fireEvent.input(name, { target: { value: 'Step' } });
 		await fireEvent.keyDown(name, { key: 'Enter' });
 		await fireEvent.blur(window);
-		await waitFor(() => expect(held(server)[0]).toEqual({ name: 'done', label: 'Done', type: 'object_list', description: '', fields: [{ name: 'step', label: 'Step', type: 'text', description: '' }] }));
+		await waitFor(() => expect(held(server)[0]).toEqual({ name: 'done', label: 'Done', type: 'object', list: true, description: '', fields: [{ name: 'step', label: 'Step', type: 'text', description: '' }] }));
 	});
 });
 

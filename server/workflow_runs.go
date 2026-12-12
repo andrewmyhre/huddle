@@ -179,6 +179,40 @@ type WorkflowRunSnapshot struct {
 	Unplaced []string `json:"-"`
 }
 
+// storedSnapshot is the snapshot in the form written to the database: its
+// declared fields and outputs, and those of every body and called workflow, go
+// through storedType so a previous-version pod reads them (a rolling deploy).
+// The snapshot given is not changed.
+func storedSnapshot(s WorkflowRunSnapshot) WorkflowRunSnapshot {
+	s.Outputs = storedOutputs(s.Outputs)
+	s.Steps = storedSnapshotSteps(s.Steps)
+	if s.Called != nil {
+		called := make(map[string]WorkflowRunSnapshot, len(s.Called))
+		for id, c := range s.Called {
+			called[id] = storedSnapshot(c)
+		}
+		s.Called = called
+	}
+	return s
+}
+
+func storedSnapshotSteps(in []RunSnapshotStep) []RunSnapshotStep {
+	if in == nil {
+		return nil
+	}
+	out := make([]RunSnapshotStep, len(in))
+	for i, st := range in {
+		st.OutputFields = storedOutputFields(st.OutputFields)
+		if st.Body != nil {
+			b := *st.Body
+			b.Steps = storedSnapshotSteps(b.Steps)
+			st.Body = &b
+		}
+		out[i] = st
+	}
+	return out
+}
+
 // WorkflowRun is a run as the list shows it.
 type WorkflowRun struct {
 	ID           string            `json:"id" format:"uuid"`
@@ -789,7 +823,7 @@ func (s pgWorkflowRunStore) Snapshot(ctx context.Context, project, workflow pgty
 }
 
 func (s pgWorkflowRunStore) Insert(ctx context.Context, in insertRunIn) (sqlc.WorkflowRun, error) {
-	snap, err := json.Marshal(in.Snapshot)
+	snap, err := json.Marshal(storedSnapshot(in.Snapshot))
 	if err != nil {
 		return sqlc.WorkflowRun{}, err
 	}

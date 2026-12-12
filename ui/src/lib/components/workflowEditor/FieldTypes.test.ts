@@ -6,7 +6,9 @@ import type { Outcome, OutputFieldDraft, SubFieldDraft } from './flow';
 
 // IMM-3245: the Yes/no and List of objects types, a list of objects' fields, and field descriptions, in the outputs.
 
-const field = (id: string, label: string, type: OutputFieldDraft['type'] = 'text', extra: Partial<OutputFieldDraft> = {}): OutputFieldDraft => ({ id, label, type, ...extra });
+/** IMM-3274: a draft's type as the tests write it: `list` is a list of text and `object_list` a list of objects. */
+const typed = (type: OutputFieldDraft['type'] | 'list' | 'object_list'): Pick<OutputFieldDraft, 'type' | 'list'> => (type === 'list' ? { type: 'text', list: true } : type === 'object_list' ? { type: 'object', list: true } : { type });
+const field = (id: string, label: string, type: OutputFieldDraft['type'] | 'list' | 'object_list' = 'text', extra: Partial<OutputFieldDraft> = {}): OutputFieldDraft => ({ id, label, ...typed(type), ...extra });
 const sub = (id: string, label: string, type: SubFieldDraft['type'] = 'text', extra: Partial<SubFieldDraft> = {}): SubFieldDraft => ({ id, label, type, ...extra });
 const implicit = (...fields: OutputFieldDraft[]): Outcome[] => [{ id: 'o0', label: null, fields }];
 const fieldsOf = (o: Outcome[]) => o[0].fields;
@@ -26,15 +28,28 @@ describe('Yes/no and List of objects (IMM-3245)', () => {
 	it('offers every type in the field toolbar, each with its glyph', async () => {
 		const onchange = live(implicit(field('a', 'Done')));
 		const tools = screen.getByRole('toolbar', { name: 'Field Done' });
-		expect([...tools.querySelectorAll('button[aria-pressed]')].map((b) => b.getAttribute('aria-label'))).toEqual(['Text field', 'Number field', 'Yes/no field', 'List field', 'List of objects field']);
+		expect([...tools.querySelectorAll('button[aria-pressed]')].map((b) => b.getAttribute('aria-label'))).toEqual(['Text field', 'Number field', 'Yes/no field', 'Object field', 'Make Done a list']);
 		await fireEvent.click(screen.getByRole('button', { name: 'Yes/no field' }));
 		expect(fieldsOf(last(onchange))).toEqual([field('a', 'Done', 'yes_no')]);
 		const row = screen.getByTestId('output-field');
 		expect(row.dataset.type).toBe('yes_no');
 		expect(row.querySelector('.mark')!.textContent).toBe('y/n');
-		await fireEvent.click(screen.getByRole('button', { name: 'List of objects field' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Object field' }));
+		expect(fieldsOf(last(onchange))).toEqual([field('a', 'Done', 'object')]);
+		expect(screen.getByTestId('output-field').querySelector('.mark')!.textContent).toBe('{ }');
+		// IMM-3274: any type is a list or not: the toggle keeps the type and shows its glyph in brackets.
+		await fireEvent.click(screen.getByRole('button', { name: 'Make Done a list' }));
 		expect(fieldsOf(last(onchange))).toEqual([field('a', 'Done', 'object_list')]);
 		expect(screen.getByTestId('output-field').querySelector('.mark')!.textContent).toBe('[{ }]');
+		expect(screen.getByRole('button', { name: 'Make Done a list' }).getAttribute('aria-pressed')).toBe('true');
+		await fireEvent.click(screen.getByRole('button', { name: 'Text field' }));
+		expect(screen.getByTestId('output-field').querySelector('.mark')!.textContent).toBe('[Aa]');
+		await fireEvent.click(screen.getByRole('button', { name: 'Number field' }));
+		expect(screen.getByTestId('output-field').querySelector('.mark')!.textContent).toBe('[#]');
+		await fireEvent.click(screen.getByRole('button', { name: 'Yes/no field' }));
+		expect(screen.getByTestId('output-field').querySelector('.mark')!.textContent).toBe('[y/n]');
+		await fireEvent.click(screen.getByRole('button', { name: 'Make Done a list' }));
+		expect(fieldsOf(last(onchange))).toEqual([field('a', 'Done', 'yes_no')]);
 	});
 
 	it('a list of objects shows "N fields", expanding them in place; made one, it opens with none, saying why', async () => {
@@ -48,16 +63,17 @@ describe('Yes/no and List of objects (IMM-3245)', () => {
 		const subs = within(screen.getByRole('group', { name: 'Fields of each Issues item' }));
 		expect(subs.getAllByTestId('sub-field').map((n) => n.dataset.type)).toEqual(['number', 'text', 'yes_no']);
 		expect(['Id', 'Title', 'Urgent'].map((n) => (subs.getByRole('combobox', { name: `Type of ${n}` }) as HTMLSelectElement).value)).toEqual(['number', 'text', 'yes_no']);
-		// Only text, number, yes/no and list: no list of objects inside one.
-		expect([...(subs.getByRole('combobox', { name: 'Type of Id' }) as HTMLSelectElement).options].map((o) => o.value)).toEqual(['text', 'number', 'yes_no', 'list']);
+		// Only text, number and yes/no (each may be a list): no object inside one.
+		expect([...(subs.getByRole('combobox', { name: 'Type of Id' }) as HTMLSelectElement).options].map((o) => o.value)).toEqual(['text', 'number', 'yes_no']);
 		await fireEvent.click(toggle);
 		expect(screen.queryByTestId('sub-fields')).toBeNull();
 		cleanup();
 
 		live(implicit(field('a', 'Issues')));
-		await fireEvent.click(screen.getByRole('button', { name: 'List of objects field' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Object field' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Make Issues a list' }));
 		expect(screen.getByRole('button', { name: /Fields of each Issues item/ }).textContent).toBe('no fields');
-		expect(screen.getByTestId('sub-fields').textContent).toContain('A list of objects needs at least one field for the objects.');
+		expect(screen.getByTestId('sub-fields').textContent).toContain('An object needs at least one field.');
 	});
 
 	it('adds, renames, retypes and removes a field of the objects, each one change; a new one left unnamed is dropped', async () => {
@@ -89,8 +105,12 @@ describe('Yes/no and List of objects (IMM-3245)', () => {
 		await fireEvent.keyDown(input, { key: 'Enter' });
 		expect(fieldsOf(last(onchange))[0].fields!.map((x) => x.label)).toEqual(['Id', 'Summary']);
 		// Retype.
-		await fireEvent.change(screen.getByRole('combobox', { name: 'Type of Summary' }), { target: { value: 'list' } });
-		expect(fieldsOf(last(onchange))[0].fields!.map((x) => x.type)).toEqual(['number', 'list']);
+		await fireEvent.change(screen.getByRole('combobox', { name: 'Type of Summary' }), { target: { value: 'yes_no' } });
+		expect(fieldsOf(last(onchange))[0].fields!.map((x) => x.type)).toEqual(['number', 'yes_no']);
+		// IMM-3274: and a field of the objects may be a list of its type.
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'List: Summary' }));
+		expect(fieldsOf(last(onchange))[0].fields!.map((x) => [x.type, x.list])).toEqual([['number', undefined], ['yes_no', true]]);
+		expect(screen.getAllByTestId('sub-field').map((n) => n.dataset.list)).toEqual(['false', 'true']);
 		// Remove.
 		await fireEvent.click(screen.getByRole('button', { name: 'Remove Id from each Issues item' }));
 		expect(fieldsOf(last(onchange))[0].fields!.map((x) => x.label)).toEqual(['Summary']);
@@ -115,11 +135,11 @@ describe('Yes/no and List of objects (IMM-3245)', () => {
 
 	it('keeps the objects’ fields through a change of type and back', async () => {
 		const onchange = live(implicit(field('a', 'Issues', 'object_list', { fields: [sub('s1', 'Id')] })));
-		await fireEvent.click(screen.getByRole('button', { name: 'List field' }));
-		expect(fieldsOf(last(onchange))[0]).toMatchObject({ type: 'list', fields: [sub('s1', 'Id')] });
+		await fireEvent.click(screen.getByRole('button', { name: 'Text field' }));
+		expect(fieldsOf(last(onchange))[0]).toMatchObject({ type: 'text', list: true, fields: [sub('s1', 'Id')] });
 		expect(screen.queryByRole('button', { name: /Fields of each Issues item/ })).toBeNull();
-		await fireEvent.click(screen.getByRole('button', { name: 'List of objects field' }));
-		expect(fieldsOf(last(onchange))[0]).toMatchObject({ type: 'object_list', fields: [sub('s1', 'Id')] });
+		await fireEvent.click(screen.getByRole('button', { name: 'Object field' }));
+		expect(fieldsOf(last(onchange))[0]).toMatchObject({ type: 'object', list: true, fields: [sub('s1', 'Id')] });
 	});
 
 	it('offers For each on a list of objects of the implicit outcome', () => {

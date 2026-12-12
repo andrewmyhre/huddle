@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { WorkflowRunDetail, WorkflowRunStep } from '$lib/api/workflowRuns';
 
-	type SnapStep = { id: string; answers?: { id: string; label: string; condition?: string }[] | null; output_fields?: { name: string; label: string; type: string }[] | null };
+	type SnapStep = { id: string; answers?: { id: string; label: string; condition?: string }[] | null; output_fields?: { name: string; label: string; type: string; list?: boolean }[] | null };
 
 	/**
 	 * The "Waiting for you" card of an approval gate (IMM-3179, ADR 0005 4.7): the message and the outputs it shows,
@@ -29,12 +29,14 @@
 	} = $props();
 
 	const request = $derived((gate.request ?? {}) as { message?: string; outputs?: { path: string; value: unknown }[]; truncated?: boolean });
-	const fields = $derived((step?.output_fields ?? []).filter((f) => f.type !== 'object_list'));
+	const fields = $derived((step?.output_fields ?? []).filter((f) => f.type !== 'object' && f.type !== 'object_list' && !(f.type === 'yes_no' && f.list)));
 	const answers = $derived(step?.answers ?? []);
 	let comment = $state('');
 	let values: Record<string, string> = $state({});
 	let flags: Record<string, boolean> = $state({});
 
+	/** IMM-3274: a list of text or numbers (the legacy text_list too), asked for as one value per line. */
+	const isList = (f: { type: string; list?: boolean }) => !!f.list || f.type === 'text_list';
 	const show = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v, null, 2));
 	const nameOf = (path: string) => path.replace(/^steps\./, '').replace('.output', ': ').replace(/: $/, '').replace(/\./g, ' › ');
 
@@ -42,11 +44,13 @@
 		const output: Record<string, unknown> = {};
 		for (const f of fields) {
 			const raw = values[f.name] ?? '';
-			if (f.type === 'yes_no') output[f.name] = flags[f.name] ?? false;
+			if (isList(f)) {
+				const lines = raw.split('\n').map((l) => l.trim()).filter((l) => l !== '');
+				output[f.name] = f.type === 'number' ? lines.map(Number).filter((n) => Number.isFinite(n)) : lines;
+			} else if (f.type === 'yes_no') output[f.name] = flags[f.name] ?? false;
 			else if (f.type === 'number') {
 				if (raw.trim() !== '' && Number.isFinite(Number(raw))) output[f.name] = Number(raw);
-			} else if (f.type === 'text_list') output[f.name] = raw.split('\n').map((l) => l.trim()).filter((l) => l !== '');
-			else if (raw !== '') output[f.name] = raw;
+			} else if (raw !== '') output[f.name] = raw;
 		}
 		onanswer(answerID, comment.trim(), output);
 	}
@@ -72,12 +76,12 @@
 				<textarea rows="3" maxlength="10000" bind:value={comment} disabled={busy}></textarea>
 			</label>
 			{#each fields as f (f.name)}
-				{#if f.type === 'yes_no'}
-					<label class="check"><input type="checkbox" checked={flags[f.name] ?? false} onchange={(e) => (flags[f.name] = e.currentTarget.checked)} disabled={busy} /> {f.label}</label>
-				{:else if f.type === 'text_list'}
+				{#if isList(f)}
 					<label class="field">{f.label} (one per line)
 						<textarea rows="3" value={values[f.name] ?? ''} oninput={(e) => (values[f.name] = e.currentTarget.value)} disabled={busy}></textarea>
 					</label>
+				{:else if f.type === 'yes_no'}
+					<label class="check"><input type="checkbox" checked={flags[f.name] ?? false} onchange={(e) => (flags[f.name] = e.currentTarget.checked)} disabled={busy} /> {f.label}</label>
 				{:else}
 					<label class="field">{f.label}
 						<input type={f.type === 'number' ? 'number' : 'text'} value={values[f.name] ?? ''} oninput={(e) => (values[f.name] = e.currentTarget.value)} disabled={busy} />

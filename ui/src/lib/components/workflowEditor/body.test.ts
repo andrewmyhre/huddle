@@ -124,7 +124,7 @@ describe('recursive rows (IMM-3224)', () => {
 	});
 
 	it('makes a for-each in the scope of its step, and none past the nesting limit', () => {
-		const list = { ...newOutcome(null), fields: [{ id: 'f', label: 'Issues', type: 'list' as const }] };
+		const list = { ...newOutcome(null), fields: [{ id: 'f', label: 'Issues', type: 'text' as const, list: true }] };
 		const f: Flow = { rows: [{ id: 'row-1', steps: [], forEach: each('Each', [{ id: 'row-2', steps: [st('b', { outcomes: [list] })] }]) }] };
 		const after = addForEach(f, 'b', 'f');
 		expect(bodyIds(after, 'row-1')).toEqual([

@@ -17,8 +17,8 @@ func TestValidateGraphScopes(t *testing.T) {
 	t.Parallel()
 	listed := func(s graphStep) graphStep {
 		s.OutputFields = []OutputField{
-			{Name: "issues", Type: fieldObjectList, Fields: []OutputSubField{{Name: "id", Type: fieldText}, {Name: "tags", Type: fieldTextList}}},
-			{Name: "names", Type: fieldTextList},
+			{Name: "issues", Type: fieldObject, List: true, Fields: []OutputSubField{{Name: "id", Type: fieldText}, {Name: "tags", Type: fieldText, List: true}}},
+			{Name: "names", Type: fieldText, List: true},
 		}
 		return s
 	}

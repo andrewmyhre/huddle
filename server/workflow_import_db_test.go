@@ -160,7 +160,7 @@ func TestWorkflowImportOverPostgres(t *testing.T) {
 	if g.Steps[0].GroupID != g.Groups[0].ID || g.Steps[1].GroupID != g.Groups[1].ID || g.Steps[2].GroupID.Valid || g.Steps[3].GroupID.Valid {
 		t.Errorf("step groups %v %v %v %v", g.Steps[0].GroupID, g.Steps[1].GroupID, g.Steps[2].GroupID, g.Steps[3].GroupID)
 	}
-	if len(rich.Outputs) != 3 || rich.Outputs[0].Name != "children" || rich.Outputs[0].Type != "text_list" || rich.Outputs[2].Type != "number" {
+	if len(rich.Outputs) != 3 || rich.Outputs[0].Name != "children" || rich.Outputs[0].Type != "text" || !rich.Outputs[0].List || rich.Outputs[2].Type != "number" {
 		t.Errorf("outputs %+v", rich.Outputs)
 	}
 	if uuidString(g.Steps[1].CallWorkflowID) != rich.ID {

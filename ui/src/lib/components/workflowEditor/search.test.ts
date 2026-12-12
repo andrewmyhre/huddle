@@ -7,7 +7,7 @@ const step = (id: string, extra: Partial<StepNode> = {}): StepNode => ({ id, tit
 
 const flow: Flow = {
 	rows: [
-		{ id: 'row-1', steps: [step('Plan', { prompt: 'Read the issue carefully', outcomes: [{ id: 'o1', label: null, fields: [{ id: 'f1', label: 'Tasks', type: 'list' }, { id: 'f2', label: 'People', type: 'object_list', fields: [{ id: 's1', label: 'Email address', type: 'text' }] }] }] })] },
+		{ id: 'row-1', steps: [step('Plan', { prompt: 'Read the issue carefully', outcomes: [{ id: 'o1', label: null, fields: [{ id: 'f1', label: 'Tasks', type: 'text', list: true }, { id: 'f2', label: 'People', type: 'object', list: true, fields: [{ id: 's1', label: 'Email address', type: 'text' }] }] }] })] },
 		{ id: 'row-2', steps: [step('Left'), step('Right')], mode: 'sequential' },
 		{ id: 'row-3', steps: [step('Gate', { kind: 'approval', prompt: 'Approve the café menu?', outcomes: [{ id: 'a1', label: 'Ship it', fields: [] }], gateFields: [{ id: 'g1', label: 'Reviewer note', type: 'text' }] })] },
 		{ id: 'row-4', steps: [step('Draft', { outcomes: [{ id: 'd1', label: 'Looks good', fields: [] }] })], repeat: { untilOutcomeId: 'd1' } },
@@ -71,7 +71,7 @@ describe('editor search matching (IMM-3256)', () => {
 	it('matches a call form loaded as its one Workflow step as the for-each, by the workflow’s name', () => {
 		const call: Flow = {
 			rows: [
-				{ id: 'row-1', steps: [step('Plan', { outcomes: [{ id: 'o1', label: null, fields: [{ id: 'f1', label: 'Items', type: 'list' }] }] })] },
+				{ id: 'row-1', steps: [step('Plan', { outcomes: [{ id: 'o1', label: null, fields: [{ id: 'f1', label: 'Items', type: 'text', list: true }] }] })] },
 				{ id: 'row-2', steps: [], forEach: { stepId: 'Plan', fieldId: 'f1', concurrency: 1, workflowId: null, inputMap: {}, name: 'Each', body: [{ id: 'row-3', steps: [step('row-2:call', { title: 'Workflow step', kind: 'workflow', callWorkflowId: 'w-9', inputMap: { item: '{{item}}' }, yield: true })] }] } }
 			]
 		};

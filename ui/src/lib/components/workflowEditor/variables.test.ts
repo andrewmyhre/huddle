@@ -38,7 +38,7 @@ function flowWithBody(): Flow {
 		rows: [
 			{
 				id: 'row-1',
-				steps: [node('find', 'Find', [field('items', 'Items', { type: 'list' })])]
+				steps: [node('find', 'Find', [field('items', 'Items', { type: 'text', list: true })])]
 			},
 			{
 				id: 'row-2',
@@ -78,6 +78,7 @@ describe('workflow variables in the model (IMM-3234)', () => {
 				fieldId: 'summary',
 				label: 'Summary',
 				type: 'text',
+				list: false,
 				scope: null,
 				forEach: null
 			},
@@ -88,6 +89,7 @@ describe('workflow variables in the model (IMM-3234)', () => {
 				fieldId: 'note',
 				label: 'Note',
 				type: 'text',
+				list: false,
 				scope: 'row-3',
 				forEach: 'For each item'
 			}

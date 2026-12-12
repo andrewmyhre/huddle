@@ -1,4 +1,4 @@
-import { availableValues, itemValues, type ValueOption } from '$lib/workflowValues';
+import { availableValues, itemValues, valueTypeOf, type ValueOption, type ValueType } from '$lib/workflowValues';
 import { previewNames } from '$lib/api/outputFields';
 import { labelFromName, MAX_INPUT_NAME, MAX_INPUTS, newInput, type InputDraft } from './inputs';
 import { allRows, bodyOf, fieldsOf, forEachSource, modeOf, rowEntry, rowsIn, scopeOfRow, scopeOfStep, UNTITLED, updateRow, type Flow, type OutputFieldDraft, type OutputType, type Row, type SubFieldType, type Scope } from './flow';
@@ -154,22 +154,23 @@ export function withPromptInputs(inputs: InputDraft[], prompt: string, inBody = 
 	return add.length === 0 ? inputs : [...inputs, ...add];
 }
 
-const SERVER_TYPE = { text: 'text', number: 'number', yes_no: 'yes_no', list: 'text_list', object_list: 'object_list' } as const;
+/** IMM-3274: the picker's type of a field: its base type, `_list` for a list, and a single object is `one_object`. */
+const serverType = (f: { type: OutputType; list?: boolean }): ValueType => valueTypeOf(f.type, f.list);
 
 /**
  * IMM-3245: a list of objects' fields as the server will hold them, for `item.<field>` in a for-each over it: a saved
  * field by its saved name, a new one by the name its label makes (as the save names it), unlabelled new ones left out.
  */
-function subFieldsOf(f: OutputFieldDraft, savedName: (id: string) => string | undefined): { name: string; label: string; type: (typeof SERVER_TYPE)[SubFieldType] }[] | undefined {
-	if (f.type !== 'object_list') return undefined;
+function subFieldsOf(f: OutputFieldDraft, savedName: (id: string) => string | undefined): { name: string; label: string; type: SubFieldType; list: boolean }[] | undefined {
+	if (f.type !== 'object') return undefined;
 	const subs = f.fields ?? [];
 	const names = previewNames(
 		subs.map((x, key) => {
 			const name = x.name ?? savedName(x.id);
-			return { key, name: name ?? '', saved: name !== undefined, label: x.label, type: SERVER_TYPE[x.type], description: '' };
+			return { key, name: name ?? '', saved: name !== undefined, label: x.label, type: 'text', list: false, description: '' };
 		})
 	);
-	return subs.flatMap((x, i) => (names[i] ? [{ name: names[i], label: x.label.trim() || names[i], type: SERVER_TYPE[x.type] }] : []));
+	return subs.flatMap((x, i) => (names[i] ? [{ name: names[i], label: x.label.trim() || names[i], type: x.type, list: !!x.list }] : []));
 }
 
 /**
@@ -183,7 +184,7 @@ function subFieldsOf(f: OutputFieldDraft, savedName: (id: string) => string | un
  * and the item's values (`item`, `item.<path>`, `item_index`); never a later step, nor a step of another body.
  */
 export function stepValues(flow: Flow, stepId: string, inputs: InputDraft[], savedName: (fieldId: string) => string | undefined = () => undefined): ValueOption[] {
-	const all: { id: string; name: string; slug: string; kind?: 'for_each'; output_fields: { name: string; label: string; type: (typeof SERVER_TYPE)[OutputType]; fields?: ReturnType<typeof subFieldsOf> }[] }[] = [];
+	const all: { id: string; name: string; slug: string; kind?: 'for_each'; output_fields: { name: string; label: string; type: OutputType; list: boolean; fields?: ReturnType<typeof subFieldsOf> }[] }[] = [];
 	const before: string[] = [];
 	/** IMM-3228: the slugs of for-eaches with a body (not a call form, nor one with neither yet), whose output is their yields. */
 	const bodies = new Set<string>();
@@ -211,7 +212,7 @@ export function stepValues(flow: Flow, stepId: string, inputs: InputDraft[], sav
 			for (const s of r.steps) {
 				// IMM-3230: a gate's shared fields too.
 				const fields = fieldsOf(s);
-				const names = previewNames(fields.map((f, key) => ({ key, name: '', saved: false, label: f.label, type: SERVER_TYPE[f.type], description: '' })));
+				const names = previewNames(fields.map((f, key) => ({ key, name: '', saved: false, label: f.label, type: 'text', list: false, description: '' })));
 				// IMM-3234: a variable's pinned name (a rename) is the name it saves under.
 				const pinned = pinnedNames(s, savedName);
 				const title = s.title.trim() || UNTITLED;
@@ -224,7 +225,7 @@ export function stepValues(flow: Flow, stepId: string, inputs: InputDraft[], sav
 						const name = pinned.get(f.id) || names[i];
 						if (name) fieldNames.set(f.id, name);
 						// IMM-3245: a list of objects' fields, so a for-each over it offers item.<field>.
-						return name ? [{ name, label: f.label.trim() || name, type: SERVER_TYPE[f.type], fields: subFieldsOf(f, savedName) }] : [];
+						return name ? [{ name, label: f.label.trim() || name, type: f.type, list: !!f.list, fields: subFieldsOf(f, savedName) }] : [];
 					})
 				});
 			}
@@ -249,7 +250,7 @@ export function stepValues(flow: Flow, stepId: string, inputs: InputDraft[], sav
 	const earlier = new Set([...before, ...looped]);
 	const variables = variablesOf(flow, savedName)
 		.filter((v) => earlier.has(v.stepId))
-		.map((v): ValueOption => ({ path: v.name, group: VARIABLES_GROUP, label: `${v.label} (from ${v.stepTitle})`, type: SERVER_TYPE[v.type], source: 'variable' }));
+		.map((v): ValueOption => ({ path: v.name, group: VARIABLES_GROUP, label: `${v.label} (from ${v.stepTitle})`, type: serverType(v), source: 'variable' }));
 	const counted = availableValues({
 		steps: all,
 		links: before.map((id) => ({ from_step_id: id, to_step_id: stepId })),

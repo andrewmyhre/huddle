@@ -123,7 +123,7 @@ describe('planSave: a body of every kind (IMM-3226)', () => {
 		f = addApproval(f, fe);
 		f = addStep(f, fe);
 		const s = lastStep(f, fe);
-		f = updateStep(f, s, { title: 'S', outcomes: [{ id: 'o-s', label: null, fields: [{ id: 'f-things', label: 'Things', type: 'list' }] }] });
+		f = updateStep(f, s, { title: 'S', outcomes: [{ id: 'o-s', label: null, fields: [{ id: 'f-things', label: 'Things', type: 'text', list: true }] }] });
 		f = addForEach(f, s, 'f-things');
 		const inner = lastRow(f, fe).id;
 		f = addStep(f, inner);
@@ -487,7 +487,7 @@ describe('planSave: the call form (IMM-3226, ADR 0006 3.6)', () => {
 		const before = st.flow;
 		let f = addStep(st.flow, 'row-2');
 		const added = lastStep(f, 'row-2');
-		f = updateStep(f, added, { outcomes: [{ id: 'o-n', label: null, fields: [{ id: 'f-parts', label: 'Parts', type: 'list' }] }] });
+		f = updateStep(f, added, { outcomes: [{ id: 'o-n', label: null, fields: [{ id: 'f-parts', label: 'Parts', type: 'text', list: true }] }] });
 		f = addForEach(f, added, 'f-parts');
 		const inner = lastRow(f, 'row-2').id;
 		f = addStep(f, inner);
@@ -920,7 +920,7 @@ describe('yield on a nested for-each, a join and a call form (IMM-3228)', () => 
 	it('creates a for-each in a body with yield', async () => {
 		const server = workflowStepsServer(oneBody().steps, oneBody().links);
 		const st = open(server);
-		let f = updateStep(st.flow, 'b', { outcomes: [{ id: 'o', label: null, fields: [{ id: 'bf', label: 'Parts', type: 'list' }] }] });
+		let f = updateStep(st.flow, 'b', { outcomes: [{ id: 'o', label: null, fields: [{ id: 'bf', label: 'Parts', type: 'text', list: true }] }] });
 		f = addForEach(f, 'b', 'bf');
 		const made = rowsIn(f.rows, 'row-2')![1];
 		f = setRowYield(f, made.id, true);
@@ -956,5 +956,21 @@ describe('the fake server’s yield rules (IMM-3222)', () => {
 		await expect(server.steps.patch('b', { yield: null as unknown as boolean })).rejects.toMatchObject({ status: 422 });
 		const moved = await server.steps.patch('b', { parent_step_id: null, yield: false });
 		expect(moved).toMatchObject({ parent_step_id: null, yield: false });
+	});
+});
+
+describe('planSave: legacy list fields (IMM-3274)', () => {
+	// A workflow saved before the list toggle holds text_list and object_list. Loading it and saving with no edit
+	// must send nothing: a PATCH would rewrite the stored form and an old pod could no longer read it.
+	it('sends no PATCH for a loaded workflow whose fields are text_list and object_list', async () => {
+		const fields: OutputField[] = [
+			{ name: 'ids', label: 'Ids', type: 'text_list', description: '' },
+			{ name: 'leaves', label: 'Leaves', type: 'object_list', description: '', fields: [{ name: 'tags', label: 'Tags', type: 'text_list', description: '' }, { name: 'id', label: 'Id', type: 'text', description: '' }] }
+		];
+		const server = workflowStepsServer([step('a', 0, { output_fields: fields }), step('b', 1)], [link('l1', 'a', 'b')]);
+		const st = open(server);
+		expect(plan(st)).toEqual([]);
+		expect(await saveAndReload(server, st)).toEqual([]);
+		expect(server.state().steps.find((s) => s.id === 'a')!.output_fields).toEqual(fields);
 	});
 });

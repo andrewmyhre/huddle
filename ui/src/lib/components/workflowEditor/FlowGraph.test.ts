@@ -79,7 +79,7 @@ describe('group controls (IMM-3184)', () => {
 
 describe('for-each containers (IMM-3184, IMM-3191)', () => {
 	afterEach(cleanup);
-	const src = { id: 'q', title: 'Find issues', prompt: '', outcomes: [{ id: 'o1', label: null, fields: [{ id: 'issues', label: 'Issues', type: 'list' as const }] }] };
+	const src = { id: 'q', title: 'Find issues', prompt: '', outcomes: [{ id: 'o1', label: null, fields: [{ id: 'issues', label: 'Issues', type: 'text' as const, list: true }] }] };
 	const fixWorkflows = [
 		{ id: 'w1', name: 'Fix one issue', inputs: [{ name: 'issue' }] },
 		{ id: 'w2', name: 'Triage', inputs: [{ name: 'a' }, { name: 'b' }] }
@@ -181,7 +181,7 @@ describe('outcomes in the graph (IMM-3196)', () => {
 			title: 'Find issues',
 			prompt: '',
 			outcomes: [
-				{ id: 'o1', label: 'Found', fields: [{ id: 'issues', label: 'Issues', type: 'list' as const }] },
+				{ id: 'o1', label: 'Found', fields: [{ id: 'issues', label: 'Issues', type: 'text' as const, list: true }] },
 				{ id: 'o2', label: 'None', fields: [] }
 			]
 		};

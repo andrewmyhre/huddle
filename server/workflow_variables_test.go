@@ -211,7 +211,7 @@ func TestVariableInEveryTemplate(t *testing.T) {
 			"G":     "approve {{note}}?",
 		},
 		inputs: []WorkflowDeclaredInput{{Name: "repo", Label: "Repo"}}})
-	promote(&top, "Split", OutputField{Name: "ids", Type: fieldTextList}, OutputField{Name: "note"})
+	promote(&top, "Split", OutputField{Name: "ids", Type: fieldText, List: true}, OutputField{Name: "note"})
 	known(&top, callee)
 	call(&top, &top, "Call", callee, map[string]string{"q": "{{note}}-{{repo}}"})
 	for i := range top.Steps {
@@ -329,7 +329,7 @@ func TestVariableBodyScope(t *testing.T) {
 	})
 	top := wf(flowSpec{names: []string{"Split", "Each", "Late", "After"}, links: []string{"Split:*>Each", "Each:*>Late", "Late:*>After"},
 		prompts: map[string]string{"After": "after [{{inner}}] [{{late}}]"}})
-	promote(&top, "Split", OutputField{Name: "ids", Type: fieldTextList}, OutputField{Name: "note"})
+	promote(&top, "Split", OutputField{Name: "ids", Type: fieldText, List: true}, OutputField{Name: "note"})
 	promote(&top, "Late", OutputField{Name: "late"})
 	body := wf(flowSpec{names: []string{"B1", "B2"}, links: []string{"B1:*>B2"}, prompts: map[string]string{
 		"B1": "b1 [{{inner}}]",
@@ -369,7 +369,7 @@ func TestVariableSiblingBodyIsEmpty(t *testing.T) {
 	})
 	top := wf(flowSpec{names: []string{"Split", "E1", "E2", "After"}, links: []string{"Split:*>E1", "E1:*>E2", "E2:*>After"},
 		prompts: map[string]string{"After": "after [{{inner}}]"}})
-	promote(&top, "Split", OutputField{Name: "ids", Type: fieldTextList})
+	promote(&top, "Split", OutputField{Name: "ids", Type: fieldText, List: true})
 	b1 := wf(flowSpec{names: []string{"B1"}, prompts: map[string]string{"B1": "b1"}})
 	promote(&b1, "B1", OutputField{Name: "inner"})
 	withBody(&top, "E1", b1, "ids", 1)
@@ -396,9 +396,9 @@ func TestVariableNestedBodyInherits(t *testing.T) {
 		return answerWith("Ok")
 	})
 	top := wf(flowSpec{names: []string{"Split", "Each"}, links: []string{"Split:*>Each"}})
-	promote(&top, "Split", OutputField{Name: "ids", Type: fieldTextList}, OutputField{Name: "note"})
+	promote(&top, "Split", OutputField{Name: "ids", Type: fieldText, List: true}, OutputField{Name: "note"})
 	body := wf(flowSpec{names: []string{"Pre", "Inner"}, links: []string{"Pre:*>Inner"}})
-	promote(&body, "Pre", OutputField{Name: "parts", Type: fieldTextList})
+	promote(&body, "Pre", OutputField{Name: "parts", Type: fieldText, List: true})
 	withBody(&body, "Inner", wf(flowSpec{names: []string{"Leaf"}, prompts: map[string]string{"Leaf": "leaf {{item}} {{note}} {{parts}}"}}), "parts", 1)
 	withBody(&top, "Each", body, "ids", 1)
 	id := f.insertSnap(top, nil, RunPending)
@@ -483,7 +483,7 @@ func TestVariableGraphWarnings(t *testing.T) {
 	// body variable read outside is body_step_ref; a for-each over a text
 	// variable is not_a_list; a body variable read in a nested body is fine.
 	steps = []graphStep{
-		{ID: "p", Name: "P", OutputFields: append(promoted("note", fieldText), promoted("ids", fieldTextList)...)},
+		{ID: "p", Name: "P", OutputFields: append(promoted("note", fieldText), OutputField{Name: "ids", Label: "ids", Type: fieldText, List: true, Variable: true})},
 		{ID: "e", Name: "E", Kind: kindForEach, ListPath: "ids"},
 		{ID: "b1", Name: "B1", Parent: "e", Prompt: "{{note}}", OutputFields: promoted("inner", fieldText)},
 		{ID: "n", Name: "N", Parent: "e", Kind: kindForEach, ListPath: "note"},

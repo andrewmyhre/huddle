@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { getContext, onMount, tick } from 'svelte';
-	import { addField as withField, addOutcome as withOutcome, isListField, newField, newOutcome, newSubField, OUTPUT_TYPES, SUB_FIELD_TYPES, tidyOutcomes, UNTITLED, type Outcome, type OutputFieldDraft, type OutputType, type RepeatRoute, type SubFieldDraft, type SubFieldType, type Then, type ThenChoice } from './flow';
+	import { addField as withField, addOutcome as withOutcome, isListField, newField, newOutcome, newSubField, OUTPUT_TYPES, SUB_FIELD_TYPES, tidyOutcomes, typeMark, UNTITLED, type Outcome, type OutputFieldDraft, type OutputType, type RepeatRoute, type SubFieldDraft, type SubFieldType, type Then, type ThenChoice } from './flow';
 	import { conditionProblem, MAX_FIELD_DESCRIPTION, MAX_FIELD_LABEL, MAX_OUTPUT_FIELDS, OBJECT_EMPTY, OBJECT_FULL } from './fieldRules';
 	import { autosize } from './autosize';
 	import { routeKey } from './branches';
@@ -39,7 +39,7 @@
 	 * disabled on a yielding step, saying why; a name the server would refuse (an input's, another step's variable,
 	 * a reserved one) is refused in place, in its words.
 	 *
-	 * IMM-3245: the types are Text, Number, Yes/no, List and List of objects. A list of objects shows how many fields its
+	 * IMM-3245: the types are Text, Number, Yes/no and Object, each optionally a list (IMM-3274). An object shows how many fields its
 	 * objects have ("3 fields"); pressing it expands them in place under the field, where each is named in place, given a
 	 * type from a small menu and removed, and "+ field" adds one up to the server's 20. A field's description is what
 	 * the agent reads: Describe in its toolbar, or a press on the description shown under it, edits it in place (Enter
@@ -225,8 +225,14 @@
 
 	const nameOf = (f: OutputFieldDraft) => f.label || 'Unnamed field';
 	const outcomeName = (o: Outcome) => o.label || `Unnamed ${noun}`;
-	const markOf = (t: OutputType) => OUTPUT_TYPES.find((o) => o.value === t)?.mark ?? '';
-	const labelOf = (t: OutputType) => OUTPUT_TYPES.find((o) => o.value === t)?.label ?? '';
+	/** IMM-3274: a list shows its type's glyph in brackets: `[Aa]` is a list of text. */
+	const markOf = (t: OutputType, list?: boolean) => typeMark(t, list);
+	const labelOf = (t: OutputType, list?: boolean) => {
+		const label = OUTPUT_TYPES.find((o) => o.value === t)?.label ?? '';
+		return list ? `${label} list` : label;
+	};
+	/** What an object's fields belong to: each item of a list of objects, or the object itself. */
+	const itemOf = (f: OutputFieldDraft) => (f.list ? `each ${nameOf(f)} item` : nameOf(f));
 	const isEditing = (kind: Editing['kind'], id: string) => editing?.kind === kind && editing.id === id;
 
 	/** IMM-3201: the page's registry of the name in progress, and whether a change of this component's own is being sent. */
@@ -474,6 +480,12 @@
 	}
 
 	/** IMM-3245: a list of objects' field's type; retyping the one being named is part of its add. */
+	function relistSub(id: string, list: boolean) {
+		const base = editing && editing.id !== id ? commit(true) : outcomes;
+		const at = findSub(id, base);
+		if (!at || !!at.sub.list === list) return;
+		change(updateSub(id, { list }, base), blank(id, base) ? 'add' : undefined);
+	}
 	function retypeSub(id: string, type: SubFieldType) {
 		const base = editing && editing.id !== id ? commit(true) : outcomes;
 		const at = findSub(id, base);
@@ -514,12 +526,23 @@
 		return unpinned;
 	};
 
+	/** IMM-3274: any type is a list or not; the toggle keeps the type and the object's fields. */
+	function relist(id: string) {
+		const base = editing && editing.id !== id ? commit(true) : outcomes;
+		const f = findField(id, base);
+		if (f === undefined) return;
+		change(
+			mapFields((fs) => fs.map((x) => (x.id === id ? (x.list ? (({ list: _list, ...rest }) => rest)(x) : { ...x, list: true }) : x)), base),
+			blank(id, base) ? 'add' : undefined
+		);
+	}
+
 	function retype(id: string, type: OutputType) {
 		// IMM-3201: retyping the field being named is part of its add; retyping another finishes that name first.
 		const base = editing && editing.id !== id ? commit(true) : outcomes;
 		if (findField(id, base) === undefined) return;
 		// IMM-3245: a field made a list of objects shows its objects' fields, so the first one can be added at once.
-		if (type === 'object_list' && !isOpen(id)) open = [...open, id];
+		if (type === 'object' && !isOpen(id)) open = [...open, id];
 		change(
 			mapFields((fs) => fs.map((f) => (f.id === id ? { ...f, type } : f)), base),
 			blank(id, base) ? 'add' : undefined
@@ -588,13 +611,13 @@
 									<span id="{uid}-clash" class="visually-hidden" aria-live="polite">{clash}</span>
 									{#if refused}<span class="refused" role="alert">{refused}</span>{/if}
 								{:else}
-									<button type="button" class="name editable" class:unset={!f.label} aria-label="Edit field: {nameOf(f)}, {labelOf(f.type)}" title={nameOf(f)} onclick={() => edit('field', f.id, f.label)}>{nameOf(f)}</button>
+									<button type="button" class="name editable" class:unset={!f.label} aria-label="Edit field: {nameOf(f)}, {labelOf(f.type, f.list)}" title={nameOf(f)} onclick={() => edit('field', f.id, f.label)}>{nameOf(f)}</button>
 								{/if}
 								<span class="sep" aria-hidden="true">·</span>
-								<span class="mark" title={labelOf(f.type)} aria-hidden="true">{markOf(f.type)}</span>
-								{#if f.type === 'object_list'}
+								<span class="mark" title={labelOf(f.type, f.list)} aria-hidden="true">{markOf(f.type, f.list)}</span>
+								{#if f.type === 'object'}
 									<!-- IMM-3245: how many fields its objects have; a press shows them in place, under the field. -->
-									<button type="button" class="subs-toggle" class:unset={(f.fields ?? []).length === 0} onpointerdown={keepFocus} aria-expanded={isOpen(f.id)} aria-controls="{uid}-more-{f.id}" aria-label="Fields of each {nameOf(f)} item: {countWords((f.fields ?? []).length)}" onclick={() => toggleOpen(f.id)}>{countWords((f.fields ?? []).length)}</button>
+									<button type="button" class="subs-toggle" class:unset={(f.fields ?? []).length === 0} onpointerdown={keepFocus} aria-expanded={isOpen(f.id)} aria-controls="{uid}-more-{f.id}" aria-label="Fields of {itemOf(f)}: {countWords((f.fields ?? []).length)}" onclick={() => toggleOpen(f.id)}>{countWords((f.fields ?? []).length)}</button>
 								{/if}
 								{#if f.variable && variables}
 									<!-- IMM-3234: a promoted field reads as the variable later steps use. IMM-3244: a yes/no one renders true or false. -->
@@ -607,8 +630,10 @@
 										{#each OUTPUT_TYPES as t (t.value)}
 											<button type="button" class="tool" onpointerdown={keepFocus} aria-pressed={f.type === t.value} aria-label="{t.label} field" title={t.label} onclick={() => retype(f.id, t.value)}>{t.short ?? t.label}</button>
 										{/each}
+										<!-- IMM-3274: any type is a list or not. -->
+										<button type="button" class="tool list" onpointerdown={keepFocus} aria-pressed={f.list === true} aria-label="Make {nameOf(f)} a list" title={f.list ? 'A list: press to make it a single value' : 'Make a list of this type'} onclick={() => relist(f.id)}>List</button>
 										<!-- IMM-3191: a named outcome's list is missing when another outcome is chosen, so no for-each over it. -->
-										{#if isListField(f.type) && o.label === null && onforeach}
+										{#if isListField(f) && o.label === null && onforeach}
 											<button type="button" class="tool foreach" onpointerdown={keepFocus} aria-label="For each item of {nameOf(f)}" title="Run a workflow once for each item of this list" onclick={() => onforeach(f.id)}>⟳ For each</button>
 										{/if}
 										{#if variables}
@@ -634,7 +659,7 @@
 									</div>
 								{/if}
 							</li>
-							{#if f.description || isEditing('description', f.id) || (f.type === 'object_list' && isOpen(f.id))}
+							{#if f.description || isEditing('description', f.id) || (f.type === 'object' && isOpen(f.id))}
 								<!-- IMM-3245: under the field, its description and a list of objects' fields, when shown. -->
 								<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 								<li class="more" id="{uid}-more-{f.id}" data-testid="field-more" aria-label="More of {nameOf(f)}" onpointerdown={() => (selected = null)}>
@@ -647,34 +672,38 @@
 											<button type="button" class="description editable" aria-label="Edit description of {nameOf(f)}" onclick={() => edit('description', f.id, f.description ?? '')}>{f.description}</button>
 										{/if}
 									{/if}
-									{#if f.type === 'object_list' && isOpen(f.id)}
+									{#if f.type === 'object' && isOpen(f.id)}
 										{@const subs = f.fields ?? []}
-										<div class="subs" role="group" aria-label="Fields of each {nameOf(f)} item" data-testid="sub-fields">
+										<div class="subs" role="group" aria-label="Fields of {itemOf(f)}" data-testid="sub-fields">
 											{#if subs.length === 0}<p class="subs-empty">{sentence(OBJECT_EMPTY)}</p>{/if}
 											<ul class="sub-list">
 												{#each subs as x (x.id)}
-													<li class="sub" data-testid="sub-field" data-type={x.type}>
+													<li class="sub" data-testid="sub-field" data-type={x.type} data-list={x.list === true}>
 														<div class="sub-row">
 															{#if readonly}
 																<span class="sub-name text" class:unset={!x.label}>{subName(x)}</span>
 															{:else if isEditing('sub', x.id)}
-																<input bind:this={input} bind:value={draft} class="sub-name input" maxlength={MAX_FIELD_LABEL} aria-label="Name of a field of each {nameOf(f)} item" aria-invalid={clash !== ''} aria-describedby="{uid}-clash" placeholder="Name" oninput={() => (clash = '')} onkeydown={key} onblur={() => commit(true)} />
+																<input bind:this={input} bind:value={draft} class="sub-name input" maxlength={MAX_FIELD_LABEL} aria-label="Name of a field of {itemOf(f)}" aria-invalid={clash !== ''} aria-describedby="{uid}-clash" placeholder="Name" oninput={() => (clash = '')} onkeydown={key} onblur={() => commit(true)} />
 																<span id="{uid}-clash" class="visually-hidden" aria-live="polite">{clash}</span>
 															{:else}
-																<button type="button" class="sub-name editable" class:unset={!x.label} aria-label="Edit field of each {nameOf(f)} item: {subName(x)}" title={subName(x)} onclick={() => edit('sub', x.id, x.label)}>{subName(x)}</button>
+																<button type="button" class="sub-name editable" class:unset={!x.label} aria-label="Edit field of {itemOf(f)}: {subName(x)}" title={subName(x)} onclick={() => edit('sub', x.id, x.label)}>{subName(x)}</button>
 															{/if}
 															<select class="sub-type" aria-label="Type of {subName(x)}" value={x.type} disabled={readonly} onchange={(e) => retypeSub(x.id, e.currentTarget.value as SubFieldType)}>
 																{#each SUB_FIELD_TYPES as t (t.value)}
 																	<option value={t.value}>{t.mark} {t.label}</option>
 																{/each}
 															</select>
+															<label class="sub-list" title="A list of this type">
+																<input type="checkbox" aria-label="List: {subName(x)}" checked={x.list === true} disabled={readonly} onchange={(e) => relistSub(x.id, e.currentTarget.checked)} />
+																List
+															</label>
 															{#if !readonly}
 																{#if !x.description && !isEditing('subdesc', x.id)}
 																	<button type="button" class="sub-tool" onpointerdown={keepFocus} aria-label="Describe {subName(x)}" title="What the agent should put in this field" onclick={() => edit('subdesc', x.id, '')}>
 																		<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M3 4h10M3 8h10M3 12h6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
 																	</button>
 																{/if}
-																<button type="button" class="sub-tool remove" onpointerdown={keepFocus} aria-label="Remove {subName(x)} from each {nameOf(f)} item" onclick={() => removeSub(x.id)}>
+																<button type="button" class="sub-tool remove" onpointerdown={keepFocus} aria-label="Remove {subName(x)} from {itemOf(f)}" onclick={() => removeSub(x.id)}>
 																	<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" /></svg>
 																</button>
 															{/if}
@@ -693,7 +722,7 @@
 											</ul>
 											{#if !readonly}
 												{@const full = subs.length >= MAX_OUTPUT_FIELDS}
-												<button type="button" class="sub-add" onpointerdown={keepFocus} aria-disabled={full || undefined} aria-label="Add a field to each {nameOf(f)} item" title={full ? sentence(OBJECT_FULL) : undefined} onclick={() => addSub(f.id)}>+ field</button>
+												<button type="button" class="sub-add" onpointerdown={keepFocus} aria-disabled={full || undefined} aria-label="Add a field to {itemOf(f)}" title={full ? sentence(OBJECT_FULL) : undefined} onclick={() => addSub(f.id)}>+ field</button>
 												{#if subRefused === f.id}<p class="refused" role="alert">{sentence(OBJECT_FULL)}</p>{/if}
 											{/if}
 										</div>
@@ -1190,6 +1219,12 @@
 		white-space: nowrap;
 	}
 
+	.sub-list {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.125rem;
+		font-size: var(--font-size-s, 0.75rem);
+	}
 	.sub-type {
 		flex: 0 1 auto;
 		min-width: 0;

@@ -358,7 +358,7 @@ func TestApprovalGateAnsweredWhileDownIsFoundOnRestart(t *testing.T) {
 
 func TestGateOutputFillsEmptyFieldsAndChecksTypes(t *testing.T) {
 	t.Parallel()
-	fields := []OutputField{{Name: "decision", Label: "Decision", Type: fieldText}, {Name: "score", Label: "Score", Type: fieldNumber}, {Name: "tags", Label: "Tags", Type: fieldTextList}}
+	fields := []OutputField{{Name: "decision", Label: "Decision", Type: fieldText}, {Name: "score", Label: "Score", Type: fieldNumber}, {Name: "tags", Label: "Tags", Type: fieldText, List: true}}
 	raw, err := gateOutput(fields, "Approve", "fine", map[string]any{"decision": "go"}, "u1")
 	if err != nil {
 		t.Fatal(err)

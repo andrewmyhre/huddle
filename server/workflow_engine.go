@@ -927,9 +927,13 @@ func buildStepPromptIn(step *RunSnapshotStep, values map[string]string, declared
 			if f.AnswerID != "" {
 				only = fmt.Sprintf(" (only when the answer is %q)", labels[f.AnswerID])
 			}
-			fmt.Fprintf(&b, "- %q (%s)%s: %s\n", f.Name, typeName(f.Type), only, fieldHint(f.Label, f.Description))
+			fmt.Fprintf(&b, "- %q (%s)%s: %s\n", f.Name, typeName(f.Type, f.List), only, fieldHint(f.Label, f.Description))
 			for _, sf := range f.Fields {
-				fmt.Fprintf(&b, "  - each item has %q (%s): %s\n", sf.Name, typeName(sf.Type), fieldHint(sf.Label, sf.Description))
+				has := "it has"
+				if f.List {
+					has = "each item has"
+				}
+				fmt.Fprintf(&b, "  - %s %q (%s): %s\n", has, sf.Name, typeName(sf.Type, sf.List), fieldHint(sf.Label, sf.Description))
 			}
 		}
 	}

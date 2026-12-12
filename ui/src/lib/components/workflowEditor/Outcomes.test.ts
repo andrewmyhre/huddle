@@ -5,7 +5,9 @@ import StepCard from './StepCard.svelte';
 import source from './Outcomes.svelte?raw';
 import type { Outcome, OutputFieldDraft, StepNode } from './flow';
 
-const field = (id: string, label = '', type: OutputFieldDraft['type'] = 'text'): OutputFieldDraft => ({ id, label, type });
+/** IMM-3274: a draft's type as the tests write it: `list` is a list of text and `object_list` a list of objects. */
+const typed = (type: OutputFieldDraft['type'] | 'list' | 'object_list'): Pick<OutputFieldDraft, 'type' | 'list'> => (type === 'list' ? { type: 'text', list: true } : type === 'object_list' ? { type: 'object', list: true } : { type });
+const field = (id: string, label = '', type: OutputFieldDraft['type'] | 'list' | 'object_list' = 'text'): OutputFieldDraft => ({ id, label, ...typed(type) });
 const implicit = (...fields: OutputFieldDraft[]): Outcome[] => [{ id: 'o0', label: null, fields }];
 /** A field row as read: its name, a dot and its type mark (its toolbar left out). */
 const rowText = (n: HTMLElement) => [...n.children].filter((c) => c.getAttribute('role') !== 'toolbar').map((c) => c.textContent?.trim()).join(' ');
@@ -25,8 +27,9 @@ describe('fields of the implicit outcome (IMM-3184, IMM-3196)', () => {
 	it('shows its fields with their type marks and no outcome header, and renames one in place like a title', async () => {
 		const onchange = vi.fn();
 		render(Outcomes, { stepTitle: 'Triage', outcomes: implicit(field('a', 'Blue'), field('b', 'Issues', 'list')), onchange });
-		expect(screen.getAllByTestId('output-field').map((n) => n.dataset.type)).toEqual(['text', 'list']);
-		expect(screen.getAllByTestId('output-field').map(rowText)).toEqual(['Blue · Aa', 'Issues · [ ]']);
+		expect(screen.getAllByTestId('output-field').map((n) => n.dataset.type)).toEqual(['text', 'text']);
+		expect(screen.getAllByTestId('output-field').map((n) => n.querySelector('.mark')!.textContent)).toEqual(['Aa', '[Aa]']);
+		expect(screen.getAllByTestId('output-field').map(rowText)).toEqual(['Blue · Aa', 'Issues · [Aa]']);
 		expect(screen.queryByRole('button', { name: /^Edit output/ })).toBeNull();
 		expect(screen.getByRole('group', { name: 'Fields of Triage' })).toBeTruthy();
 		await fireEvent.click(screen.getByRole('button', { name: 'Edit field: Blue, Text' }));
@@ -67,7 +70,7 @@ describe('fields of the implicit outcome (IMM-3184, IMM-3196)', () => {
 		await fireEvent.pointerDown(row);
 		expect(row.classList.contains('selected')).toBe(true);
 		expect(source).toMatch(/\.field\.selected \.tools,\s*\.field:hover \.tools,\s*\.field:focus-within \.tools \{[^}]*opacity: 1;/);
-		await fireEvent.pointerDown(screen.getByRole('button', { name: 'List field' }));
+		await fireEvent.pointerDown(screen.getByRole('button', { name: 'Make Issues a list' }));
 		expect(row.classList.contains('selected')).toBe(true);
 		await fireEvent.pointerDown(document.body);
 		expect(row.classList.contains('selected')).toBe(false);
@@ -124,7 +127,7 @@ describe('outcomes (IMM-3196)', () => {
 		const node = within(groups[0]).getByRole('button', { name: 'Output Approved' });
 		expect(within(groups[0]).getByTestId('output-field').compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 		expect(within(groups[0]).getAllByTestId('output-field').map(rowText)).toEqual(['Summary · Aa']);
-		expect(within(groups[1]).getAllByTestId('output-field').map(rowText)).toEqual(['Comments · [ ]', 'Risk · #']);
+		expect(within(groups[1]).getAllByTestId('output-field').map(rowText)).toEqual(['Comments · [Aa]', 'Risk · #']);
 		// Each field keeps its own toolbar.
 		expect(within(groups[1]).getAllByRole('toolbar').map((t) => t.getAttribute('aria-label'))).toEqual(['Field Comments', 'Field Risk']);
 	});

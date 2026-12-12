@@ -65,7 +65,7 @@ describe('input mapping (IMM-3227)', () => {
 	});
 
 	it('offers a call-form for-each’s mapping the item and the steps before the for-each', () => {
-		let f: Flow = { rows: [{ id: 'row-1', steps: [{ id: 'q', title: 'Find', prompt: '', outcomes: [{ id: 'o', label: null, fields: [{ id: 'f', label: 'Issues', type: 'list' }] }] }] }] };
+		let f: Flow = { rows: [{ id: 'row-1', steps: [{ id: 'q', title: 'Find', prompt: '', outcomes: [{ id: 'o', label: null, fields: [{ id: 'f', label: 'Issues', type: 'text', list: true }] }] }] }] };
 		f = addForEach(f, 'q', 'f');
 		f = addStep(f, null);
 		const after = f.rows.at(-1)!.steps[0].id;

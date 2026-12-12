@@ -19,7 +19,10 @@ export const TYPE_WORDS: Record<string, string> = {
 	text: 'text',
 	number: 'number',
 	yes_no: 'yes or no',
+	object: 'object',
 	text_list: 'list of text',
+	number_list: 'list of numbers',
+	yes_no_list: 'list of yes or no',
 	object_list: 'list of objects'
 };
 

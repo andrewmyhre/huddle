@@ -22,12 +22,82 @@ import (
 
 // Field types. The JSON a field holds is in the comment.
 const (
-	fieldText       = "text"        // string
-	fieldNumber     = "number"      // number
-	fieldYesNo      = "yes_no"      // boolean
-	fieldTextList   = "text_list"   // array of strings
-	fieldObjectList = "object_list" // array of objects, one level deep
+	fieldText   = "text"   // string
+	fieldNumber = "number" // number
+	fieldYesNo  = "yes_no" // boolean
+	fieldObject = "object" // object, one level deep
 )
+
+// A field is one of these base types and, with List set (IMM-3274), a list of
+// it. The first release stored two list types, text_list and object_list; they
+// are still read and accepted (legacyType) and mean text and object with List.
+const (
+	legacyTextList   = "text_list"
+	legacyObjectList = "object_list"
+)
+
+// legacyType maps a stored or sent type to a base type and list flag: the
+// legacy list types become their base with list set, anything else is kept.
+func legacyType(t string, list bool) (string, bool) {
+	switch t {
+	case legacyTextList:
+		return fieldText, true
+	case legacyObjectList:
+		return fieldObject, true
+	}
+	return t, list
+}
+
+// storedType is the type and list flag a field is written to the database
+// with. A rolling deploy runs the previous version beside this one, and that
+// version knows only text, number, yes_no, object, text_list and object_list:
+// it reads text with list as a scalar text field and panics on a type it does
+// not know. So the combinations it understands are stored in their legacy form
+// (text and list as text_list, object and list as object_list, no list flag),
+// and only a combination that version cannot have (a list of numbers or of
+// yes/no values, a single object, a list sub-field of those) is stored in the
+// new form. Every write to the database goes through storedType and its
+// callers below. API responses and YAML export keep the new form. A later
+// release can store the new form once no previous-version pod remains; the
+// readers (legacyType) accept both forms either way.
+func storedType(t string, list bool) (string, bool) {
+	if list {
+		switch t {
+		case fieldText:
+			return legacyTextList, false
+		case fieldObject:
+			return legacyObjectList, false
+		}
+	}
+	return t, list
+}
+
+// storedSubFields is subs in the stored form (storedType), as a copy.
+func storedSubFields(subs []OutputSubField) []OutputSubField {
+	if subs == nil {
+		return nil
+	}
+	out := make([]OutputSubField, len(subs))
+	for i, f := range subs {
+		f.Type, f.List = storedType(f.Type, f.List)
+		out[i] = f
+	}
+	return out
+}
+
+// storedOutputFields is a declaration in the stored form (storedType), as a copy.
+func storedOutputFields(in []OutputField) []OutputField {
+	if in == nil {
+		return nil
+	}
+	out := make([]OutputField, len(in))
+	for i, f := range in {
+		f.Type, f.List = storedType(f.Type, f.List)
+		f.Fields = storedSubFields(f.Fields)
+		out[i] = f
+	}
+	return out
+}
 
 const (
 	maxOutputFields     = 20
@@ -40,22 +110,37 @@ const (
 
 var outputFieldName = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
-// OutputSubField is a field of the objects in an object_list field. It cannot
-// itself be a list of objects: a declaration nests one level.
+// OutputSubField is a field of the objects in an object field. It cannot
+// itself be an object: a declaration nests one level.
 type OutputSubField struct {
 	Name        string `json:"name" doc:"The field's name: a lowercase letter, then lowercase letters, digits and underscores, at most 40 characters. Unique in the object."`
 	Label       string `json:"label" doc:"What the field is called to a person: 1 to 100 characters once trimmed."`
-	Type        string `json:"type" enum:"text,number,yes_no,text_list" doc:"text (a string), number, yes_no (true or false) or text_list (a list of strings)."`
+	Type        string `json:"type" enum:"text,number,yes_no,text_list" doc:"text (a string), number or yes_no (true or false). The legacy text_list is still accepted and means text with list set."`
+	List        bool   `json:"list,omitempty" required:"false" doc:"True when the field is a list of its type. Omitted is false."`
 	Description string `json:"description" required:"false" doc:"Tells the agent what to put in the field: at most 500 characters. Empty when there is none."`
+}
+
+// UnmarshalJSON reads the legacy text_list as text with List set, so a stored
+// declaration or snapshot from before IMM-3274 loads unchanged.
+func (s *OutputSubField) UnmarshalJSON(b []byte) error {
+	type plain OutputSubField
+	p := plain(*s)
+	if err := json.Unmarshal(b, &p); err != nil {
+		return err
+	}
+	p.Type, p.List = legacyType(p.Type, p.List)
+	*s = OutputSubField(p)
+	return nil
 }
 
 // OutputField is one declared field of a step's output.
 type OutputField struct {
 	Name        string           `json:"name" doc:"The field's name: a lowercase letter, then lowercase letters, digits and underscores, at most 40 characters. Unique in the step. Later steps read it as steps.<step>.output.<name>."`
 	Label       string           `json:"label" doc:"What the field is called to a person: 1 to 100 characters once trimmed."`
-	Type        string           `json:"type" enum:"text,number,yes_no,text_list,object_list" doc:"text (a string), number, yes_no (true or false), text_list (a list of strings) or object_list (a list of objects with the fields below). Every declared field is required in the agent's reply, but an empty string or an empty list is a valid value."`
+	Type        string           `json:"type" enum:"text,number,yes_no,object,text_list,object_list" doc:"text (a string), number, yes_no (true or false) or object (an object with the fields below). The legacy text_list and object_list are still accepted and mean text and object with list set. Every declared field is required in the agent's reply, but an empty string or an empty list is a valid value."`
+	List        bool             `json:"list,omitempty" required:"false" doc:"True when the field is a list of its type (a list of text, of numbers, of yes/no values or of objects). Omitted is false."`
 	Description string           `json:"description" required:"false" doc:"Tells the agent what to put in the field: at most 500 characters. Empty when there is none."`
-	Fields      []OutputSubField `json:"fields,omitempty" required:"false" doc:"object_list only: the fields of each object, at least 1 and at most 20, of type text, number, yes_no or text_list."`
+	Fields      []OutputSubField `json:"fields,omitempty" required:"false" doc:"object only: the fields of the object (or of each item of a list of objects), at least 1 and at most 20, of type text, number or yes_no, each optionally a list."`
 	// AnswerID ties the field to one outcome (IMM-3195): the field is asked for
 	// and required only when the agent picks that answer. Empty applies to every
 	// outcome.
@@ -65,11 +150,24 @@ type OutputField struct {
 	Variable bool `json:"variable,omitempty" required:"false" doc:"Promote the field to a workflow variable (IMM-3233): any later step reads it as {{name}}, the field's name, which resolves as steps.<step>.output.<name> does (the latest finished execution of this step the reading step can see; empty before it has run). A variable of a for-each body step is visible only inside that body. 422 when the name is item, item_index or steps, is the name of one of the workflow's inputs, or is promoted by another field of the workflow, and on a step that yields. Omitted is false."`
 }
 
+// UnmarshalJSON reads the legacy text_list and object_list as their base type
+// with List set, so a stored declaration or snapshot loads unchanged.
+func (f *OutputField) UnmarshalJSON(b []byte) error {
+	type plain OutputField
+	p := plain(*f)
+	if err := json.Unmarshal(b, &p); err != nil {
+		return err
+	}
+	p.Type, p.List = legacyType(p.Type, p.List)
+	*f = OutputField(p)
+	return nil
+}
+
 func validFieldType(t string, nested bool) bool {
 	switch t {
-	case fieldText, fieldNumber, fieldYesNo, fieldTextList:
+	case fieldText, fieldNumber, fieldYesNo:
 		return true
-	case fieldObjectList:
+	case fieldObject:
 		return !nested
 	}
 	return false
@@ -113,10 +211,11 @@ func cleanOutputFields(in []OutputField) ([]OutputField, error) {
 			return nil, huma.Error422UnprocessableEntity(where + " is declared twice")
 		}
 		seen[name] = true
-		if !validFieldType(f.Type, false) {
-			return nil, huma.Error422UnprocessableEntity(where + ": type must be one of text, number, yes_no, text_list, object_list")
+		typ, list := legacyType(f.Type, f.List)
+		if !validFieldType(typ, false) {
+			return nil, huma.Error422UnprocessableEntity(where + ": type must be one of text, number, yes_no, object")
 		}
-		c := OutputField{Name: name, Label: label, Type: f.Type, Description: desc, Variable: f.Variable}
+		c := OutputField{Name: name, Label: label, Type: typ, List: list, Description: desc, Variable: f.Variable}
 		if a := strings.TrimSpace(f.AnswerID); a != "" {
 			id, err := parseUUID(a)
 			if err != nil || !id.Valid {
@@ -124,15 +223,15 @@ func cleanOutputFields(in []OutputField) ([]OutputField, error) {
 			}
 			c.AnswerID = uuidString(id)
 		}
-		if f.Type != fieldObjectList {
+		if typ != fieldObject {
 			if len(f.Fields) > 0 {
-				return nil, huma.Error422UnprocessableEntity(where + ": only an object_list field has fields")
+				return nil, huma.Error422UnprocessableEntity(where + ": only an object field has fields")
 			}
 			out = append(out, c)
 			continue
 		}
 		if len(f.Fields) == 0 {
-			return nil, huma.Error422UnprocessableEntity(where + ": a list of objects needs at least one field for the objects")
+			return nil, huma.Error422UnprocessableEntity(where + ": an object needs at least one field")
 		}
 		if len(f.Fields) > maxOutputFields {
 			return nil, huma.Error422UnprocessableEntity(where + ": an object has at most 20 fields")
@@ -149,13 +248,14 @@ func cleanOutputFields(in []OutputField) ([]OutputField, error) {
 				return nil, huma.Error422UnprocessableEntity(sw + " is declared twice")
 			}
 			subSeen[sn] = true
-			if s.Type == fieldObjectList {
-				return nil, huma.Error422UnprocessableEntity(sw + ": a list of objects cannot hold another list of objects; declare it with fields of text, number, yes_no or text_list")
+			st, sList := legacyType(s.Type, s.List)
+			if st == fieldObject || st == legacyObjectList {
+				return nil, huma.Error422UnprocessableEntity(sw + ": an object cannot hold another object; declare it with fields of text, number or yes_no, each of which may be a list")
 			}
-			if !validFieldType(s.Type, true) {
-				return nil, huma.Error422UnprocessableEntity(sw + ": type must be one of text, number, yes_no, text_list")
+			if !validFieldType(st, true) {
+				return nil, huma.Error422UnprocessableEntity(sw + ": type must be one of text, number, yes_no")
 			}
-			c.Fields = append(c.Fields, OutputSubField{Name: sn, Label: sl, Type: s.Type, Description: sd})
+			c.Fields = append(c.Fields, OutputSubField{Name: sn, Label: sl, Type: st, List: sList, Description: sd})
 		}
 		out = append(out, c)
 	}
@@ -171,7 +271,7 @@ func outputFieldsJSON(f []OutputField) []byte {
 	if len(f) == 0 {
 		return []byte("[]")
 	}
-	b, _ := json.Marshal(f) // plain strings and slices cannot fail
+	b, _ := json.Marshal(storedOutputFields(f)) // plain strings and slices cannot fail
 	return b
 }
 
@@ -186,26 +286,29 @@ func outputFieldsOf(raw []byte) []OutputField {
 	return out
 }
 
-// fieldSchema is the JSON Schema of one field's value.
-func fieldSchema(typ, desc string, subs []OutputSubField) map[string]any {
-	var s map[string]any
+// fieldSchema is the JSON Schema of one field's value: its base type, as an
+// array of it when list is set.
+func fieldSchema(typ string, list bool, desc string, subs []OutputSubField) map[string]any {
+	var item map[string]any
 	switch typ {
 	case fieldText:
-		s = map[string]any{"type": "string"}
+		item = map[string]any{"type": "string"}
 	case fieldNumber:
-		s = map[string]any{"type": "number"}
+		item = map[string]any{"type": "number"}
 	case fieldYesNo:
-		s = map[string]any{"type": "boolean"}
-	case fieldTextList:
-		s = map[string]any{"type": "array", "items": map[string]any{"type": "string"}}
-	case fieldObjectList:
+		item = map[string]any{"type": "boolean"}
+	case fieldObject:
 		props := map[string]any{}
 		names := make([]string, 0, len(subs))
 		for _, f := range subs {
-			props[f.Name] = fieldSchema(f.Type, fieldHint(f.Label, f.Description), nil)
+			props[f.Name] = fieldSchema(f.Type, f.List, fieldHint(f.Label, f.Description), nil)
 			names = append(names, f.Name)
 		}
-		s = map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": props, "required": names, "additionalProperties": false}}
+		item = map[string]any{"type": "object", "properties": props, "required": names, "additionalProperties": false}
+	}
+	s := item
+	if list {
+		s = map[string]any{"type": "array", "items": item}
 	}
 	if desc != "" {
 		s["description"] = desc
@@ -360,7 +463,7 @@ func declaredOutputSchema(fields []OutputField) map[string]any {
 	props := map[string]any{}
 	names := make([]string, 0, len(fields))
 	for _, f := range fields {
-		props[f.Name] = fieldSchema(f.Type, fieldHint(f.Label, f.Description), f.Fields)
+		props[f.Name] = fieldSchema(f.Type, f.List, fieldHint(f.Label, f.Description), f.Fields)
 		names = append(names, f.Name)
 	}
 	return map[string]any{
@@ -370,7 +473,21 @@ func declaredOutputSchema(fields []OutputField) map[string]any {
 }
 
 // typeName is how a type reads in a failure message.
-func typeName(t string) string {
+func typeName(t string, list bool) string {
+	t, list = legacyType(t, list)
+	if list {
+		switch t {
+		case fieldText:
+			return "a list of text"
+		case fieldNumber:
+			return "a list of numbers"
+		case fieldYesNo:
+			return "a list of yes or no values"
+		case fieldObject:
+			return "a list of objects"
+		}
+		return "a list of " + t
+	}
 	switch t {
 	case fieldText:
 		return "text"
@@ -378,16 +495,15 @@ func typeName(t string) string {
 		return "a number"
 	case fieldYesNo:
 		return "yes or no (true or false)"
-	case fieldTextList:
-		return "a list of text"
-	case fieldObjectList:
-		return "a list of objects"
+	case fieldObject:
+		return "an object"
 	}
 	return t
 }
 
-// checkValue reports why raw is not a value of type typ, "" when it is.
-func checkValue(typ string, raw json.RawMessage, subs []OutputSubField) string {
+// checkValue reports why raw is not a value of the base type typ (one value,
+// not a list), "" when it is.
+func checkValue(typ string, raw json.RawMessage) string {
 	raw = bytes.TrimSpace(raw)
 	switch typ {
 	case fieldText:
@@ -403,49 +519,84 @@ func checkValue(typ string, raw json.RawMessage, subs []OutputSubField) string {
 		if string(raw) != "true" && string(raw) != "false" {
 			return "must be yes or no (true or false)"
 		}
-	case fieldTextList, fieldObjectList:
-		if len(raw) == 0 || raw[0] != '[' {
-			return "must be " + typeName(typ)
+	case fieldObject:
+		if len(raw) == 0 || raw[0] != '{' {
+			return "must be an object"
 		}
 	}
 	return ""
 }
 
-// validateObject checks an object's fields against the declaration and returns
-// it with only the declared fields. what prefixes a failure ("output field
-// `leaves` item 3: ").
-func validateObject(obj map[string]json.RawMessage, fields []OutputSubField, what string) (map[string]json.RawMessage, error) {
-	out := make(map[string]json.RawMessage, len(fields))
-	for _, f := range fields {
-		raw, ok := obj[f.Name]
-		if !ok {
-			return nil, fmt.Errorf("%s`%s` is missing", what, f.Name)
-		}
-		if msg := checkValue(f.Type, raw, nil); msg != "" {
-			return nil, fmt.Errorf("%s`%s` %s", what, f.Name, msg)
-		}
-		if f.Type == fieldTextList {
-			if err := checkTextItems(raw, what+"`"+f.Name+"`"); err != nil {
-				return nil, err
-			}
-		}
-		out[f.Name] = raw
+// validateValue checks raw against a field of base type typ (a list of it when
+// list is set; subs are an object's fields) and returns it cleaned: an
+// object keeps only its declared fields, in declaration order. what names the
+// value for a failure ("output field `leaves`").
+func validateValue(typ string, list bool, subs []OutputSubField, raw json.RawMessage, what string) (json.RawMessage, error) {
+	raw = bytes.TrimSpace(raw)
+	if !list {
+		return validateOne(typ, subs, raw, what)
 	}
-	return out, nil
-}
-
-// checkTextItems requires every item of a JSON array to be a string.
-func checkTextItems(raw json.RawMessage, what string) error {
+	if len(raw) == 0 || raw[0] != '[' {
+		return nil, fmt.Errorf("%s must be %s", what, typeName(typ, true))
+	}
 	var items []json.RawMessage
 	if err := json.Unmarshal(raw, &items); err != nil {
-		return fmt.Errorf("%s must be a list of text", what)
+		return nil, fmt.Errorf("%s must be %s", what, typeName(typ, true))
 	}
-	for i, it := range items {
-		if msg := checkValue(fieldText, it, nil); msg != "" {
-			return fmt.Errorf("%s item %d %s", what, i+1, msg)
+	if typ != fieldObject {
+		for i, it := range items {
+			if msg := checkValue(typ, it); msg != "" {
+				return nil, fmt.Errorf("%s item %d %s", what, i+1, msg)
+			}
 		}
+		return raw, nil
 	}
-	return nil
+	out := make([]json.RawMessage, 0, len(items))
+	for i, it := range items {
+		c, err := validateOne(typ, subs, bytes.TrimSpace(it), fmt.Sprintf("%s item %d", what, i+1))
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	b, _ := json.Marshal(out)
+	return b, nil
+}
+
+// validateOne checks a single value; what names it, and an object's own fields
+// are reported as "<what>: `field` ...".
+func validateOne(typ string, subs []OutputSubField, raw json.RawMessage, what string) (json.RawMessage, error) {
+	if msg := checkValue(typ, raw); msg != "" {
+		return nil, fmt.Errorf("%s %s", what, msg)
+	}
+	if typ != fieldObject {
+		return raw, nil
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return nil, fmt.Errorf("%s must be an object", what)
+	}
+	var b bytes.Buffer
+	b.WriteByte('{')
+	for i, f := range subs {
+		v, ok := obj[f.Name]
+		if !ok {
+			return nil, fmt.Errorf("%s: `%s` is missing", what, f.Name)
+		}
+		c, err := validateValue(f.Type, f.List, nil, v, what+": `"+f.Name+"`")
+		if err != nil {
+			return nil, err
+		}
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		name, _ := json.Marshal(f.Name)
+		b.Write(name)
+		b.WriteByte(':')
+		b.Write(c)
+	}
+	b.WriteByte('}')
+	return b.Bytes(), nil
 }
 
 // validateOutput checks the stored reply {answer, output} of a step that
@@ -494,38 +645,9 @@ func validateFields(fields []OutputField, reply json.RawMessage) (json.RawMessag
 		if !ok {
 			return nil, fmt.Errorf("%s is missing", what)
 		}
-		if msg := checkValue(f.Type, raw, nil); msg != "" {
-			return nil, fmt.Errorf("%s %s", what, msg)
-		}
-		switch f.Type {
-		case fieldTextList:
-			if err := checkTextItems(raw, what); err != nil {
-				return nil, err
-			}
-		case fieldObjectList:
-			var items []json.RawMessage
-			if err := json.Unmarshal(raw, &items); err != nil {
-				return nil, fmt.Errorf("%s must be a list of objects", what)
-			}
-			cleaned := make([]map[string]json.RawMessage, 0, len(items))
-			for j, it := range items {
-				var o map[string]json.RawMessage
-				if err := json.Unmarshal(it, &o); err != nil || o == nil {
-					return nil, fmt.Errorf("%s item %d must be an object", what, j+1)
-				}
-				c, err := validateObject(o, f.Fields, fmt.Sprintf("%s item %d: ", what, j+1))
-				if err != nil {
-					return nil, err
-				}
-				cleaned = append(cleaned, c)
-			}
-			// Declared order inside each object.
-			ordered := make([]json.RawMessage, 0, len(cleaned))
-			for _, c := range cleaned {
-				ordered = append(ordered, orderedObject(f.Fields, c))
-			}
-			b, _ := json.Marshal(ordered)
-			raw = b
+		raw, err := validateValue(f.Type, f.List, f.Fields, raw, what)
+		if err != nil {
+			return nil, err
 		}
 		if i > 0 {
 			clean.WriteByte(',')
@@ -533,74 +655,53 @@ func validateFields(fields []OutputField, reply json.RawMessage) (json.RawMessag
 		name, _ := json.Marshal(f.Name)
 		clean.Write(name)
 		clean.WriteByte(':')
-		clean.Write(bytes.TrimSpace(raw))
+		clean.Write(raw)
 	}
 	clean.WriteByte('}')
 	top["output"] = clean.Bytes()
 	return json.Marshal(top)
 }
 
-// orderedObject writes an object's declared fields in declaration order.
-func orderedObject(fields []OutputSubField, o map[string]json.RawMessage) json.RawMessage {
-	var b bytes.Buffer
-	b.WriteByte('{')
-	for i, f := range fields {
-		if i > 0 {
-			b.WriteByte(',')
-		}
-		name, _ := json.Marshal(f.Name)
-		b.Write(name)
-		b.WriteByte(':')
-		b.Write(bytes.TrimSpace(o[f.Name]))
-	}
-	b.WriteByte('}')
-	return b.Bytes()
-}
-
 // outputPathType is the type of a path into a step's declared output: the path
 // starts at the field name (steps.<step>.output.<path>). A field is its
-// declared type; an index into a list is the item, text for a text_list and
-// "object" for an object_list, whose fields follow. ok is false when the path
-// leads to something the step does not declare.
-func outputPathType(fields []OutputField, path []string) (typ string, ok bool) {
-	const object = "object"
-	cur := object
+// declared base type and list flag; an index into a list is the item, of the
+// same base type and not a list. An object, or an item of a list of objects,
+// is followed by one of its fields. ok is false when the path leads to
+// something the step does not declare.
+func outputPathType(fields []OutputField, path []string) (typ string, list, ok bool) {
+	cur := fieldObject
 	var subs []OutputSubField
 	top := true
 	for _, seg := range path {
 		switch {
-		case cur == object && top:
+		case cur == fieldObject && !list && top:
 			found := false
 			for _, f := range fields {
 				if f.Name == seg {
-					cur, subs, found = f.Type, f.Fields, true
+					cur, list, subs, found = f.Type, f.List, f.Fields, true
 					break
 				}
 			}
 			if !found {
-				return "", false
+				return "", false, false
 			}
 			top = false
-		case cur == object:
+		case cur == fieldObject && !list:
 			found := false
 			for _, f := range subs {
 				if f.Name == seg {
-					cur, subs, found = f.Type, nil, true
+					cur, list, subs, found = f.Type, f.List, nil, true
 					break
 				}
 			}
 			if !found {
-				return "", false
+				return "", false, false
 			}
-		case (cur == fieldTextList || cur == fieldObjectList) && pathIndex.MatchString(seg):
-			if cur == fieldTextList {
-				cur = fieldText
-			} else {
-				cur = object
-			}
+		case list && pathIndex.MatchString(seg):
+			list = false
 		default:
-			return "", false
+			return "", false, false
 		}
 	}
-	return cur, true
+	return cur, list, true
 }

@@ -443,7 +443,7 @@ func variableWarnings(steps []graphStep, links []graphLink, sc graphScopes, inpu
 				out = append(out, GraphWarning{Kind: warnVariableNotUpstream, StepID: s.ID,
 					Message: "step " + quote(s.Name) + " uses the variable " + quote(n) + ", but step " + quote(d.step.Name) + ", which sets it, is not upstream of it, so the value is empty"})
 			}
-			if s.Kind == kindForEach && strings.TrimSpace(s.ListPath) == n && d.field.Type != fieldTextList && d.field.Type != fieldObjectList {
+			if s.Kind == kindForEach && strings.TrimSpace(s.ListPath) == n && !d.field.List {
 				out = append(out, GraphWarning{Kind: warnNotAList, StepID: s.ID,
 					Message: fmt.Sprintf("step %s runs over the variable %s, which is not a list: choose a list field of %s", quote(s.Name), quote(n), quote(d.step.Name))})
 			}

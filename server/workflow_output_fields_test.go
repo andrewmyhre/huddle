@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -19,17 +20,30 @@ func fld(name, typ string) OutputField {
 	return OutputField{Name: name, Label: strings.ToUpper(name), Type: typ}
 }
 
+// lst is a list field of the base type typ.
+func lst(name, typ string) OutputField {
+	f := fld(name, typ)
+	f.List = true
+	return f
+}
+
 func objList(name string, subs ...OutputSubField) OutputField {
-	f := fld(name, fieldObjectList)
+	f := lst(name, fieldObject)
 	f.Fields = subs
 	return f
 }
 
 func sub(name, typ string) OutputSubField { return OutputSubField{Name: name, Label: name, Type: typ} }
 
+func subList(name, typ string) OutputSubField {
+	s := sub(name, typ)
+	s.List = true
+	return s
+}
+
 var allTypes = []OutputField{
-	fld("title", fieldText), fld("count", fieldNumber), fld("ready", fieldYesNo), fld("issue_ids", fieldTextList),
-	objList("leaves", sub("id", fieldText), sub("size", fieldNumber), sub("tags", fieldTextList), sub("done", fieldYesNo)),
+	fld("title", fieldText), fld("count", fieldNumber), fld("ready", fieldYesNo), lst("issue_ids", fieldText),
+	objList("leaves", sub("id", fieldText), sub("size", fieldNumber), subList("tags", fieldText), sub("done", fieldYesNo)),
 }
 
 func TestValidateOutput(t *testing.T) {
@@ -164,11 +178,12 @@ func TestCleanOutputFields(t *testing.T) {
 	bad("unknown type", []OutputField{fld("a", "date")})
 	bad("fields on a text", []OutputField{{Name: "a", Label: "A", Type: fieldText, Fields: []OutputSubField{sub("x", fieldText)}}})
 	bad("object list with no fields", []OutputField{objList("a")})
-	bad("list of objects in a list of objects", []OutputField{objList("a", sub("b", fieldObjectList))})
+	bad("object in an object", []OutputField{objList("a", sub("b", fieldObject))})
+	bad("legacy object_list in an object", []OutputField{objList("a", sub("b", legacyObjectList))})
 	bad("duplicate nested", []OutputField{objList("a", sub("b", fieldText), sub("b", fieldText))})
 	big := make([]OutputField, 20)
 	for i := range big {
-		big[i] = OutputField{Name: "f" + strings.Repeat("a", i), Label: strings.Repeat("l", 100), Type: fieldObjectList, Description: strings.Repeat("d", 500)}
+		big[i] = OutputField{Name: "f" + strings.Repeat("a", i), Label: strings.Repeat("l", 100), Type: fieldObject, List: true, Description: strings.Repeat("d", 500)}
 		for j := 0; j < 20; j++ {
 			big[i].Fields = append(big[i].Fields, OutputSubField{Name: "s" + strings.Repeat("b", j), Label: strings.Repeat("l", 100), Type: fieldText, Description: strings.Repeat("d", 500)})
 		}
@@ -179,17 +194,24 @@ func TestCleanOutputFields(t *testing.T) {
 
 func TestOutputPathType(t *testing.T) {
 	t.Parallel()
+	decl := append(append([]OutputField{}, allTypes...),
+		lst("counts", fieldNumber), lst("flags", fieldYesNo),
+		OutputField{Name: "owner", Label: "Owner", Type: fieldObject, Fields: []OutputSubField{sub("name", fieldText), subList("roles", fieldText)}})
 	for _, c := range []struct {
 		path string
 		want string
+		list bool
 	}{
-		{"title", fieldText}, {"issue_ids", fieldTextList}, {"issue_ids.0", fieldText}, {"leaves", fieldObjectList},
-		{"leaves.2", "object"}, {"leaves.2.id", fieldText}, {"leaves.0.tags", fieldTextList}, {"leaves.0.tags.1", fieldText},
-		{"ghost", ""}, {"title.0", ""}, {"issue_ids.x", ""}, {"leaves.0.ghost", ""}, {"leaves.id", ""}, {"leaves.0.id.0", ""},
+		{"title", fieldText, false}, {"issue_ids", fieldText, true}, {"issue_ids.0", fieldText, false}, {"leaves", fieldObject, true},
+		{"leaves.2", fieldObject, false}, {"leaves.2.id", fieldText, false}, {"leaves.0.tags", fieldText, true}, {"leaves.0.tags.1", fieldText, false},
+		{"counts", fieldNumber, true}, {"counts.1", fieldNumber, false}, {"flags.0", fieldYesNo, false},
+		{"owner", fieldObject, false}, {"owner.name", fieldText, false}, {"owner.roles", fieldText, true}, {"owner.roles.0", fieldText, false},
+		{"ghost", "", false}, {"title.0", "", false}, {"issue_ids.x", "", false}, {"leaves.0.ghost", "", false}, {"leaves.id", "", false}, {"leaves.0.id.0", "", false},
+		{"owner.ghost", "", false}, {"owner.0", "", false},
 	} {
-		got, ok := outputPathType(allTypes, strings.Split(c.path, "."))
-		if (c.want != "") != ok || got != c.want {
-			t.Errorf("%s = %q, %v; want %q", c.path, got, ok, c.want)
+		got, list, ok := outputPathType(decl, strings.Split(c.path, "."))
+		if (c.want != "") != ok || got != c.want || list != c.list {
+			t.Errorf("%s = %q list=%v, %v; want %q list=%v", c.path, got, list, ok, c.want, c.list)
 		}
 	}
 }
@@ -326,7 +348,7 @@ func ofAnswer(f OutputField, id string) OutputField {
 // outcomeDecl is a step whose "No" answer has a reason and whose "Yes" answer
 // has a plan, with a summary every outcome has.
 var outcomeDecl = []OutputField{
-	fld("summary", fieldText), ofAnswer(fld("plan", fieldTextList), ansYes), ofAnswer(fld("reason", fieldText), ansNo),
+	fld("summary", fieldText), ofAnswer(lst("plan", fieldText), ansYes), ofAnswer(fld("reason", fieldText), ansNo),
 }
 
 func TestCleanOutputFieldsAnswerID(t *testing.T) {
@@ -694,10 +716,10 @@ func TestChooseAnswerThenOutcome(t *testing.T) {
 
 func TestOutputPathTypeAnswerField(t *testing.T) {
 	t.Parallel()
-	if typ, ok := outputPathType(outcomeDecl, []string{"plan", "0"}); !ok || typ != fieldText {
+	if typ, _, ok := outputPathType(outcomeDecl, []string{"plan", "0"}); !ok || typ != fieldText {
 		t.Errorf("plan.0 = %q %v", typ, ok)
 	}
-	if typ, ok := outputPathType(outcomeDecl, []string{"reason"}); !ok || typ != fieldText {
+	if typ, _, ok := outputPathType(outcomeDecl, []string{"reason"}); !ok || typ != fieldText {
 		t.Errorf("reason = %q %v", typ, ok)
 	}
 }
@@ -756,5 +778,250 @@ func TestStepAnswerFieldsOverTheAPI(t *testing.T) {
 	g := rig.add(rig.flowA, map[string]any{"name": "Gate", "kind": "approval", "prompt": "ok?", "answers": lab("Approve")})
 	if code := codeOf(patch(g.ID, map[string]any{"output_fields": []any{field("why", g.Answers[0].ID)}})); code != http.StatusUnprocessableEntity {
 		t.Errorf("a gate field with an answer: %d, want 422", code)
+	}
+}
+
+// IMM-3274: every base type is a list when List is set.
+var listCombos = []OutputField{
+	fld("title", fieldText), lst("titles", fieldText),
+	fld("count", fieldNumber), lst("counts", fieldNumber),
+	fld("ready", fieldYesNo), lst("flags", fieldYesNo),
+	{Name: "owner", Label: "OWNER", Type: fieldObject, Fields: []OutputSubField{sub("name", fieldText), subList("roles", fieldNumber)}},
+	objList("leaves", sub("id", fieldText), subList("sizes", fieldNumber)),
+}
+
+func TestCleanOutputFieldsEveryCombination(t *testing.T) {
+	t.Parallel()
+	got, err := cleanOutputFields(listCombos)
+	if err != nil {
+		t.Fatalf("clean: %v", err)
+	}
+	if len(got) != 8 || !got[1].List || got[0].List || got[6].Type != fieldObject || got[6].List || !got[7].List || !got[6].Fields[1].List {
+		t.Errorf("cleaned = %+v", got)
+	}
+	// The legacy list types are accepted and read as their base with List.
+	legacy, err := cleanOutputFields([]OutputField{
+		{Name: "a", Label: "A", Type: legacyTextList},
+		{Name: "b", Label: "B", Type: legacyObjectList, Fields: []OutputSubField{{Name: "c", Label: "C", Type: legacyTextList}}},
+	})
+	if err != nil {
+		t.Fatalf("legacy: %v", err)
+	}
+	if legacy[0].Type != fieldText || !legacy[0].List || legacy[1].Type != fieldObject || !legacy[1].List || legacy[1].Fields[0].Type != fieldText || !legacy[1].Fields[0].List {
+		t.Errorf("legacy = %+v", legacy)
+	}
+	if _, err := cleanOutputFields([]OutputField{fld("a", fieldText), {Name: "b", Label: "B", Type: fieldText, Fields: []OutputSubField{sub("x", fieldText)}}}); err == nil {
+		t.Error("fields on a text were accepted")
+	}
+	if _, err := cleanOutputFields([]OutputField{{Name: "o", Label: "O", Type: fieldObject}}); err == nil {
+		t.Error("an object with no fields was accepted")
+	}
+}
+
+func TestStoredLegacyFieldsLoadAsBaseAndList(t *testing.T) {
+	t.Parallel()
+	raw := []byte(`[{"name":"ids","label":"Ids","type":"text_list","description":""},
+		{"name":"leaves","label":"Leaves","type":"object_list","fields":[{"name":"tags","label":"Tags","type":"text_list"},{"name":"id","label":"Id","type":"text"}]},
+		{"name":"n","label":"N","type":"number"}]`)
+	got := outputFieldsOf(raw)
+	if len(got) != 3 || got[0].Type != fieldText || !got[0].List || got[1].Type != fieldObject || !got[1].List || got[1].Fields[0].Type != fieldText || !got[1].Fields[0].List || got[1].Fields[1].List || got[2].List {
+		t.Fatalf("read = %+v", got)
+	}
+	// The legacy form is what is written (a rolling deploy, see storedType),
+	// and reads back the same.
+	back := outputFieldsOf(outputFieldsJSON(got))
+	if !reflect.DeepEqual(back, got) || !strings.Contains(string(outputFieldsJSON(got)), "text_list") {
+		t.Errorf("rewritten = %s", outputFieldsJSON(got))
+	}
+	// A snapshot's steps and a declared output read the same way.
+	var snap RunSnapshotStep
+	if err := json.Unmarshal([]byte(`{"output_fields":[{"name":"ids","label":"Ids","type":"text_list"}]}`), &snap); err != nil || len(snap.OutputFields) != 1 || snap.OutputFields[0].Type != fieldText || !snap.OutputFields[0].List {
+		t.Errorf("snapshot = %+v, %v", snap.OutputFields, err)
+	}
+	outs := outputsOf([]byte(`[{"name":"o","label":"O","description":"","from":"steps.s.output.a","type":"object_list","fields":[{"name":"t","label":"T","type":"text_list"}]}]`))
+	if len(outs) != 1 || outs[0].Type != fieldObject || !outs[0].List || !outs[0].Fields[0].List || outs[0].Fields[0].Type != fieldText {
+		t.Errorf("outputs = %+v", outs)
+	}
+}
+
+func TestFieldSchemaEveryCombination(t *testing.T) {
+	t.Parallel()
+	props := declaredOutputSchema(listCombos)["properties"].(map[string]any)
+	typeOf := func(name string) (string, string) {
+		s := props[name].(map[string]any)
+		if s["type"] == "array" {
+			return "array", s["items"].(map[string]any)["type"].(string)
+		}
+		return s["type"].(string), ""
+	}
+	for name, want := range map[string][2]string{
+		"title": {"string", ""}, "titles": {"array", "string"}, "count": {"number", ""}, "counts": {"array", "number"},
+		"ready": {"boolean", ""}, "flags": {"array", "boolean"}, "owner": {"object", ""}, "leaves": {"array", "object"},
+	} {
+		if a, b := typeOf(name); a != want[0] || b != want[1] {
+			t.Errorf("%s schema = %s/%s, want %v", name, a, b, want)
+		}
+	}
+	owner := props["owner"].(map[string]any)
+	if owner["additionalProperties"] != false || len(owner["required"].([]string)) != 2 {
+		t.Errorf("owner schema = %v", owner)
+	}
+	roles := owner["properties"].(map[string]any)["roles"].(map[string]any)
+	if roles["type"] != "array" || roles["items"].(map[string]any)["type"] != "number" {
+		t.Errorf("roles schema = %v", roles)
+	}
+}
+
+func TestValidateOutputEveryCombination(t *testing.T) {
+	t.Parallel()
+	good := `{"answer":"Any","output":{"title":"t","titles":["a"],"count":1,"counts":[1,2.5],"ready":true,"flags":[true,false],` +
+		`"owner":{"roles":[3],"name":"n","extra":1},"leaves":[{"sizes":[],"id":"x"}],"extra":1}}`
+	got, err := validateOutput(listCombos, json.RawMessage(good))
+	if err != nil {
+		t.Fatalf("good reply: %v", err)
+	}
+	// Declared order, nothing undeclared.
+	want := `{"title":"t","titles":["a"],"count":1,"counts":[1,2.5],"ready":true,"flags":[true,false],"owner":{"name":"n","roles":[3]},"leaves":[{"id":"x","sizes":[]}]}`
+	var top struct {
+		Output json.RawMessage `json:"output"`
+	}
+	if json.Unmarshal(got, &top) != nil || string(top.Output) != want {
+		t.Errorf("stored output = %s\nwant %s", top.Output, want)
+	}
+	withOutput := func(name, val string) string {
+		m := map[string]string{"title": `"t"`, "titles": `[]`, "count": `0`, "counts": `[]`, "ready": `false`, "flags": `[]`, "owner": `{"name":"n","roles":[]}`, "leaves": `[]`}
+		m[name] = val
+		var parts []string
+		for _, f := range listCombos {
+			parts = append(parts, `"`+f.Name+`":`+m[f.Name])
+		}
+		return `{"answer":"Any","output":{` + strings.Join(parts, ",") + `}}`
+	}
+	if _, err := validateOutput(listCombos, json.RawMessage(withOutput("title", `"t"`))); err != nil {
+		t.Fatalf("baseline: %v", err)
+	}
+	for _, c := range []struct{ field, val, msg string }{
+		{"counts", `[1,"x"]`, "item 2 must be a number"},
+		{"counts", `3`, "must be a list of numbers"},
+		{"flags", `[true,1]`, "item 2 must be yes or no"},
+		{"flags", `"yes"`, "must be a list of yes or no values"},
+		{"titles", `["a",2]`, "item 2 must be text"},
+		{"owner", `[]`, "must be an object"},
+		{"owner", `{"name":"n"}`, "`roles` is missing"},
+		{"owner", `{"name":"n","roles":["x"]}`, "item 1 must be a number"},
+		{"leaves", `{}`, "must be a list of objects"},
+		{"leaves", `[{"id":"x"}]`, "item 1: `sizes` is missing"},
+		{"leaves", `[1]`, "item 1 must be an object"},
+	} {
+		_, err := validateOutput(listCombos, json.RawMessage(withOutput(c.field, c.val)))
+		if err == nil || !strings.Contains(err.Error(), c.msg) || !strings.Contains(err.Error(), c.field) {
+			t.Errorf("%s=%s: err = %v, want %q", c.field, c.val, err, c.msg)
+		}
+	}
+}
+
+func TestListFlagInGraphChecks(t *testing.T) {
+	t.Parallel()
+	steps := []graphStep{{ID: "s", Name: "Split", OutputFields: listCombos}}
+	for _, c := range []struct {
+		path    string
+		warning bool
+	}{
+		{"steps.split.output.titles", false}, {"steps.split.output.counts", false}, {"steps.split.output.flags", false},
+		{"steps.split.output.leaves", false}, {"steps.split.output.title", true}, {"steps.split.output.owner", true},
+	} {
+		fe := graphStep{ID: "f", Name: "Each", Kind: kindForEach, ListPath: c.path}
+		got := fieldWarnings(fe, newGraphScopes(append([]graphStep{}, append(steps, fe)...)), nil)
+		if (len(got) > 0) != c.warning {
+			t.Errorf("%s: warnings %+v, want warning=%v", c.path, got, c.warning)
+		}
+	}
+	// A declared output is typed with its list flag, and a drift is a warning.
+	outs := []WorkflowDeclaredOutput{{Name: "o", From: "steps.split.output.counts", Type: fieldNumber}}
+	if w := outputWarnings(steps, outs); len(w) != 1 {
+		t.Errorf("a number output over a number list: %+v", w)
+	}
+	outs[0].List = true
+	if w := outputWarnings(steps, outs); len(w) != 0 {
+		t.Errorf("a matching number list: %+v", w)
+	}
+}
+
+func TestWorkflowOutputInTypeAndList(t *testing.T) {
+	t.Parallel()
+	steps := []graphStep{{ID: "s", Name: "Split", OutputFields: listCombos}}
+	yes, no := true, false
+	ok := func(in WorkflowDeclaredOutputIn) []WorkflowDeclaredOutput {
+		in.Name, in.Label = "o", "O"
+		got, err := cleanWorkflowOutputs([]WorkflowDeclaredOutputIn{in}, steps)
+		if err != nil {
+			t.Fatalf("%+v: %v", in, err)
+		}
+		return got
+	}
+	if g := ok(WorkflowDeclaredOutputIn{From: "steps.split.output.counts", Type: fieldNumber, List: &yes}); g[0].Type != fieldNumber || !g[0].List {
+		t.Errorf("number list = %+v", g)
+	}
+	if g := ok(WorkflowDeclaredOutputIn{From: "steps.split.output.titles", Type: legacyTextList}); g[0].Type != fieldText || !g[0].List {
+		t.Errorf("legacy text_list = %+v", g)
+	}
+	ok(WorkflowDeclaredOutputIn{From: "steps.split.output.titles"})
+	for _, in := range []WorkflowDeclaredOutputIn{
+		{From: "steps.split.output.counts", Type: fieldNumber, List: &no},
+		{From: "steps.split.output.title", Type: legacyTextList},
+		{From: "steps.split.output.counts", Type: fieldText, List: &yes},
+	} {
+		in.Name, in.Label = "o", "O"
+		if _, err := cleanWorkflowOutputs([]WorkflowDeclaredOutputIn{in}, steps); err == nil {
+			t.Errorf("%+v: a mismatch was accepted", in)
+		}
+	}
+}
+
+func TestEmptyValueEveryCombination(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		f    OutputField
+		want string
+	}{
+		{fld("a", fieldText), `""`}, {lst("a", fieldNumber), `[]`}, {fld("a", fieldNumber), `0`}, {fld("a", fieldYesNo), `false`},
+		{listCombos[6], `{"name":"","roles":[]}`}, {listCombos[7], `[]`},
+	} {
+		if got := string(emptyValue(c.f.Type, c.f.List, c.f.Fields)); got != c.want {
+			t.Errorf("%+v = %s, want %s", c.f, got, c.want)
+		}
+	}
+}
+
+// IMM-3274: a step created with the legacy types, or with the new base type and list flag, is returned in the new form.
+func TestStepOutputFieldsListFlagOverTheAPI(t *testing.T) {
+	rig := newStepRig(t)
+	fields := []map[string]any{
+		{"name": "legacy_ids", "label": "Legacy ids", "type": "text_list"},
+		{"name": "legacy_leaves", "label": "Legacy leaves", "type": "object_list", "fields": []map[string]any{{"name": "tags", "label": "Tags", "type": "text_list"}}},
+		{"name": "scores", "label": "Scores", "type": "number", "list": true},
+		{"name": "flags", "label": "Flags", "type": "yes_no", "list": true},
+		{"name": "owner", "label": "Owner", "type": "object", "fields": []map[string]any{{"name": "roles", "label": "Roles", "type": "number", "list": true}}},
+	}
+	p := rig.add(rig.flowA, map[string]any{"name": "Split", "answers": lab("Split", "Ready"), "output_fields": fields})
+	got := p.OutputFields
+	if len(got) != 5 {
+		t.Fatalf("created = %+v", got)
+	}
+	for i, want := range []struct {
+		typ  string
+		list bool
+	}{{fieldText, true}, {fieldObject, true}, {fieldNumber, true}, {fieldYesNo, true}, {fieldObject, false}} {
+		if got[i].Type != want.typ || got[i].List != want.list {
+			t.Errorf("field %d = %s list=%v, want %s list=%v", i, got[i].Type, got[i].List, want.typ, want.list)
+		}
+	}
+	if !got[1].Fields[0].List || got[1].Fields[0].Type != fieldText || !got[4].Fields[0].List || got[4].Fields[0].Type != fieldNumber {
+		t.Errorf("sub fields = %+v / %+v", got[1].Fields, got[4].Fields)
+	}
+	// A bad list combination is still 422: an object inside an object.
+	bad := rig.send(http.MethodPost, rig.path(rig.orgA, rig.flowA, ""), map[string]any{"name": "Bad", "output_fields": []map[string]any{{"name": "a", "label": "A", "type": "object", "fields": []map[string]any{{"name": "b", "label": "B", "type": "object"}}}}})
+	if bad.Code != http.StatusUnprocessableEntity {
+		t.Errorf("an object in an object: status %d, want 422", bad.Code)
 	}
 }

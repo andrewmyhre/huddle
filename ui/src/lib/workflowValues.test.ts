@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { availableValues, groupValues, hasValue, itemValues, listValues, outputValues, precedingStepIDs, suggestionsOf, templateOf } from './workflowValues';
+import { availableValues, groupValues, hasValue, itemValues, listValues, outputValues, precedingStepIDs, suggestionsOf, templateOf, isListType, valueTypeOf } from './workflowValues';
 
 // The values available at a step (IMM-3178): what the pickers and the `{{` list offer.
 const field = (name: string, type: string, extra: object = {}) => ({ name, label: name.toUpperCase(), type, ...extra });
@@ -106,5 +106,27 @@ describe('templates, suggestions and groups', () => {
 	});
 	it('groups by where a value comes from, in order', () => {
 		expect(groupValues(at).map((g) => g.group)).toEqual(['Workflow inputs', 'Assess size']);
+	});
+});
+
+describe('the type of a declared field (IMM-3274)', () => {
+	it('is its base type, a list of it, a declared object, or a legacy list type', () => {
+		expect(valueTypeOf('text')).toBe('text');
+		expect(valueTypeOf('number', true)).toBe('number_list');
+		expect(valueTypeOf('yes_no', true)).toBe('yes_no_list');
+		expect(valueTypeOf('object')).toBe('one_object');
+		expect(valueTypeOf('object', true)).toBe('object_list');
+		expect(valueTypeOf('text_list')).toBe('text_list');
+		expect(valueTypeOf('object_list')).toBe('object_list');
+		expect(['text', 'number_list', 'object_list', 'one_object'].map((t) => isListType(t as never))).toEqual([false, true, true, false]);
+	});
+	it('gives a for-each over a list of numbers a number item, and over objects an object', () => {
+		const options = [
+			{ path: 'steps.a.output.nums', group: 'A', label: 'Nums', type: 'number_list' as const, source: 'step' as const },
+			{ path: 'steps.a.output.flags', group: 'A', label: 'Flags', type: 'yes_no_list' as const, source: 'step' as const }
+		];
+		expect(itemValues(options, 'steps.a.output.nums').map((o) => [o.path, o.type])).toEqual([['item', 'number'], ['item_index', 'number']]);
+		expect(itemValues(options, 'steps.a.output.flags')[0]).toMatchObject({ path: 'item', type: 'yes_no' });
+		expect(listValues(options)).toHaveLength(2);
 	});
 });

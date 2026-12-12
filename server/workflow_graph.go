@@ -764,11 +764,11 @@ func quote(s string) string { return "\"" + s + "\"" }
 // whose slug is ambiguous or missing (reported by the untyped checks), and a
 // path outside output (answer, run_id, ...) are not checked. Names resolve in
 // the step's scope (IMM-3218), and a list path item.<path> in a body is checked
-// against the object_list the enclosing for-each runs over.
+// against the list of objects the enclosing for-each runs over.
 func fieldWarnings(s graphStep, sc graphScopes, mapNames []string) []GraphWarning {
 	var out []GraphWarning
 	seen := map[string]bool{}
-	report := func(expr, owner string, typ string, found, isList bool) {
+	report := func(expr, owner string, list, found, isList bool) {
 		switch {
 		case !found:
 			if !seen[expr] {
@@ -776,7 +776,7 @@ func fieldWarnings(s graphStep, sc graphScopes, mapNames []string) []GraphWarnin
 				out = append(out, GraphWarning{Kind: warnUnknownField, StepID: s.ID,
 					Message: "step " + quote(s.Name) + " reads " + quote(expr) + ", but " + owner + " does not declare that field"})
 			}
-		case isList && typ != fieldTextList && typ != fieldObjectList:
+		case isList && !list:
 			out = append(out, GraphWarning{Kind: warnNotAList, StepID: s.ID,
 				Message: "step " + quote(s.Name) + " runs over " + quote(expr) + ", which is not a list: choose a list field of " + owner})
 		}
@@ -787,8 +787,8 @@ func fieldWarnings(s graphStep, sc graphScopes, mapNames []string) []GraphWarnin
 			if !ok || len(r.Path) == 0 {
 				return
 			}
-			typ, found := outputPathType(subFieldsAsFields(subs), r.Path)
-			report("item."+strings.Join(r.Path, "."), owner, typ, found, true)
+			_, list, found := outputPathType(subFieldsAsFields(subs), r.Path)
+			report("item."+strings.Join(r.Path, "."), owner, list, found, true)
 			return
 		}
 		if r.Kind != refStep || len(r.Path) < 2 || r.Path[0] != "output" {
@@ -802,8 +802,8 @@ func fieldWarnings(s graphStep, sc graphScopes, mapNames []string) []GraphWarnin
 		if len(fields) == 0 {
 			return
 		}
-		typ, found := outputPathType(fields, r.Path[1:])
-		report("steps."+r.Name+"."+strings.Join(r.Path, "."), quote(target.Name), typ, found, isList)
+		_, list, found := outputPathType(fields, r.Path[1:])
+		report("steps."+r.Name+"."+strings.Join(r.Path, "."), quote(target.Name), list, found, isList)
 	}
 	if s.Kind == kindForEach && s.ListPath != "" {
 		if r, err := parseForEachListPath(s.ListPath); err == nil {
@@ -832,7 +832,7 @@ func targetFields(target graphStep) []OutputField {
 
 // itemFields are the fields of the item in the body of the for-each forEach
 // (IMM-3218): known when the for-each runs over steps.<step>.output.<field>, a
-// declared object_list. owner names that list for a message.
+// declared list of objects. owner names that list for a message.
 func (sc graphScopes) itemFields(forEach string) ([]OutputSubField, string, bool) {
 	f, ok := sc.byID[forEach]
 	if !ok || f.Kind != kindForEach {
@@ -847,7 +847,7 @@ func (sc graphScopes) itemFields(forEach string) ([]OutputSubField, string, bool
 		return nil, "", false
 	}
 	for _, fd := range targetFields(target) {
-		if fd.Name == r.Path[1] && fd.Type == fieldObjectList {
+		if fd.Name == r.Path[1] && fd.Type == fieldObject && fd.List {
 			return fd.Fields, "the items of " + quote("steps."+r.Name+"."+strings.Join(r.Path, ".")), true
 		}
 	}
@@ -859,7 +859,7 @@ func (sc graphScopes) itemFields(forEach string) ([]OutputSubField, string, bool
 func subFieldsAsFields(subs []OutputSubField) []OutputField {
 	out := make([]OutputField, 0, len(subs))
 	for _, f := range subs {
-		out = append(out, OutputField{Name: f.Name, Label: f.Label, Type: f.Type})
+		out = append(out, OutputField{Name: f.Name, Label: f.Label, Type: f.Type, List: f.List})
 	}
 	return out
 }

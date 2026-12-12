@@ -34,7 +34,8 @@ outputs:
     label: Tasks
     description: What to do.
     from: steps.assess.output.tasks
-    type: object_list
+    type: object
+    list: true
     fields:
       - name: title
         label: Title
@@ -70,7 +71,8 @@ steps:
         type: text
       - name: tasks
         label: Tasks
-        type: object_list
+        type: object
+        list: true
         fields:
           - name: title
             label: Title
@@ -109,7 +111,7 @@ func TestWorkflowYAMLCompositionRoundTripThroughTheAPI(t *testing.T) {
 	rec := rig.importYAML(rig.orgA, compositionFixture)
 	rig.want(rec, http.StatusCreated)
 	w := decodeWorkflow(t, rec.Body.String())
-	if len(w.Outputs) != 4 || w.Outputs[1].Type != fieldObjectList || len(w.Outputs[1].Fields) != 1 {
+	if len(w.Outputs) != 4 || w.Outputs[1].Type != fieldObject || !w.Outputs[1].List || len(w.Outputs[1].Fields) != 1 {
 		t.Fatalf("outputs %+v", w.Outputs)
 	}
 	exp := rig.export(rig.orgA, w.ID)
@@ -171,11 +173,11 @@ func TestWorkflowYAMLGroupsRoundTrip(t *testing.T) {
 func TestWorkflowYAMLOutputsRoundTrip(t *testing.T) {
 	w, steps, links, callee := yamlFixture()
 	steps[0].OutputFields = outputFieldsJSON([]OutputField{
-		{Name: "children", Label: "Children", Type: "object_list", Fields: []OutputSubField{{Name: "id", Label: "Id", Type: "text"}}},
+		{Name: "children", Label: "Children", Type: "object", List: true, Fields: []OutputSubField{{Name: "id", Label: "Id", Type: "text"}}},
 		{Name: "size", Label: "Size", Type: "number"},
 	})
 	w.Outputs = outputsJSON([]WorkflowDeclaredOutput{
-		{Name: "kids", Label: "Kids", Description: "The children.", From: "steps.assess_size.output.children", Type: "object_list", Fields: []OutputSubField{{Name: "id", Label: "Id", Type: "text"}}},
+		{Name: "kids", Label: "Kids", Description: "The children.", From: "steps.assess_size.output.children", Type: "object", List: true, Fields: []OutputSubField{{Name: "id", Label: "Id", Type: "text"}}},
 		{Name: "size", Label: "Size", From: "steps.assess_size.output.size", Type: "number"},
 		{Name: "how", Label: "How", From: "steps.assess_size.answer", Type: "text"},
 		{Name: "n", Label: "N", From: "steps.fan_out.output.count", Type: "number"},
@@ -362,7 +364,7 @@ func TestWorkflowYAMLAnswerFieldsRoundTrip(t *testing.T) {
 	yes, no := uuidString(yid(20)), uuidString(yid(21))
 	steps := []stepRow{
 		{WorkflowStep: sqlc.WorkflowStep{ID: yid(10), Name: "Review", Prompt: "check", Kind: kindPrompt, OutputFields: outputFieldsJSON([]OutputField{
-			{Name: "summary", Label: "Summary", Type: fieldText}, {Name: "plan", Label: "Plan", Type: fieldTextList, AnswerID: yes}, {Name: "reason", Label: "Reason", Type: fieldText, AnswerID: no},
+			{Name: "summary", Label: "Summary", Type: fieldText}, {Name: "plan", Label: "Plan", Type: fieldText, List: true, AnswerID: yes}, {Name: "reason", Label: "Reason", Type: fieldText, AnswerID: no},
 		})}, Answers: []sqlc.WorkflowStepAnswer{{ID: yid(20), Label: "Approved"}, {ID: yid(21), Label: "Rejected"}}},
 	}
 	first, err := ExportWorkflowYAML(w, steps, nil, nil, nil)
