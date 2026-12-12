@@ -123,6 +123,17 @@ describe('loading gates (IMM-3230)', () => {
 		expect(row.steps.map((s) => s.title)).toEqual(['Build', 'Sign off']);
 	});
 
+	it('loads read-only a classic gate whose answers each link: Approve on, Request changes back to an earlier step', () => {
+		// IMM-3230: a Repeat goes round on the last step's Any link and keeps no other answer link, so loading this as one
+		// would rewrite its links on a save with no edit (and an answer added later would go round, not end the run).
+		const classic = fromServer(
+			[build(), gate(), step('ship', 2, { name: 'Ship' })],
+			[link('l1', 'build', 'g'), link('l2', 'g', 'ship', APPROVE), link('l3', 'g', 'build', CHANGES)]
+		);
+		expect(classic.editable).toBe(false);
+		expect(steps(classic.flow).map((s) => s.title)).toEqual(['Build', 'Sign off', 'Ship']);
+	});
+
 	it('still loads read-only a gate field that names an answer (the server refuses one; a hand-edited row is not the editor’s)', () => {
 		const odd = gate({ output_fields: [{ ...field('note', 'Note'), answer_id: APPROVE }] });
 		expect(fromServer([build(), odd], [link('l1', 'build', 'g')]).editable).toBe(false);
@@ -215,6 +226,23 @@ describe('saving gates (IMM-3230)', () => {
 		expect((await server.links.list()).validation.warnings).toEqual([]);
 	});
 
+	it('knows a new gate’s answer ids by their order, not their lowercased labels', async () => {
+		// IMM-3230: İ and i̇ are the same lowercased in JS but not in Go, so the server takes both.
+		const server = workflowStepsServer([build()]);
+		const { flow: start, ids, saved } = reload(server);
+		const flow = addApproval(start);
+		const g = gateOf(flow);
+		const next = updateStep(flow, g.id, { outcomes: [newOutcome('İ'), newOutcome('i\u0307')] });
+		const ops = opsOf(next, saved, ids);
+		const stepsApi = {
+			...server.steps,
+			create: async (body: Parameters<Server['steps']['create']>[0]) =>
+				({ ...step('new', 1), ...body, id: 'new', answers: body.answers!.map((a, i) => ({ id: `answer-${i}`, label: a.label.trim(), condition: '' })) }) as WorkflowStep
+		};
+		await applyPlan(ops.filter((o) => o.op === 'create'), saved, ids, stepsApi, server.links, undefined, server.groups);
+		expect(gateOf(next).outcomes.map((o) => ids.answers.get(o.id))).toEqual(['answer-0', 'answer-1']);
+	});
+
 	it('saves a gate in a parallel group and loads the same group back', async () => {
 		const server = workflowStepsServer([build(), step('c', 1, { name: 'Check' })], [link('l1', 'build', 'c')]);
 		const { flow: start, ids, saved } = reload(server);
@@ -250,6 +278,27 @@ describe('saving gates (IMM-3230)', () => {
 			expect(problemOf(updateStep(flow, 'g', { showOutputs: ['steps.build.answer'] }), saved, ids)).toMatch(/earlier output/);
 		});
 
+		it('a message that is not a template the server takes, in plain words', () => {
+			const { flow, ids, saved } = loaded();
+			expect(problemOf(updateStep(flow, 'g', { prompt: 'Ship {{Build URL}}?' }), saved, ids)).toBe(
+				'The message of “Sign off” uses {{Build URL}}, which is not an input name (such as {{build_url}}) or a value of an earlier step. Fix it to save.'
+			);
+			expect(problemOf(updateStep(flow, 'g', { prompt: 'Ship {{steps.build.output.url?' }), saved, ids)).toBe('The message of “Sign off” has a {{ that is never closed. Close it with }} to save.');
+			expect(problemOf(updateStep(flow, 'g', { prompt: 'Ship {{ }}?' }), saved, ids)).toMatch(/empty \{\{ \}\}/);
+			expect(problemOf(updateStep(flow, 'g', { prompt: 'Ship {{steps.build}}?' }), saved, ids)).toMatch(/uses \{\{steps.build\}\}/);
+			// The forms the server takes: an input, a step's value, item, item_index, item.<path>; plain text and spaces inside.
+			expect(problemOf(updateStep(flow, 'g', { prompt: 'Ship {{ issue }} {{steps.build.output.url}} {{item}} {{item_index}} {{item.title}}?' }), saved, ids)).toBeNull();
+		});
+
+		it('a Repeat ending in a gate with no answer to stop on, in the gate’s words', () => {
+			const { flow, ids, saved } = loaded();
+			const row = flow.rows.find((r) => r.steps.some((s) => s.id === 'g'))!;
+			const looped: Flow = { rows: flow.rows.map((r) => (r === row ? { ...r, repeat: { untilOutcomeId: null } } : r)) };
+			expect(problemOf(looped, saved, ids)).toBe('Pick the answer of “Sign off” its Repeat stops on to save.');
+			const none: Flow = { rows: looped.rows.map((r) => (r.steps.some((s) => s.id === 'g') ? { ...r, steps: r.steps.map((s) => ({ ...s, outcomes: [] })) } : r)) };
+			expect(problemOf(none, saved, ids)).toBe('Give “Sign off” answers, so its Repeat knows when to stop, to save.');
+		});
+
 		it('an answer left unnamed, in the gate’s words', () => {
 			const { flow, ids, saved } = loaded();
 			expect(problemOf(updateStep(flow, 'g', { outcomes: [...gateOf(flow).outcomes, newOutcome('')] }), saved, ids)).toBe('Name every answer to save.');
@@ -278,6 +327,26 @@ describe('the fake server’s gate rules (IMM-3230)', () => {
 		const server = workflowStepsServer([gate({ position: 0 })]);
 		await refused(server.steps.create({ name: 'Two', kind: 'approval', answers: [{ label: 'Yes' }], output_fields: [field('comment', 'Comment')] }), /comment/);
 		await refused(server.steps.patch('g', { output_fields: [{ ...field('note', 'Note'), answer_id: APPROVE }] }), /only a prompt step/);
+	});
+
+	it('refuses a message that is not a well-formed template, on create and on any later patch, in the server’s words', async () => {
+		const server = workflowStepsServer([gate({ position: 0 })]);
+		await refused(
+			server.steps.create({ name: 'Two', kind: 'approval', prompt: 'See {{Build URL}}', answers: [{ label: 'Yes' }] }),
+			/^prompt \(the gate's message\): \{\{Build URL\}\} is not an input name, steps.<step>.<path>, item, item.<path> or item_index$/
+		);
+		await refused(server.steps.patch('g', { prompt: 'See {{steps.build.output' }), /^prompt \(the gate's message\): a \{\{ is never closed$/);
+		await refused(server.steps.patch('g', { prompt: 'See {{steps.build}}' }), /name what to read of the step, for example steps.build.answer$/);
+		expect((await server.steps.patch('g', { prompt: 'See {{steps.build.output.url}}' })).prompt).toBe('See {{steps.build.output.url}}');
+		// A prompt step's prompt is filled as written, not refused.
+		expect((await server.steps.create({ name: 'Free', prompt: 'See {{Build URL}}' })).prompt).toBe('See {{Build URL}}');
+	});
+
+	it('takes show_outputs null on create as none, and refuses it on a patch', async () => {
+		const server = workflowStepsServer([gate({ position: 0 })]);
+		const made = await server.steps.create({ name: 'Two', kind: 'approval', answers: [{ label: 'Yes' }], show_outputs: null as unknown as string[] });
+		expect(made.show_outputs).toEqual([]);
+		await refused(server.steps.patch('g', { show_outputs: null as unknown as string[] }), /^show_outputs may be left out but not null$/);
 	});
 
 	it('takes at most 10 shown outputs, each an earlier output, and only on a gate', async () => {

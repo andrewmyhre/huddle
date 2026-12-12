@@ -52,6 +52,7 @@
 		ondragstart,
 		onforeach,
 		onrepeat,
+		repeats = false,
 		readonly = false,
 		run,
 		now = 0,
@@ -68,6 +69,8 @@
 		onforeach?: (fieldId: string) => void;
 		/** Wrap it in a new Repeat container (IMM-3194); unset where it may not repeat. */
 		onrepeat?: () => void;
+		/** IMM-3230: the last step of a Repeat, whose answers choose between going round and leaving. Elsewhere a gate's every answer continues. */
+		repeats?: boolean;
 		/** For reading only (IMM-3189): plain text, no actions, no ghost output. */
 		readonly?: boolean;
 		/** IMM-3213: the step's state in the run shown (run mode); absent outside run mode or for a step the run does not know. */
@@ -338,9 +341,14 @@
 	/** IMM-3230: a gate's shared fields as one implicit outcome, as the fields section edits them. */
 	const gateFieldOutcomes = $derived<Outcome[]>((step.gateFields ?? []).length > 0 ? [{ id: `gate-fields-${step.id}`, label: null, fields: step.gateFields ?? [] }] : []);
 	const gateFieldsChange = (outcomes: Outcome[], unnamed?: Unnamed) => onchange({ gateFields: outcomes.flatMap((o) => o.fields) }, unnamed);
-	/** IMM-3230: a gate's output has the person's comment already, so no field may be saved under that name. */
-	const reserved = (label: string) =>
-		previewNames([{ key: 0, name: '', saved: false, label, type: 'text', description: '' }])[0] === GATE_COMMENT ? 'An approval already keeps the person’s comment: name this field something else.' : '';
+	/**
+	 * IMM-3230: a gate's output has the person's comment already, so no field may be saved under that name. A saved
+	 * field keeps the name it was saved under whatever its label, so that name is checked, not the label's.
+	 */
+	const reserved = (label: string, id: string) =>
+		(help?.savedName?.(id) ?? previewNames([{ key: 0, name: '', saved: false, label, type: 'text', description: '' }])[0]) === GATE_COMMENT
+			? 'An approval already keeps the person’s comment: name this field something else.'
+			: '';
 
 	/** Add a field (to the last outcome, or the implicit one) and start naming it. */
 	function addField() {
@@ -627,6 +635,10 @@
 		<Outcomes bind:this={gateOutputs} {readonly} mode="fields" {reserved} stepTitle={step.title} outcomes={gateFieldOutcomes} onchange={gateFieldsChange} />
 	{/if}
 	<Outcomes bind:this={outputs} {readonly} mode="answers" stepTitle={step.title} outcomes={step.outcomes} onchange={(outcomes, unnamed) => onchange({ outcomes }, unnamed)} />
+	{#if !repeats}
+		<!-- IMM-3230: outside a Repeat's until the answer is recorded and the run goes on to the next step whatever it is. -->
+		<p class="gate-note" data-testid="gate-continues">Every answer continues to the next step</p>
+	{/if}
 {:else if hasOutputs}
 	<Outcomes bind:this={outputs} {readonly} stepTitle={step.title} outcomes={step.outcomes} onchange={(outcomes, unnamed) => onchange({ outcomes }, unnamed)} {onforeach} />
 {/if}
@@ -687,6 +699,14 @@
 
 	.card.gate.empty {
 		border-left-color: color-mix(in srgb, var(--wf-gate, var(--tone-orange)) 35%, transparent);
+	}
+
+	/* IMM-3230: a quiet note under a gate's answers: in a plain row they all continue. */
+	.gate-note {
+		margin: 0;
+		padding: 0.125rem 0.5rem 0;
+		color: var(--ink-dim);
+		font-size: var(--text-s);
 	}
 
 	/* IMM-3230: the gate's kind over its title: its glyph and Approval, in the gate colour. */

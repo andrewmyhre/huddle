@@ -357,7 +357,7 @@
 						<div class="slot" data-slot style:width="{drag.w}px" style:height="{drag.h}px" aria-hidden="true"></div>
 					{:else}
 						<div class="card-wrap" class:lifted>
-							<StepCard {step} {readonly} run={run?.graph.cards[step.id]} now={run?.now} runMenu={run?.menu} streaming={run?.streaming !== undefined && run.streaming === step.id} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} onforeach={(fieldId) => onforeach(step.id, fieldId)} onrepeat={onrepeat && canRepeat(flow, step.id) ? () => onrepeat(step.id) : undefined} />
+							<StepCard {step} {readonly} run={run?.graph.cards[step.id]} now={run?.now} runMenu={run?.menu} streaming={run?.streaming !== undefined && run.streaming === step.id} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} onforeach={(fieldId) => onforeach(step.id, fieldId)} onrepeat={onrepeat && canRepeat(flow, step.id) ? () => onrepeat(step.id) : undefined} repeats={rp !== undefined && repeatLast(row)?.id === step.id} />
 						</div>
 					{/if}
 					{#if group && mode === 'parallel'}<span class="join" aria-hidden="true"></span>{/if}

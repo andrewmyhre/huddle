@@ -40,7 +40,7 @@
 		/** IMM-3230: a prompt step's outcomes, or a gate's answers or shared fields (see above). */
 		mode?: 'outcomes' | 'answers' | 'fields';
 		/** IMM-3230: why a field may not take a name, shown under it, or ''. */
-		reserved?: (label: string) => string;
+		reserved?: (label: string, id: string) => string;
 	} = $props();
 
 	/** IMM-3230: what an outcome is called here. */
@@ -175,7 +175,7 @@
 		const label = draft.trim();
 		clash = taken(kind, id, label);
 		// IMM-3230: a name the step may not use (a gate's comment) is refused as a clash is, with its reason shown.
-		refused = kind === 'field' && !clash && label !== '' && reserved ? reserved(label) : '';
+		refused = kind === 'field' && !clash && label !== '' && reserved ? reserved(label, id) : '';
 		if (refused) clash = refused;
 		if (clash) return leaving ? cancel() : outcomes;
 		editing = null;

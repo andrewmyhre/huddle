@@ -470,14 +470,14 @@ describe('StepCard: an approval gate (IMM-3230)', () => {
 	});
 
 	/** IMM-3230: the card with the page's help, re-rendered with each change as the page would. */
-	function mount(s: StepNode = gate(), extra: { readonly?: boolean } = {}) {
+	function mount(s: StepNode = gate(), extra: { readonly?: boolean; repeats?: boolean; saved?: Record<string, string> } = {}) {
 		let current = s;
 		const onchange = vi.fn();
-		const help: PromptHelp = { values: () => values, inputCount: () => 1 };
-		const view = render(StepCard, { props: { step: current, onchange, ondelete: vi.fn(), readonly: extra.readonly }, context: new Map([[PROMPT_HELP, help]]) });
+		const help: PromptHelp = { values: () => values, inputCount: () => 1, savedName: (id) => extra.saved?.[id] };
+		const view = render(StepCard, { props: { step: current, onchange, ondelete: vi.fn(), readonly: extra.readonly, repeats: extra.repeats }, context: new Map([[PROMPT_HELP, help]]) });
 		onchange.mockImplementation((change: Partial<StepNode>) => {
 			current = { ...current, ...change };
-			void view.rerender({ step: current, onchange, ondelete: vi.fn(), readonly: extra.readonly });
+			void view.rerender({ step: current, onchange, ondelete: vi.fn(), readonly: extra.readonly, repeats: extra.repeats });
 		});
 		return { onchange, now: () => current };
 	}
@@ -536,6 +536,24 @@ describe('StepCard: an approval gate (IMM-3230)', () => {
 		expect(now().gateFields!.map((f) => f.label)).toEqual(['Risk']);
 		expect(now().outcomes.every((o) => o.fields.length === 0)).toBe(true);
 		expect(within(screen.getByTestId('gate-fields')).getAllByTestId('output-field')).toHaveLength(1);
+	});
+
+	it('checks a saved field’s saved name, not its label: notes relabelled Comment is kept, a saved comment refused', async () => {
+		const { now } = mount(gate({ gateFields: [{ id: 'f1', label: 'Notes', type: 'text' }] }), { saved: { f1: 'notes' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit field: Notes, Text' }));
+		const name = await screen.findByRole('textbox', { name: 'Field name' });
+		await fireEvent.input(name, { target: { value: 'Comment' } });
+		await fireEvent.keyDown(name, { key: 'Enter' });
+		expect(screen.queryByRole('alert')).toBeNull();
+		expect(now().gateFields!.map((f) => f.label)).toEqual(['Comment']);
+	});
+
+	it('says every answer continues in a plain row, and not as a Repeat’s last step, where they choose', () => {
+		mount();
+		expect(screen.getByTestId('gate-continues').textContent).toBe('Every answer continues to the next step');
+		cleanup();
+		mount(gate(), { repeats: true });
+		expect(screen.queryByTestId('gate-continues')).toBeNull();
 	});
 
 	it('picks an output to show from the earlier steps’ outputs, or takes a typed one it checks, and removes one', async () => {

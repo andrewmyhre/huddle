@@ -53,7 +53,8 @@ type Body = Partial<StepFields> & { position?: number; group_id?: string | null 
  * ['run-start', workflowID, inputs] and ['run-cancel', runID]; `setRunStatus` moves a run as the engine would.
  * IMM-3230: approval steps as server/workflow_gates.go checks them: at least one answer (422 on a create or patch that
  * leaves none), no field called comment and no field naming an answer, and `show_outputs` (theirs alone) at most 10
- * paths, each steps.<step>.output or a field of it, none twice.
+ * paths, each steps.<step>.output or a field of it, none twice (null is none on a create, a 422 on a patch); a gate's
+ * message is a well-formed template on every create and patch (server checkMessage, in its words).
  * IMM-3213: a started run carries the snapshot of the graph as it is then (its steps by position, and its links), and
  * `advanceRun` sets its status, executions and child runs as the engine would. `answerGate` answers a waiting gate (the
  * execution finishes with that answer and the run goes back to running), and is a 409 for a gate that is not waiting
@@ -90,7 +91,7 @@ export function workflowStepsServer(
 	const ordered = () => [...steps.values()].sort((a, b) => a.position - b.position);
 	const renumber = (order: WorkflowStep[]) => order.forEach((s, i) => (s.position = i));
 
-	function settle(cur: WorkflowStep, body: Body): WorkflowStep {
+	function settle(cur: WorkflowStep, body: Body, creating = false): WorkflowStep {
 		const before = (cur.answers ?? []).map((a) => a.id);
 		let answers = cur.answers ?? [];
 		if (body.answers) {
@@ -142,7 +143,8 @@ export function workflowStepsServer(
 		if (body.memory_limit !== undefined) next.memory_limit = body.memory_limit ?? '';
 		if (body.memory_request !== undefined) next.memory_request = body.memory_request ?? '';
 		if (body.cpu_limit !== undefined) next.cpu_limit = body.cpu_limit ?? '';
-		if (body.show_outputs !== undefined) next.show_outputs = cleanShowOutputs(body.show_outputs, refuse);
+		// IMM-3230: null is a 422 on a patch only; a create reads it as none, as the server's does.
+		if (body.show_outputs !== undefined) next.show_outputs = cleanShowOutputs(body.show_outputs ?? (creating ? [] : null), refuse);
 		// IMM-3191: the fields of sub_workflow and for_each steps.
 		if (body.call_workflow_id !== undefined) {
 			const id = body.call_workflow_id;
@@ -166,6 +168,8 @@ export function workflowStepsServer(
 			if (rule !== '' && !JOIN_RULES.includes(rule as string)) throw refuse('join_rule must be one of all_succeed, all_finish, first');
 			next.join_rule = (rule || 'all_succeed') as WorkflowStep['join_rule'];
 		}
+		// IMM-3230: the server's checkMessage: a gate's message must be a well-formed template, on every create and patch.
+		if (next.kind === 'approval' && !templateOk(next.prompt ?? '')) throw refuse(`prompt (the gate's message): ${templateError(next.prompt ?? '')}`);
 		checkKindFields(next, refuse);
 		return next;
 	}
@@ -194,7 +198,7 @@ export function workflowStepsServer(
 				concurrency: 1,
 				join_rule: 'all_succeed'
 			} as unknown as WorkflowStep;
-			const step = settle(blank, body);
+			const step = settle(blank, body, true);
 			steps.set(step.id, step);
 			return clone(step);
 		},
@@ -493,18 +497,38 @@ function expressionOk(raw: string): boolean {
 	return INPUT_NAME.test(e) && e.length <= 40;
 }
 
-/** A well-formed template: every {{ closed, every expression one of the forms (server parseTemplate). */
-function templateOk(v: string): boolean {
+/** Why a template is not well formed, in the server's words (parseTemplate, parseExpression), or '' when it is. */
+function templateError(v: string): string {
 	let s = v;
 	for (;;) {
 		const open = s.indexOf('{{');
-		if (open < 0) return true;
+		if (open < 0) return '';
 		const rest = s.slice(open + 2);
 		const end = rest.indexOf('}}');
-		if (end < 0 || !expressionOk(rest.slice(0, end))) return false;
+		if (end < 0) return 'a {{ is never closed';
+		if (!expressionOk(rest.slice(0, end))) return expressionError(rest.slice(0, end).trim());
 		s = rest.slice(end + 2);
 	}
 }
+
+/** The server's parseExpression error for an expression expressionOk refuses. */
+function expressionError(e: string): string {
+	if (e === '') return 'an empty {{ }}';
+	const segment = (p: string) => `"${p.split('.').find((seg) => !PATH_KEY.test(seg) && !PATH_INDEX.test(seg))}" is not a valid path segment (a key of letters, digits, _ and -, or an array index)`;
+	if (e.startsWith('item.')) return `{{${e}}}: ${segment(e.slice('item.'.length))}`;
+	if (e.startsWith('steps.')) {
+		const rest = e.slice('steps.'.length);
+		const dot = rest.indexOf('.');
+		const slug = dot < 0 ? rest : rest.slice(0, dot);
+		if (!STEP_SLUG.test(slug)) return `{{${e}}}: "${slug}" is not a step name as a path (lowercase letters, digits and _)`;
+		if (dot < 0 || rest.slice(dot + 1) === '') return `{{${e}}}: name what to read of the step, for example steps.${slug}.answer`;
+		return `{{${e}}}: ${segment(rest.slice(dot + 1))}`;
+	}
+	return `{{${e}}} is not an input name, steps.<step>.<path>, item, item.<path> or item_index`;
+}
+
+/** A well-formed template: every {{ closed, every expression one of the forms (server parseTemplate). */
+const templateOk = (v: string): boolean => templateError(v) === '';
 
 /** The server's cleanInputMap. */
 function cleanInputMap(m: Record<string, string>, refuse: (d: string) => ApiError): Record<string, string> {

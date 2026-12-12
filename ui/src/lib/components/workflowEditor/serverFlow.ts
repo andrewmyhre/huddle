@@ -4,6 +4,7 @@ import { workflowGroupErrorText, type WorkflowGroup, type WorkflowGroupsRegistry
 import { workflowLinkErrorText, type WorkflowLinksRegistry, type WorkflowStepLink } from '$lib/api/workflowLinks';
 import { ANY_ANSWER, workflowStepErrorText, type AnswerInput, type StepFields, type WorkflowStep, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 import { forEachSource, forEachWarning, GATE_COMMENT, isGate, MAX_SHOW_OUTPUTS, modeOf, showOutputProblem, repeatLast, steps as flowSteps, UNTITLED, untilChoices, untilOf, type Flow, type GroupMode, type Outcome, type OutputType, type Row, type StepNode, type WaitFor, waitForOf } from './flow';
+import { templateProblem } from './prompts';
 
 /**
  * Loading and saving the new editor's flow (IMM-3189). The server keeps steps
@@ -797,6 +798,9 @@ const sameList = (a: string[], b: string[]) => a.length === b.length && a.every(
 function gateOf(step: StepNode, saved: WorkflowStep | undefined, ids: Ids): { out: Output; show: string[] } | { problem: string } {
 	const title = step.title.trim() || UNTITLED;
 	if (!step.outcomes.some((o) => o.label !== null)) return { problem: `Give “${title}” at least one answer, such as Approve, to save.` };
+	// IMM-3230: the server parses a gate's message as a template on every create and patch (server checkMessage).
+	const bad = templateProblem(step.prompt);
+	if (bad) return { problem: `The message of “${title}” ${bad} to save.` };
 	// IMM-3230: its fields as one implicit outcome ahead of its answers, so outputOf writes them shared (no answer_id).
 	const shared: Outcome = { id: `gate-fields:${step.id}`, label: null, fields: step.gateFields ?? [] };
 	const answers = step.outcomes.filter((o) => o.label !== null).map((o) => ({ ...o, fields: [] }));
@@ -862,9 +866,12 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 	// IMM-3194: a Repeat needs an outcome of its last step to stop on.
 	for (const r of flow.rows.filter((r) => r.repeat)) {
 		if (untilOf(r)) continue;
-		const title = repeatLast(r)?.title.trim() || UNTITLED;
-		if (untilChoices(r).length === 0) return { problem: `Give “${title}” outcomes, so its Repeat knows when to stop, to save.` };
-		return { problem: `Pick the outcome of “${title}” its Repeat stops on to save.` };
+		const last = repeatLast(r);
+		const title = last?.title.trim() || UNTITLED;
+		// IMM-3230: a gate's outcomes are its answers.
+		const noun = last && isGate(last) ? 'answer' : 'outcome';
+		if (untilChoices(r).length === 0) return { problem: `Give “${title}” ${noun}s, so its Repeat knows when to stop, to save.` };
+		return { problem: `Pick the ${noun} of “${title}” its Repeat stops on to save.` };
 	}
 
 	const byServerId = new Map(saved.steps.map((s) => [s.id, s]));
@@ -1242,6 +1249,19 @@ function renameOrder(patches: Patch[], saved: Saved, kept: Set<string>, ids: Ids
 }
 
 /** A patch's body with the ids of answers made earlier in the plan filled in (IMM-3197). */
+/**
+ * IMM-3230: each outcome's answer id once its step is written, by position: the server returns the answers in the
+ * order they were sent. Matching by lowercased label could miss, as JS and Go lowercase differently; the label (which
+ * the server trims) is only a check that the order held.
+ */
+function answerIdsOf(o: { body: Body; answerKeys?: string[] }, step: WorkflowStep, ids: Ids): void {
+	const got = answersOf(step);
+	o.answerKeys?.forEach((key, i) => {
+		const answer = got[i];
+		if (answer && answer.label === o.body.answers![i].label.trim()) ids.answers.set(key, answer.id);
+	});
+}
+
 function withAnswerIds(o: Patch, ids: Ids): Body {
 	if (!o.answerFor || o.answerFor.length === 0) return o.body;
 	const fields = [...o.body.output_fields!];
@@ -1299,12 +1319,8 @@ export async function applyPlan(
 					saved.steps = [...saved.steps, step];
 					ids.steps.set(o.stepId, step.id);
 					for (const [k, v] of o.fieldNames) ids.fields.set(k, v);
-					// IMM-3230: a gate's answers, made with it, by label (unique ignoring case).
-					o.answerKeys?.forEach((key, i) => {
-						const label = o.body.answers![i].label.toLowerCase();
-						const answer = answersOf(step).find((a) => a.label.toLowerCase() === label);
-						if (answer) ids.answers.set(key, answer.id);
-					});
+					// IMM-3230: a gate's answers, made with it.
+					answerIdsOf(o, step, ids);
 					break;
 				}
 				case 'patch': {
@@ -1315,12 +1331,8 @@ export async function applyPlan(
 					saved.links = saved.links.filter((l) => l.from_step_id !== step.id || l.answer_id === null || answersOf(step).some((a) => a.id === l.answer_id));
 					if (o.body.output_fields) journal?.clear(step.id);
 					for (const [k, v] of o.fieldNames) ids.fields.set(k, v);
-					// Each outcome's answer id, found by its label (unique ignoring case), new ones included (IMM-3197).
-					o.answerKeys?.forEach((key, i) => {
-						const label = o.body.answers![i].label.toLowerCase();
-						const answer = answersOf(step).find((a) => a.label.toLowerCase() === label);
-						if (answer) ids.answers.set(key, answer.id);
-					});
+					// Each outcome's answer id, new ones included (IMM-3197).
+					answerIdsOf(o, step, ids);
 					break;
 				}
 				case 'move': {

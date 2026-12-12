@@ -340,7 +340,8 @@
 
 	setContext<PromptHelp>(PROMPT_HELP, {
 		values: (stepId) => stepValues(flow, stepId, inputs, (fieldId) => ids.fields.get(fieldId)),
-		inputCount: () => inputs.length
+		inputCount: () => inputs.length,
+		savedName: (fieldId) => ids.fields.get(fieldId)
 	});
 
 	/** IMM-3199: an edit to the inputs; a rename rewrites {{old}} in the step prompts, saved together. */
