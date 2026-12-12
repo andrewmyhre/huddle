@@ -276,16 +276,28 @@ func (w *runWalk) forEachPlanOf(ctx context.Context, b *runBranch) (forEachPlan,
 	if body {
 		snap := w.bodySnapshot(step)
 		name := w.run.WorkflowName + " › " + step.Name
+		raws := make([]json.RawMessage, len(list))
 		for i, item := range list {
 			raw, err := json.Marshal(item)
 			if err != nil {
 				return forEachPlan{}, fmt.Sprintf("item %d could not be stored: %s", i, err), nil
 			}
-			size, err := w.e.q.WorkflowOutputSize(ctx, raw)
-			if err != nil {
-				return forEachPlan{}, "", fmt.Errorf("measure item %d: %w", i, err)
-			}
-			if size > maxForEachItemBytes {
+			raws[i] = raw
+		}
+		// Every item is measured in one query (IMM-3240).
+		all, err := json.Marshal(raws)
+		if err != nil {
+			return forEachPlan{}, fmt.Sprintf("the items could not be stored: %s", err), nil
+		}
+		sizes, err := w.e.q.WorkflowItemSizes(ctx, all)
+		if err != nil {
+			return forEachPlan{}, "", fmt.Errorf("measure the items: %w", err)
+		}
+		if len(sizes) != len(raws) {
+			return forEachPlan{}, "", fmt.Errorf("measure the items: %d sizes for %d items", len(sizes), len(raws))
+		}
+		for i, raw := range raws {
+			if size := sizes[i]; size > maxForEachItemBytes {
 				return forEachPlan{}, fmt.Sprintf("item %d takes %d KiB, over the %d KiB one item of a for-each body may take; run over smaller items, such as ids or names", i, (size+1023)/1024, maxForEachItemBytes/1024), nil
 			}
 			plan.specs = append(plan.specs, subSpec{calleeID: w.snap.WorkflowID, callee: snap, inputs: w.inputs, name: name, item: raw})

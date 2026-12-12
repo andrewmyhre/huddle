@@ -281,13 +281,30 @@ func TestForEachNestedBodyCancelCascades(t *testing.T) {
 // order, the order the branches began, not the order they finished.
 func TestYieldParallelBranchesInSeqOrder(t *testing.T) {
 	t.Parallel()
+	// B began first; it finishes after C: B waits until C's execution is
+	// stored finished, which the store signals (IMM-3240), not a sleep.
+	cDone := make(chan struct{}, 2)
 	f := newNoticeFix(t, splitWith([]string{"a", "b"}, func(step string, n int) StepResult {
 		if step == "B" {
-			// B began first; it finishes after C.
-			time.Sleep(60 * time.Millisecond)
+			select {
+			case <-cDone:
+			case <-time.After(10 * time.Second):
+				return StepResult{Error: "C never finished"}
+			}
 		}
 		return answerWith(step)
 	}))
+	f.eng.q = finishHook{f.store, func(a sqlc.FinishWorkflowRunStepParams) {
+		f.store.mu.Lock()
+		defer f.store.mu.Unlock()
+		for _, steps := range f.store.steps {
+			for _, x := range steps {
+				if x.ID == a.ID && x.StepName == "C" {
+					cDone <- struct{}{}
+				}
+			}
+		}
+	}}
 	top := wf(flowSpec{names: []string{"Split", "Each"}, links: []string{"Split:*>Each"}})
 	body := wf(flowSpec{names: []string{"A", "B", "C", "J"}, kinds: map[string]string{"J": kindJoin}, links: []string{"A:*>B", "A:*>C", "B:*>J", "C:*>J"}})
 	markYield(&body, "B", "C")
@@ -326,6 +343,21 @@ func TestYieldParallelBranchesInSeqOrder(t *testing.T) {
 			t.Fatalf("item %d: C finished at %v, B at %v; want C first", c.ItemIndex.Int32, cEnd, bEnd)
 		}
 	}
+}
+
+// finishHook is the in-memory engine store with a call after each execution
+// is stored finished (IMM-3240), so a test can order steps without a sleep.
+type finishHook struct {
+	*memEngineStore
+	after func(sqlc.FinishWorkflowRunStepParams)
+}
+
+func (h finishHook) FinishWorkflowRunStep(ctx context.Context, a sqlc.FinishWorkflowRunStepParams) (int64, error) {
+	n, err := h.memEngineStore.FinishWorkflowRunStep(ctx, a)
+	if err == nil && n == 1 {
+		h.after(a)
+	}
+	return n, err
 }
 
 // forEachBodyOutput on its own: entries that fit keep their outputs, entries

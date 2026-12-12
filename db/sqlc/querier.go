@@ -994,11 +994,13 @@ type Querier interface {
 	ListBlockedSubjects(ctx context.Context) ([]string, error)
 	// The runs a run's sub-workflow steps started, in the order they began, without
 	// their snapshots (IMM-3166). Served by workflow_runs_parent. item is a body
-	// child's item (IMM-3220), cut here to 500 characters so a list of up to 200
-	// children does not read 64 KiB items (IMM-3241): a string item as its cut
-	// text, any other item whose text is longer as its text cut, as a JSON string.
-	// An item whose text fits is left whole, so the handler writes it as compact
-	// JSON as before (jsonb's text is never shorter than the compact form).
+	// child's item (IMM-3220), cut here so a list of up to 200 children does not
+	// read 64 KiB items (IMM-3241): a string item as its text cut to 500
+	// characters. Any other item whose jsonb text is at most 1000 characters is
+	// left whole (IMM-3240), so the handler cuts its compact JSON to 500 as before
+	// (jsonb's text adds at most a space after each colon and comma, so a compact
+	// form that would show whole is never cut here); a longer one is its text cut
+	// to 500, as a JSON string.
 	ListChildWorkflowRuns(ctx context.Context, arg ListChildWorkflowRunsParams) ([]ListChildWorkflowRunsRow, error)
 	// IMM-3193: the child runs one execution started (a sub_workflow's one, a
 	// for_each's items), to cancel with a branch a first join released without.
@@ -2039,6 +2041,12 @@ type Querier interface {
 	// integration (the sealed tokens are bound to it), so the id argument only
 	// counts for a first insert. A reconnect makes the connection healthy again.
 	UpsertUserIntegrationConnection(ctx context.Context, arg UpsertUserIntegrationConnectionParams) (UserIntegrationConnection, error)
+	// The size WorkflowOutputSize gives each element of a JSON array, in the
+	// array's order (IMM-3240): a for-each body measures its items in one round
+	// trip rather than one per item. An element under 127 bytes has the 1-byte
+	// header a stored short value has, 3 bytes less than WorkflowOutputSize
+	// gives it alone; anything near the 64 KiB item cap measures the same.
+	WorkflowItemSizes(ctx context.Context, list []byte) ([]int32, error)
 	// The size the output CHECK measures (pg_column_size of the jsonb value), so
 	// the engine refuses an over-cap output itself instead of failing the write.
 	WorkflowOutputSize(ctx context.Context, output []byte) (int32, error)

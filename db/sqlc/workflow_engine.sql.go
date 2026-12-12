@@ -825,6 +825,37 @@ func (q *Queries) SetWorkflowJoinOutput(ctx context.Context, arg SetWorkflowJoin
 	return result.RowsAffected(), nil
 }
 
+const workflowItemSizes = `-- name: WorkflowItemSizes :many
+SELECT pg_column_size(e.value)::int AS size
+FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS e(value, n)
+ORDER BY e.n
+`
+
+// The size WorkflowOutputSize gives each element of a JSON array, in the
+// array's order (IMM-3240): a for-each body measures its items in one round
+// trip rather than one per item. An element under 127 bytes has the 1-byte
+// header a stored short value has, 3 bytes less than WorkflowOutputSize
+// gives it alone; anything near the 64 KiB item cap measures the same.
+func (q *Queries) WorkflowItemSizes(ctx context.Context, list []byte) ([]int32, error) {
+	rows, err := q.db.Query(ctx, workflowItemSizes, list)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int32
+	for rows.Next() {
+		var size int32
+		if err := rows.Scan(&size); err != nil {
+			return nil, err
+		}
+		items = append(items, size)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const workflowOutputSize = `-- name: WorkflowOutputSize :one
 SELECT pg_column_size($1::jsonb)::int AS size
 `

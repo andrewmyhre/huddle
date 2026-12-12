@@ -123,6 +123,29 @@ func TestValidateGraphScopes(t *testing.T) {
 			[]graphStep{split, each("f", "Each", "", "steps.split.output.issues"), bstep("p", "Split", "", "f"), each("g", "Tags", "f", "item.tags"),
 				sub("u", "Use", "g", map[string]string{"x": "{{steps.split.answer}}"})},
 			append(topLinks, graphLink{"p", "", "g"}), ""},
+		// IMM-3240: an approval gate's message, and an outer step two scopes out.
+		{"an approval message reads its body's same-named step before it runs",
+			[]graphStep{split, each("f", "Each", "", "steps.split.output.issues"), func() graphStep {
+				g := bstep("a", "Approve", kindApproval, "f")
+				g.Prompt, g.Answers = "Ship {{steps.split.answer}}?", []graphAnswer{{ID: "ok", Label: "OK"}}
+				return g
+			}(), bstep("p", "Split", "", "f")},
+			append(topLinks, graphLink{"a", "", "p"}), "read_before_run/a"},
+		{"an approval message reads its body's same-named step after it ran",
+			[]graphStep{split, each("f", "Each", "", "steps.split.output.issues"), bstep("p", "Split", "", "f"), func() graphStep {
+				g := bstep("a", "Approve", kindApproval, "f")
+				g.Prompt, g.Answers = "Ship {{steps.split.answer}}?", []graphAnswer{{ID: "ok", Label: "OK"}}
+				return g
+			}()},
+			append(topLinks, graphLink{"p", "", "a"}), ""},
+		{"a nested body step reads its body's step that hides a top-level step two scopes out",
+			[]graphStep{split, each("f", "Each", "", "steps.split.output.issues"), each("g", "Tags", "f", "item.tags"),
+				sub("u", "Use", "g", map[string]string{"x": "{{steps.split.answer}}"}), bstep("p", "Split", "", "g")},
+			append(topLinks, graphLink{"u", "", "p"}), "read_before_run/u"},
+		{"a nested body step reads its body's step after it ran, two scopes in",
+			[]graphStep{split, each("f", "Each", "", "steps.split.output.issues"), each("g", "Tags", "f", "item.tags"),
+				bstep("p", "Split", "", "g"), sub("u", "Use", "g", map[string]string{"x": "{{steps.split.answer}}"})},
+			append(topLinks, graphLink{"p", "", "u"}), ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if got := kindsOf(validateGraph(c.steps, c.links, nil)); got != c.want {
