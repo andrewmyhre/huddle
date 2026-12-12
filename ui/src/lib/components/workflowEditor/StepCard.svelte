@@ -8,10 +8,11 @@
 	import YieldMark from './YieldMark.svelte';
 	import YieldToggle from './YieldToggle.svelte';
 	import StepSettingsPanel from './StepSettings.svelte';
+	import StepKindMenu from './StepKindMenu.svelte';
 	import { settingsSummary } from './settings';
 	import { routeKey } from './branches';
 	import type { Unnamed } from './history';
-	import { addField as withField, addOutcome as withOutcome, fieldsOf, GATE_COMMENT, isGate, MAX_SHOW_OUTPUTS, promotes, showOutputProblem, UNTITLED, type Outcome, type StepChange, type RepeatRoute, type StepNode, type Then, type ThenChoice } from './flow';
+	import { addField as withField, addOutcome as withOutcome, fieldsOf, GATE_COMMENT, isGate, MAX_SHOW_OUTPUTS, promotes, showOutputProblem, UNTITLED, type CardKind, type Outcome, type StepChange, type RepeatRoute, type StepNode, type Then, type ThenChoice } from './flow';
 	import { fieldNames, PROMOTE_YIELD_HINT, renamedName, YIELD_PROMOTE_HINT } from './variables';
 	import { previewNames } from '$lib/api/outputFields';
 	import { MAX_INPUTS } from './inputs';
@@ -74,7 +75,8 @@
 		thens,
 		ownThens,
 		repeatRoute,
-		onthen
+		onthen,
+		onkind
 	}: {
 		step: StepNode;
 		/** IMM-3201: `unnamed` marks an output added and not yet named, or its undoing (one undo entry with its name). */
@@ -111,6 +113,8 @@
 		repeatRoute?: RepeatRoute;
 		/** IMM-3237: a target picked: an outcome's, or (null) the step's own. */
 		onthen?: (outcomeId: string | null, then: Then) => void;
+		/** IMM-3252: switch the step to another kind, from the type selector at its top left; unset (no selector) when read-only or in run mode. */
+		onkind?: (kind: CardKind) => void;
 	} = $props();
 
 	let editing: 'title' | 'prompt' | null = $state(null);
@@ -611,7 +615,13 @@
 	</div>
 	{/if}
 
-	{#if gate}
+	{#if onkind && !readonly}
+		<!-- IMM-3252: the type selector, in place of the kind label. -->
+		<div class="kind-row">
+			<StepKindMenu kind={gate ? 'approval' : 'prompt'} name={step.title || UNTITLED} stepId={step.id} onpick={onkind} />
+			{#if step.yield}<YieldMark />{/if}
+		</div>
+	{:else if gate}
 		<!-- IMM-3230: the gate's kind, so it reads apart from a prompt step at a glance. -->
 		<p class="kind" data-testid="step-kind">
 			<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M2.5 14V3M13.5 14V3M2.5 5.5h11M2.5 10h11M6.2 5.5v4.5M9.8 5.5v4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
@@ -864,6 +874,14 @@
 	.yield-line {
 		margin: 0;
 		padding: 0 0.375rem;
+	}
+
+	/* IMM-3252: the type selector over the title, clear of the hover actions on the right. */
+	.kind-row {
+		display: flex;
+		align-items: center;
+		gap: 0.3rem;
+		padding-right: 6rem;
 	}
 
 	/* IMM-3230: the gate's kind over its title: its glyph and Approval, in the gate colour. */
