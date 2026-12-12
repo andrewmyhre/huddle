@@ -5,6 +5,7 @@
 	import { autosize } from './autosize';
 	import Outcomes from './Outcomes.svelte';
 	import OwnThen from './OwnThen.svelte';
+	import { routeKey } from './branches';
 	import type { Unnamed } from './history';
 	import { addField as withField, addOutcome as withOutcome, GATE_COMMENT, hasNamedOutcome, isGate, MAX_SHOW_OUTPUTS, showOutputProblem, UNTITLED, type Outcome, type StepChange, type StepNode, type Then, type ThenChoice } from './flow';
 	import { previewNames } from '$lib/api/outputFields';
@@ -650,17 +651,17 @@
 	{#if gateFieldOutcomes.length > 0}
 		<Outcomes bind:this={gateOutputs} {readonly} mode="fields" {reserved} stepTitle={step.title} outcomes={gateFieldOutcomes} onchange={gateFieldsChange} />
 	{/if}
-	<Outcomes bind:this={outputs} {readonly} mode="answers" stepTitle={step.title} outcomes={step.outcomes} onchange={(outcomes, unnamed) => onchange({ outcomes }, unnamed)} {thens} onthen={onthen ? (id, t) => onthen(id, t) : undefined} />
+	<Outcomes bind:this={outputs} {readonly} mode="answers" stepTitle={step.title} outcomes={step.outcomes} onchange={(outcomes, unnamed) => onchange({ outcomes }, unnamed)} {thens} stepId={step.id} onthen={onthen ? (id, t) => onthen(id, t) : undefined} />
 	{#if !repeats && !thens?.length}
 		<!-- IMM-3230: outside a Repeat's until the answer is recorded and the run goes on to the next step whatever it is. IMM-3237: unless each answer says where it goes. -->
 		<p class="gate-note" data-testid="gate-continues">Every answer continues to the next step</p>
 	{/if}
 {:else if hasOutputs}
-	<Outcomes bind:this={outputs} {readonly} stepTitle={step.title} outcomes={step.outcomes} onchange={(outcomes, unnamed) => onchange({ outcomes }, unnamed)} {onforeach} {thens} onthen={onthen ? (id, t) => onthen(id, t) : undefined} />
+	<Outcomes bind:this={outputs} {readonly} stepTitle={step.title} outcomes={step.outcomes} onchange={(outcomes, unnamed) => onchange({ outcomes }, unnamed)} {onforeach} {thens} stepId={step.id} onthen={onthen ? (id, t) => onthen(id, t) : undefined} />
 {/if}
 {#if !gate && ownThens && ownThens.length > 0}
 	<!-- IMM-3237: where the step's Any output goes, whatever its named outcomes: Any, a missing or unknown answer, or a step with none. -->
-	<OwnThen stepTitle={step.title} value={step.then} choices={ownThens} named={hasNamedOutcome(step)} {readonly} onthen={onthen ? (t) => onthen(null, t) : undefined} />
+	<OwnThen route={routeKey(step.id, null)} stepTitle={step.title} value={step.then} choices={ownThens} named={hasNamedOutcome(step)} {readonly} onthen={onthen ? (t) => onthen(null, t) : undefined} />
 {/if}
 {#if showMenu && runMenu && run}
 	<!-- IMM-3213: the run menu hangs beside the card; a bridge of padding keeps the hover while the pointer crosses. -->

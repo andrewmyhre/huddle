@@ -12,7 +12,7 @@
 </script>
 
 <script lang="ts">
-	import { flushSync, getContext } from 'svelte';
+	import { flushSync, getContext, onMount, setContext, tick } from 'svelte';
 	import { itemsProgress } from '$lib/workflowRunState';
 	import { flip } from 'svelte/animate';
 	import StepCard from './StepCard.svelte';
@@ -21,6 +21,8 @@
 	import { targetAt, type Box, type Snapshot } from './dropZones';
 	import { callFormView } from './serverFlow';
 	import { NAMING, type Naming, type Unnamed } from './history';
+	import { branches as branchesOf, takenRoutes, type Branch } from './branches';
+	import { BRANCHES, BranchView } from './branchView.svelte';
 	import {
 		allRows,
 		bodyOf,
@@ -91,6 +93,15 @@
 	 * IMM-3213: with `run` (run mode, read-only) each card shows its step's state in the run and a hover menu, and a
 	 * container a pill on its top-right edge: a parallel group's branches done with its join's state, a for-each's
 	 * items done (and a link to an item's child run that needs an answer), a Repeat's round in its latest step's state.
+	 *
+	 * IMM-3238: each outcome, answer or step's own route that leads somewhere other than next is drawn over the graph
+	 * (branches.ts): a forward jump runs down a lane on the right of its scope into the target row's right edge, a loop
+	 * back up a lane on the left into its left edge, and End is a short stub with a bar at the outcome row. Lanes sit
+	 * outside the widest row of the scope, one per connector where spans touch, so they never cross a card; a source in
+	 * the middle of a sequential group leaves through the gap under its row. Each is labelled with its outcome's name.
+	 * On a phone, or when the lanes do not fit beside the cards, nothing is drawn: the chip on the row ("→ Plan") says
+	 * it. Hovering a connector or a chip highlights the target card; in run mode the route taken is highlighted.
+	 * Nothing is drawn without `onthen` (a flow the editor can't build is read-only and its routes unknown).
 	 */
 	let {
 		flow,
@@ -109,7 +120,8 @@
 		onthen,
 		calls,
 		readonly = false,
-		run
+		run,
+		phone = false
 	}: {
 		flow: Flow;
 		/** IMM-3201: `unnamed` as StepCard's. */
@@ -143,7 +155,108 @@
 		readonly?: boolean;
 		/** IMM-3213: the run shown on the graph (run mode); the page sets `readonly` with it. */
 		run?: GraphRun;
+		/** IMM-3238: phone width: branches show as chips on their rows, with no lanes drawn. */
+		phone?: boolean;
 	} = $props();
+
+	/** IMM-3238: the hovered target and the routes a run took, shared with each card's then controls. */
+	const branchView = new BranchView();
+	setContext(BRANCHES, branchView);
+	let wrap: HTMLDivElement | undefined = $state();
+
+	/** IMM-3238: the branches to draw, none without `onthen`. */
+	const branchList = $derived(onthen ? branchesOf(flow) : []);
+
+	$effect(() => {
+		branchView.taken = run && onthen ? takenRoutes(flow, run.graph.cards) : new Set();
+	});
+
+	/** IMM-3238: a branch as drawn: its line, its head (an arrow, or End's bar), and its label's place. */
+	type Drawn = { b: Branch; line: string; head: string; lx: number; ly: number; anchor: 'start' | 'end'; end: boolean };
+	let drawn = $state<Drawn[]>([]);
+	/** IMM-3238: the lanes would not fit beside the cards; the chips say where each goes. */
+	let cramped = $state(false);
+
+	const LANE = 10;
+	const ROOM = 12;
+
+	/** IMM-3238: measure the cards and route each branch (see the doc above). None during a drag: the flow shown is a preview. */
+	function measure(branchesNow: Branch[]) {
+		if (!wrap || phone || drag || branchesNow.length === 0) {
+			drawn = [];
+			cramped = false;
+			return;
+		}
+		const base = wrap.getBoundingClientRect();
+		const rel = (el: Element) => {
+			const r = el.getBoundingClientRect();
+			return { left: r.left - base.left, right: r.right - base.left, top: r.top - base.top, bottom: r.bottom - base.top };
+		};
+		const rowEls = [...wrap.querySelectorAll<HTMLElement>('[data-row-id]')];
+		const routes = [...wrap.querySelectorAll<HTMLElement>('[data-route]')];
+		const out: Drawn[] = [];
+		let fits = true;
+		for (const b of branchesNow) {
+			const src = routes.find((el) => el.dataset.route === b.key);
+			const cell = src?.closest<HTMLElement>('[data-step-id]');
+			const row = src?.closest<HTMLElement>('[data-row-id]');
+			if (!src || !cell || !row) continue;
+			const s = rel(src);
+			const c = rel(cell);
+			const r = rel(row);
+			const sy = (s.top + s.bottom) / 2;
+			if (b.kind === 'end') {
+				const x = c.right;
+				out.push({ b, line: `M${x} ${sy}h${ROOM}`, head: `M${x + ROOM} ${sy - 5}v10`, lx: x + ROOM + 4, ly: sy + 4, anchor: 'start', end: c.right >= r.right - 2 });
+				continue;
+			}
+			const target = rowEls.find((el) => el.dataset.rowId === b.targetRow);
+			if (!target) continue;
+			const t = rel(target);
+			const boxes = rowEls.filter((el) => (el.dataset.scope ?? null) === b.scope).map(rel);
+			const ty = Math.min(t.top + 20, (t.top + t.bottom) / 2);
+			const below = r.bottom + ROOM;
+			if (b.kind === 'forward') {
+				const lane = Math.max(...boxes.map((x) => x.right)) + ROOM + b.lane * LANE;
+				if (base.width > 0 && lane > base.width - 2) fits = false;
+				// A step with cards to its right (in a sequential group) leaves through the gap under its row.
+				const exit = c.right < r.right - 2 ? `h6V${below}` : '';
+				out.push({ b, line: `M${c.right} ${sy}${exit}H${lane}V${ty}H${t.right}`, head: `M${t.right} ${ty}l7 -4v8z`, lx: c.right + 4, ly: sy - 4, anchor: 'start', end: false });
+			} else {
+				const lane = Math.min(...boxes.map((x) => x.left)) - ROOM - b.lane * LANE;
+				if (base.width > 0 && lane < 2) fits = false;
+				const exit = c.left > r.left + 2 ? `h-6V${below}` : '';
+				out.push({ b, line: `M${c.left} ${sy}${exit}H${lane}V${ty}H${t.left}`, head: `M${t.left} ${ty}l-7 -4v8z`, lx: c.left - 4, ly: sy - 4, anchor: 'end', end: false });
+			}
+		}
+		cramped = !fits;
+		drawn = fits ? out : [];
+	}
+
+	$effect(() => {
+		const now = drag ? [] : branchList;
+		void shown;
+		void phone;
+		let live = true;
+		tick().then(() => live && measure(now));
+		return () => {
+			live = false;
+		};
+	});
+
+	onMount(() => {
+		if (typeof ResizeObserver === 'undefined' || !wrap) return;
+		const ro = new ResizeObserver(() => measure(drag ? [] : branchList));
+		ro.observe(wrap);
+		if (list) ro.observe(list);
+		return () => ro.disconnect();
+	});
+
+	/** IMM-3238: a connector pointed at highlights its target card. */
+	function hoverBranch(b: Branch, on: boolean) {
+		if (on) branchView.hover = b.target;
+		else if (branchView.hover === b.target) branchView.hover = null;
+	}
 
 	/**
 	 * A drag: of a step (`id` the step's), or IMM-3224 of a whole row (`id` the row's). `problem` is why the point is no
@@ -340,6 +453,8 @@
 			data-foreach={fe ? '' : undefined}
 			data-repeat={rp ? '' : undefined}
 			data-mode={group ? mode : undefined}
+			class:branch-target={branchView.hover === row.id}
+			data-branch-target={branchView.hover === row.id ? '' : undefined}
 			aria-label={fe
 				? `For each item of ${listName}`
 				: rp
@@ -457,7 +572,7 @@
 			{#each row.steps as step (step.id)}
 				{@const lifted = drag?.id === step.id}
 				<!-- svelte-ignore a11y_no_static_element_interactions -->
-				<div class="cell" data-testid="flow-node" data-kind="step" data-step-id={step.id} onpointerdown={(e) => cellDown(e, step.id)} animate:flip={{ duration: 160 }}>
+				<div class="cell" class:branch-target={branchView.hover === step.id} data-branch-target={branchView.hover === step.id ? '' : undefined} data-testid="flow-node" data-kind="step" data-step-id={step.id} onpointerdown={(e) => cellDown(e, step.id)} animate:flip={{ duration: 160 }}>
 					{#if group && mode === 'parallel'}<span class="fork" aria-hidden="true"></span>{/if}
 					{#if lifted && drag?.target}
 						<div class="slot" data-slot style:width="{drag.w}px" style:height="{drag.h}px" aria-hidden="true"></div>
@@ -478,13 +593,44 @@
 	{/each}
 {/snippet}
 
-<ol class="flow" class:dragging={drag !== null} aria-label="Workflow steps" bind:this={list}>
-	<li class="start-item" data-testid="flow-node" data-kind="start" data-start>
-		<div class="start">Start</div>
-	</li>
-	{@render rowItems(shown.rows, null, 0)}
-	{#if !readonly}{@render adds(null)}{/if}
-</ol>
+<div class="graph" bind:this={wrap} data-branches-cramped={cramped ? '' : undefined}>
+	<ol class="flow" class:dragging={drag !== null} aria-label="Workflow steps" bind:this={list}>
+		<li class="start-item" data-testid="flow-node" data-kind="start" data-start>
+			<div class="start">Start</div>
+		</li>
+		{@render rowItems(shown.rows, null, 0)}
+		{#if !readonly}{@render adds(null)}{/if}
+	</ol>
+	{#if drawn.length > 0}
+		<!-- IMM-3238: the branches; decorative, since each row's chip says the same to a keyboard and a screen reader. -->
+		<svg class="branches" aria-hidden="true" data-testid="branches">
+			{#each drawn as d (d.b.key)}
+				<!-- svelte-ignore a11y_no_static_element_interactions -->
+				<g
+					class="branch {d.b.kind}"
+					class:taken={branchView.taken.has(d.b.key)}
+					class:hovered={d.b.target !== null && branchView.hover === d.b.target}
+					data-branch={d.b.key}
+					data-kind={d.b.kind}
+					data-lane={d.b.lane}
+					data-target={d.b.target ?? undefined}
+					data-taken={branchView.taken.has(d.b.key) ? '' : undefined}
+					onpointerenter={() => hoverBranch(d.b, true)}
+					onpointerleave={() => hoverBranch(d.b, false)}
+				>
+					<path class="hit" d={d.line} />
+					<path class="line" d={d.line} />
+					<path class="head" d={d.head} />
+					{#if d.b.kind === 'end'}
+						{#if d.end}<text class="label" x={d.lx} y={d.ly} text-anchor="start">End</text>{/if}
+					{:else if d.b.label}
+						<text class="label" x={d.lx} y={d.ly} text-anchor={d.anchor}>{d.b.label.length > 16 ? `${d.b.label.slice(0, 15)}…` : d.b.label}</text>
+					{/if}
+				</g>
+			{/each}
+		</svg>
+	{/if}
+</div>
 
 {#if drag}
 	<div class="ghost" aria-hidden="true" style:left="{drag.x - drag.dx}px" style:top="{drag.y - drag.dy}px" style:width="{drag.w}px">
@@ -498,6 +644,87 @@
 {/if}
 
 <style>
+	/* IMM-3238: the graph with its branches drawn over it. */
+	.graph {
+		position: relative;
+	}
+
+	.branches {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+		overflow: visible;
+		pointer-events: none;
+	}
+
+	/* The editor's connector style: 2px lines and small heads, forward in the step colour, back in the repeat colour. */
+	.branch {
+		--branch-tone: var(--ink-dim);
+	}
+
+	.branch.forward {
+		--branch-tone: var(--tone-blue);
+	}
+
+	.branch.back {
+		--branch-tone: var(--tone-pink);
+	}
+
+	.branch .line,
+	.branch .hit {
+		fill: none;
+		stroke-linejoin: round;
+	}
+
+	.branch .line {
+		stroke: color-mix(in srgb, var(--branch-tone) 55%, transparent);
+		stroke-width: 2;
+	}
+
+	.branch .hit {
+		stroke: transparent;
+		stroke-width: 10;
+		pointer-events: stroke;
+	}
+
+	.branch .head {
+		fill: color-mix(in srgb, var(--branch-tone) 55%, transparent);
+		stroke: color-mix(in srgb, var(--branch-tone) 55%, transparent);
+		stroke-width: 2;
+	}
+
+	.branch .label {
+		fill: var(--branch-tone);
+		font-size: var(--text-s);
+		paint-order: stroke;
+		stroke: var(--page);
+		stroke-width: 3;
+	}
+
+	.branch.hovered .line,
+	.branch.hovered .head {
+		stroke: var(--branch-tone);
+	}
+
+	/* IMM-3238 (run mode): the route the latest execution took. */
+	.branch.taken {
+		--branch-tone: var(--tone-green);
+	}
+
+	.branch.taken .line {
+		stroke: var(--branch-tone);
+		stroke-width: 3;
+	}
+
+	/* IMM-3238: the card a hovered connector or chip leads to. */
+	.cell.branch-target > .card-wrap,
+	.row.branch-target {
+		outline: 2px solid var(--tone-blue);
+		outline-offset: 3px;
+		border-radius: var(--radius-xs);
+	}
+
 	/* The editor's colours, from the app's tokens so night mode follows: Start is green, steps are blue, outputs amber, a
 	   group is purple. Tweak them here. */
 	.flow {

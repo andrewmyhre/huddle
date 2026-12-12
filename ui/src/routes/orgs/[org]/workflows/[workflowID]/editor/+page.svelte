@@ -828,6 +828,7 @@
 					{flow}
 					readonly={!view.editable || runMode}
 					run={graphRun}
+					phone={narrow.current}
 					onchange={stepEdit}
 					ondelete={(id) => graphEdit(() => deleteStep(flow, id))}
 					onmove={(id, target) => graphEdit(() => moveStep(flow, id, target))}

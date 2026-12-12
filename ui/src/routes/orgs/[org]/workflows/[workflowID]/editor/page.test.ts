@@ -3362,8 +3362,11 @@ describe('workflow editor page: route by answer (IMM-3237)', () => {
 	it('loads a classic gate editable, saves a changed target as one link, and a reload then a save with no edit writes nothing', async () => {
 		const server = setup();
 		const { unmount } = render(Page);
-		const approve = await then('Approve');
+		// IMM-3238: an answer going to Next is a dim link, opened to pick another target.
+		const next = await screen.findByRole('button', { name: 'Then, after Approve: Next. Change' });
 		expect(screen.queryByRole('note')).toBeNull();
+		await fireEvent.click(next);
+		const approve = await then('Approve');
 		expect(approve.value).toBe('next');
 		expect((await then('Request changes')).value).toBe('to:plan');
 		// Each answer says where it goes, so the gate does not claim every answer continues.
@@ -3381,6 +3384,25 @@ describe('workflow editor page: route by answer (IMM-3237)', () => {
 		await fireEvent.blur(window);
 		await new Promise((r) => setTimeout(r, 50));
 		expect(server.calls.length).toBe(writes);
+	});
+
+	it('IMM-3238: sets targets with the control, saves, and draws their connectors again after a reload', async () => {
+		const server = setup();
+		const drawn = () => [...document.querySelectorAll<SVGGElement>('[data-testid="branches"] [data-branch]')].map((g) => [g.querySelector('text')?.textContent, g.dataset.kind]);
+		const { unmount } = render(Page);
+		// Loaded: Request changes loops back to Plan.
+		await waitFor(() => expect(drawn()).toEqual([['Request changes', 'back']]));
+
+		await fireEvent.click(await screen.findByRole('button', { name: 'Then, after Approve: Next. Change' }));
+		await fireEvent.change(await then('Approve'), { target: { value: 'end' } });
+		await waitFor(() => expect(server.calls).toEqual([['link', 'g', APPROVE, null]]));
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+		await waitFor(() => expect(drawn()).toEqual([['End', 'end'], ['Request changes', 'back']]));
+		unmount();
+
+		render(Page);
+		await waitFor(() => expect(drawn()).toEqual([['End', 'end'], ['Request changes', 'back']]));
+		expect((await then('Approve')).dataset.thenKind).toBe('end');
 	});
 
 	it('undoes and redoes a target change, saving each', async () => {
@@ -3434,7 +3456,8 @@ describe('workflow editor page: a step’s own route, its Any (IMM-3237 review)'
 			[link('l1', 'plan', 'review'), link('l2', 'review', 'plan'), { ...link('l3', 'review', 'ship'), answer_id: DONE }, { ...link('l4', 'review', null), answer_id: AGAIN }, link('l5', 'ship', null)]
 		);
 		render(Page);
-		expect((await own('Then, after Done')).value).toBe('next');
+		// IMM-3238: Done goes to Next, so it shows as the dim link.
+		expect((await screen.findByRole('button', { name: 'Then, after Done: Next. Change' })).textContent).toBe('Then: Next');
 		expect((await own('Then, after Again')).value).toBe('end');
 		expect((await own('Any other answer, after Review')).value).toBe('to:plan');
 	});
