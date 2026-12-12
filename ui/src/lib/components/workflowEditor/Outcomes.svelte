@@ -3,6 +3,7 @@
 	import { addField as withField, addOutcome as withOutcome, isListField, newField, newOutcome, newSubField, OUTPUT_TYPES, SUB_FIELD_TYPES, tidyOutcomes, typeMark, UNTITLED, type Outcome, type OutputFieldDraft, type OutputType, type RepeatRoute, type SubFieldDraft, type SubFieldType, type Then, type ThenChoice } from './flow';
 	import { conditionProblem, MAX_FIELD_DESCRIPTION, MAX_FIELD_LABEL, MAX_OUTPUT_FIELDS, OBJECT_EMPTY, OBJECT_FULL } from './fieldRules';
 	import { autosize } from './autosize';
+	import { panelOffset } from './panelPosition';
 	import { routeKey } from './branches';
 	import OutputNode from './OutputNode.svelte';
 	import { NAMING, type Naming, type Unnamed } from './history';
@@ -218,6 +219,21 @@
 	 * edited, which saves it and re-renders, the layout shifts, and the click lands beside the button it was meant for.
 	 */
 	const keepFocus = (e: PointerEvent) => e.preventDefault();
+
+	/**
+	 * IMM-3270: a field's panel is centred on its step and kept inside it and the screen. Placed when the field is
+	 * entered, focused or pressed, as the panel is measured when it is about to show.
+	 */
+	function placeTools(e: Event) {
+		const row = e.currentTarget as HTMLElement;
+		const tools = row.querySelector<HTMLElement>(':scope > .tools');
+		const box = row.closest<HTMLElement>('.step') ?? row.closest<HTMLElement>('.outcomes');
+		if (!tools || !box) return;
+		tools.style.left = '0px';
+		const b = box.getBoundingClientRect();
+		const view = { left: 0, right: document.documentElement.clientWidth || window.innerWidth };
+		tools.style.left = `${panelOffset(row.getBoundingClientRect().left, tools.offsetWidth, { left: b.left, right: b.right }, view)}px`;
+	}
 
 	function outside(e: PointerEvent) {
 		if (root && e.target instanceof Node && !root.contains(e.target)) selected = null;
@@ -603,7 +619,7 @@
 				{#if o.fields.length > 0}
 					<ul class="fields" aria-label="Fields">
 						{#each o.fields as f (f.id)}
-							<li class="field" class:selected={selected === f.id} data-testid="output-field" data-type={f.type} onpointerdown={() => (selected = f.id)}>
+							<li class="field" class:selected={selected === f.id} data-testid="output-field" data-type={f.type} onpointerenter={placeTools} onfocusin={placeTools} onpointerdown={(e) => { selected = f.id; placeTools(e); }}>
 								{#if readonly}
 									<span class="name text" class:unset={!f.label} title={nameOf(f)}>{nameOf(f)}</span>
 								{:else if isEditing('field', f.id)}
@@ -919,10 +935,14 @@
 		display: none;
 	}
 
-	/* IMM-3250: an output's fields, centred under its label and over its node. */
+	/* IMM-3250: an output's fields. IMM-3271: left aligned in one grid, so each row's name, type mark, count and
+	   variable mark line up in columns down the list (rows are subgrids of it). */
 	.fields {
 		display: grid;
-		justify-items: center;
+		grid-template-columns: minmax(0, max-content) auto auto auto auto;
+		justify-content: start;
+		justify-items: start;
+		column-gap: 0.1875rem;
 		max-width: 100%;
 		gap: 0.125rem;
 		margin: 0;
@@ -932,12 +952,37 @@
 
 	.field {
 		position: relative;
-		display: flex;
+		display: grid;
+		grid-template-columns: subgrid;
+		grid-column: 1 / -1;
 		align-items: center;
-		justify-content: center;
-		gap: 0.1875rem;
+		justify-items: start;
 		min-width: 0;
 		max-width: 100%;
+	}
+
+	.field > .name {
+		grid-column: 1;
+	}
+
+	.field > .sep {
+		grid-column: 2;
+	}
+
+	.field > .mark {
+		grid-column: 3;
+	}
+
+	.field > .subs-toggle {
+		grid-column: 4;
+	}
+
+	.field > .var-mark {
+		grid-column: 5;
+	}
+
+	.field > .refused {
+		grid-column: 1 / -1;
 	}
 
 	/* IMM-3250: a field's name and its type glyph never part: a name too long for its column ends in an ellipsis (its
@@ -1014,7 +1059,7 @@
 		color: var(--red);
 	}
 
-	/* A field's toolbar floats below it, shown on hover, focus or a tap. */
+	/* A field's toolbar floats below it, shown on hover, focus or a tap. IMM-3270: placeTools sets its left, centring it on the step. */
 	.tools {
 		position: absolute;
 		top: calc(100% + 0.125rem);
@@ -1109,12 +1154,10 @@
 		}
 
 		.tools {
-			left: 50%;
 			flex-wrap: wrap;
 			justify-content: center;
 			width: max-content;
 			max-width: min(20rem, calc(100vw - 2rem));
-			transform: translateX(-50%);
 			white-space: normal;
 		}
 	}
@@ -1148,6 +1191,7 @@
 	/* IMM-3245: a field's description and a list of objects' fields, under it across its column. */
 	.more {
 		box-sizing: border-box;
+		grid-column: 1 / -1;
 		justify-self: stretch;
 		min-width: 0;
 		padding: 0 0.1875rem 0.125rem;

@@ -541,3 +541,33 @@ describe('outputs as nodes (IMM-3250)', () => {
 		vi.restoreAllMocks();
 	});
 });
+
+describe('fields as aligned columns (IMM-3271)', () => {
+	afterEach(cleanup);
+
+	it('lays the list out as one left-aligned grid whose rows share its columns', () => {
+		render(Outcomes, { stepTitle: 'Review', outcomes: implicit(field('a', 'Blue'), field('b', 'Issues', 'list')), onchange: vi.fn() });
+		const rows = screen.getAllByTestId('output-field');
+		expect(rows).toHaveLength(2);
+		expect(rows.every((r) => r.parentElement === rows[0].parentElement && r.parentElement!.classList.contains('fields'))).toBe(true);
+		// jsdom has no layout: the structure is the test. The list is a grid, left aligned, and a row is a subgrid of it.
+		expect(source).toMatch(/\.fields \{[^}]*display: grid;[^}]*grid-template-columns: [^;]+;[^}]*justify-items: start;/);
+		expect(source).not.toMatch(/\.fields \{[^}]*justify-items: center/);
+		expect(source).toMatch(/\.field \{[^}]*display: grid;[^}]*grid-template-columns: subgrid;[^}]*grid-column: 1 \/ -1;/);
+		for (const [part, col] of [['name', 1], ['sep', 2], ['mark', 3], ['subs-toggle', 4], ['var-mark', 5]]) {
+			expect(source).toMatch(new RegExp(`\\.field > \\.${part} \\{\\s*grid-column: ${col};`));
+		}
+	});
+});
+
+describe('field panel position (IMM-3270)', () => {
+	afterEach(cleanup);
+
+	it('places the panel when a field is entered, with a left set from the step, not from the field', async () => {
+		render(Outcomes, { stepTitle: 'Review', outcomes: implicit(field('a', 'Blue')), onchange: vi.fn() });
+		const row = screen.getByTestId('output-field');
+		await fireEvent.pointerEnter(row);
+		expect((row.querySelector('.tools') as HTMLElement).style.left).toMatch(/^-?\d+px$/);
+		expect(source).not.toMatch(/left: 50%;\s*flex-wrap/);
+	});
+});
