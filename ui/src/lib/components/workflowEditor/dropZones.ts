@@ -20,9 +20,10 @@ export interface Snapshot {
 	cards: { stepId: string; box: Box }[];
 	/**
 	 * Rows in order, by vertical centre; a row holding only the dragged step is left out. IMM-3224: each with its scope
-	 * (the for-each whose body holds it; unset, the top level).
+	 * (the for-each whose body holds it; unset, the top level). IMM-3277: a top-level row a section starts at has that
+	 * `section`'s key and the `labelBottom` of its label: a drop below the label is in that section, above it in the one above.
 	 */
-	rows: { rowId: string; centre: number; scope?: Scope }[];
+	rows: { rowId: string; centre: number; scope?: Scope; section?: string; labelBottom?: number }[];
 	/**
 	 * IMM-3224: each for-each body's box, by the for-each's row id, and how many bodies hold it (1 for a top-level
 	 * for-each's). A dragged container's own bodies are left out, so it never lands in itself.
@@ -70,5 +71,9 @@ function rowTarget(s: Snapshot, x: number, y: number): DropTarget {
 	for (const b of s.bodies ?? []) if (within(b.box, x, y) && (!body || b.depth > body.depth)) body = b;
 	const scope = body?.scope ?? null;
 	const next = s.rows.find((r) => (r.scope ?? null) === scope && r.centre > y);
+	if (scope === null) {
+		const inside = next?.section !== undefined && next.labelBottom !== undefined && y > next.labelBottom;
+		return inside ? { kind: 'row', before: next!.rowId, section: next!.section } : { kind: 'row', before: next?.rowId ?? null };
+	}
 	return scope === null ? { kind: 'row', before: next?.rowId ?? null } : { kind: 'row', before: next?.rowId ?? null, scope };
 }

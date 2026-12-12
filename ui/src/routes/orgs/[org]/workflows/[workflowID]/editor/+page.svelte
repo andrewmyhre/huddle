@@ -13,7 +13,7 @@
 	import { workflowLinksRegistry, type GraphWarning, type WorkflowLinksRegistry } from '$lib/api/workflowLinks';
 	import { workflowGroupsRegistry, type WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
 	import FlowGraph from '$lib/components/workflowEditor/FlowGraph.svelte';
-	import { addSection, fromServerSections, INITIAL_KEY, moveSection, removeSection, sameSections, settleSections, shownBands, toServerSections, updateSection, type SectionDraft, type SectionOps } from '$lib/components/workflowEditor/sections';
+	import { addSection, fromServerSections, INITIAL_KEY, moveSection, placedRow, removeSection, sameSections, settleMove, settleSections, shownBands, toServerSections, updateSection, type SectionDraft, type SectionOps } from '$lib/components/workflowEditor/sections';
 	import InputsPanel from '$lib/components/workflowEditor/InputsPanel.svelte';
 	import Navigator from '$lib/components/workflowEditor/Navigator.svelte';
 	import EditorToolbar, { type RunButton, type SaveStatus } from '$lib/components/workflowEditor/EditorToolbar.svelte';
@@ -34,7 +34,7 @@
 	import { addRename, firstInputs, fromServerInputs, pendingRenames, resumeInputs, placeholders, renameInFlow, toServerInputs, usedInputs, type InputDraft } from '$lib/components/workflowEditor/inputs';
 	import { bodyValues, PROMPT_HELP, stepValues, withPromptInputs, type PromptHelp } from '$lib/components/workflowEditor/prompts';
 	import type { ForEachCalls } from '$lib/components/workflowEditor/ForEachBody.svelte';
-	import { addForEach, addRepeat, addStep, allRows, deleteStep, emptyFlow, forEachSource, giveRepeatOutcomes, isWorkflowStep, ITEM, moveRow, moveStep, removeForEach, scopeOfStep, setRowYield, setThen, setYield, switchKind, fixTargets, unyieldCall, steps as flowSteps, UNTITLED, updateRow, updateStep, type Flow, type StepChange, type StepNode } from '$lib/components/workflowEditor/flow';
+	import { addForEach, addRepeat, addStep, allRows, deleteStep, emptyFlow, forEachSource, giveRepeatOutcomes, isWorkflowStep, ITEM, moveRow, moveStep, removeForEach, scopeOfStep, setRowYield, setThen, setYield, switchKind, fixTargets, unyieldCall, steps as flowSteps, UNTITLED, updateRow, updateStep, type DropTarget, type Flow, type StepChange, type StepNode } from '$lib/components/workflowEditor/flow';
 	import { keepMap } from '$lib/components/workflowEditor/inputMap';
 	import { fromServerOutputs, outputProblems, outputsKey, outputSources, renameOutputSources, toServerOutputs, type OutputDraft } from '$lib/components/workflowEditor/outputs';
 	import { renameVariableInFlow, settleVariables, variableProblem, variablesOf } from '$lib/components/workflowEditor/variables';
@@ -431,6 +431,19 @@
 	function graphEdit(make: () => Flow) {
 		finishNaming();
 		edit(make());
+	}
+
+	/**
+	 * IMM-3277: a step or row dropped at a top-level place: the rows and the sections in one edit (one undo entry), the sections
+	 * following the drop by position (settleMove), not the key of the step that moved.
+	 */
+	function moveEdit(move: { stepId: string } | { rowId: string }, target: DropTarget) {
+		finishNaming();
+		const next = 'rowId' in move ? moveRow(flow, move.rowId, target) : moveStep(flow, move.stepId, target);
+		const placed = 'rowId' in move ? move.rowId : target.kind === 'row' ? placedRow(next, move.stepId) : null;
+		const nextSections = settleMove(sections, flow, next, placed, target.kind === 'row' ? target.section : undefined);
+		if (nextSections !== sections) sectionsTouched = true;
+		edit(next, inputs, undefined, undefined, outputs, nextSections);
 	}
 
 	/** IMM-3200: a step's edit; a committed prompt creates the inputs its new {{names}} call for (not per keystroke: the card sends a prompt on commit only). */
@@ -1305,8 +1318,8 @@
 					search={graphSearch}
 					onchange={stepEdit}
 					ondelete={(id) => graphEdit(() => deleteStep(flow, id))}
-					onmove={(id, target) => graphEdit(() => moveStep(flow, id, target))}
-					onmoverow={(id, target) => graphEdit(() => moveRow(flow, id, target))}
+					onmove={(id, target) => moveEdit({ stepId: id }, target)}
+					onmoverow={(id, target) => moveEdit({ rowId: id }, target)}
 					onadd={(scope) => graphEdit(() => addStep(flow, scope))}
 					onkind={(id, kind) => graphEdit(() => switchKind(flow, id, kind))}
 					onrowchange={(id, change) => graphEdit(() => updateRow(flow, id, change))}

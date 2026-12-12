@@ -39,7 +39,7 @@
 	import { callFormView, callKey } from './serverFlow';
 	import { NAMING, type Naming, type Unnamed } from './history';
 	import SectionLabel from './SectionLabel.svelte';
-	import { bandAt, bandsOf, INITIAL_KEY, MAX_SECTIONS, shownBands, type SectionDraft, type SectionOps } from './sections';
+	import { bandAt, bandsOf, INITIAL_KEY, MAX_SECTIONS, placedRow, settleMove, shownBands, type SectionDraft, type SectionOps } from './sections';
 	import { branches as branchesOf, fallsThrough, parseRoute, takenRoutes, type Branch } from './branches';
 	import { BRANCHES, BranchView, type ConnectSource } from './branchView.svelte';
 	import { edgeSpeed, scrollParent, visibleSpan } from './autoscroll';
@@ -588,10 +588,15 @@
 	/** What is drawn: the flow, or during a drag with a target, the flow as it would be after the drop. */
 	const shown = $derived(!drag?.target ? flow : drag.kind === 'row' ? moveRow(flow, drag.id, drag.target) : moveStep(flow, drag.id, drag.target));
 
+	/** IMM-3277: the sections as a drop would leave them, so the bands (and their labels) show which section it lands in. */
+	const shownSections = $derived(
+		drag?.target && shown !== flow ? settleMove(sections, flow, shown, drag.kind === 'row' ? drag.id : drag.target.kind === 'row' ? placedRow(shown, drag.id) : null, drag.target.kind === 'row' ? drag.target.section : undefined) : sections
+	);
+
 	/** IMM-3259: the sections placed on the rows shown, and each band's top and height as measured (from its boundary line). */
-	const bands = $derived(bandsOf(shown, sections));
+	const bands = $derived(bandsOf(shown, shownSections));
 	/** IMM-3268: the bands as drawn: with any section, the rows above the first are an initial section with a label. */
-	const labelled = $derived(shownBands(shown, sections));
+	const labelled = $derived(shownBands(shown, shownSections));
 	const bandStarts = $derived(new Set(labelled.map((b) => b.rowId)));
 	let bandBoxes = $state<Record<string, { top: number; height: number }>>({});
 
@@ -673,7 +678,10 @@
 			.filter((r) => outside(r) && (r.dataset.foreach !== undefined || [...r.querySelectorAll<HTMLElement>('[data-step-id]')].some((c) => c.dataset.stepId !== id)))
 			.map((r) => {
 				const b = box(r);
-				return { rowId: r.dataset.rowId!, centre: (b.top + b.bottom) / 2, ...(r.dataset.scope ? { scope: r.dataset.scope } : {}) };
+				// IMM-3277: a top-level row a section starts at: its section, and where its label ends.
+				const start = r.dataset.scope ? undefined : labelled.find((x) => x.rowId === r.dataset.rowId);
+				const label = start ? wrap?.querySelector<HTMLElement>(`[data-band-label="${CSS.escape(start.section.key)}"]`) : null;
+				return { rowId: r.dataset.rowId!, centre: (b.top + b.bottom) / 2, ...(r.dataset.scope ? { scope: r.dataset.scope } : {}), ...(start && label ? { section: start.section.key, labelBottom: box(label).bottom } : {}) };
 			});
 		const bodies = [...list!.querySelectorAll<HTMLElement>('[data-body]')].filter(outside).map((b) => ({ scope: b.dataset.body!, box: box(b), depth: Number(b.dataset.depth) }));
 		return { cards, rows, bodies, width: base.width };
@@ -1296,7 +1304,7 @@
 	</div>
 	<div class="band-labels">
 		{#each labelled as b (b.section.key)}
-			<div class="band-label" style:top="{(bandBoxes[b.section.key]?.top ?? 0) + 4}px" data-search={searchMark(sectionKey(b.section.key), false)} data-search-key={search ? sectionKey(b.section.key) : undefined}>
+			<div class="band-label" data-band-label={b.section.key} style:top="{(bandBoxes[b.section.key]?.top ?? 0) + 4}px" data-search={searchMark(sectionKey(b.section.key), false)} data-search-key={search ? sectionKey(b.section.key) : undefined}>
 				<SectionLabel
 					section={b.section}
 					editable={!!sectionOps && !readonly && !run}

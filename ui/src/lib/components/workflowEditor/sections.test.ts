@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import type { Flow } from './flow';
+import { moveRow, moveStep, type Flow } from './flow';
 import { sectionKey, searchFlow, stepKey } from './search';
 import { startKey } from './serverFlow';
-import { addProblem, addSection, bandAt, bandsOf, fromServerSections, INITIAL_KEY, MAX_SECTIONS, shownBands, moveSection, removeSection, sameSections, settleSections, toServerSections, updateSection, type SectionDraft } from './sections';
+import { addProblem, addSection, bandAt, bandsOf, fromServerSections, INITIAL_KEY, MAX_SECTIONS, placedRow, settleMove, shownBands, moveSection, removeSection, sameSections, settleSections, toServerSections, updateSection, type SectionDraft } from './sections';
 
 const step = (id: string) => ({ id, title: id, prompt: '', outcomes: [] });
 const flow = (...ids: string[]): Flow => ({ rows: ids.map((id) => ({ id: `row-${id}`, steps: [step(id)] })) });
@@ -112,5 +112,72 @@ describe('sections model (IMM-3259)', () => {
 		const list = [sec('one', 'b', { name: 'Gather data' })];
 		expect(searchFlow(f, 'gather', undefined, list)).toEqual([sectionKey('one'), stepKey('b')]);
 		expect(searchFlow(f, 'gather')).toEqual([stepKey('b')]);
+	});
+});
+
+describe('sections follow a drop by position (IMM-3277)', () => {
+	// a, b | c, d | e: "one" at a, "two" at c, "three" at e.
+	const f = flow('a', 'b', 'c', 'd', 'e');
+	const list = [sec('one', 'a'), sec('two', 'c'), sec('three', 'e')];
+	const firsts = (l: SectionDraft[]) => l.map((s) => [s.key, s.first]);
+	const dropStep = (id: string, before: string | null, section?: string) => {
+		const target = { kind: 'row' as const, before, ...(section ? { section } : {}) };
+		const next = moveStep(f, id, target);
+		return settleMove(list, f, next, placedRow(next, id), section);
+	};
+
+	it('joins the section above when dropped above a section\'s first row, and that section when dropped below its label', () => {
+		expect(firsts(dropStep('a', 'row-c'))).toEqual([['one', 'b'], ['two', 'c'], ['three', 'e']]);
+		expect(firsts(dropStep('b', 'row-c', 'two'))).toEqual([['one', 'a'], ['two', 'b'], ['three', 'e']]);
+	});
+
+	it('starts a section at its next row when its first row moves away, and removes one left with no rows', () => {
+		expect(firsts(dropStep('c', 'row-e'))).toEqual([['one', 'a'], ['two', 'd'], ['three', 'e']]);
+		const lone = flow('a', 'b', 'c');
+		const sections = [sec('one', 'a'), sec('two', 'c')];
+		const next = moveStep(lone, 'c', { kind: 'row', before: 'row-b' });
+		expect(firsts(settleMove(sections, lone, next, placedRow(next, 'c')))).toEqual([['one', 'a']]);
+	});
+
+	it('takes the first and last place of a section, and of the flow', () => {
+		expect(firsts(dropStep('e', 'row-c', 'two'))).toEqual([['one', 'a'], ['two', 'e']]);
+		expect(firsts(dropStep('a', null))).toEqual([['one', 'b'], ['two', 'c'], ['three', 'e']]);
+		expect(firsts(dropStep('b', 'row-a'))).toEqual([['one', 'b'], ['two', 'c'], ['three', 'e']]);
+	});
+
+	it('moves a whole row between sections the same way', () => {
+		const next = moveRow(f, 'row-d', { kind: 'row', before: 'row-e', section: 'three' });
+		expect(firsts(settleMove(list, f, next, 'row-d', 'three'))).toEqual([['one', 'a'], ['two', 'c'], ['three', 'd']]);
+	});
+
+	it('does not send a step that left a vanished section back: it stays where it is dropped', () => {
+		// "two" holds only c; c is dropped into a group beside a (section one): two goes.
+		const g = flow('a', 'c', 'e');
+		const sections = [sec('one', 'a'), sec('two', 'c'), sec('three', 'e')];
+		const grouped = moveStep(g, 'c', { kind: 'beside', stepId: 'a', side: 'after' });
+		const afterGroup = settleMove(sections, g, grouped, null);
+		expect(firsts(afterGroup)).toEqual([['one', 'a'], ['three', 'e']]);
+		// Dragged out again, below "three"'s label: it joins three, and no "two" comes back.
+		const out = moveStep(grouped, 'c', { kind: 'row', before: null });
+		expect(firsts(settleMove(afterGroup, grouped, out, placedRow(out, 'c')))).toEqual([['one', 'a'], ['three', 'e']]);
+		const into = moveStep(grouped, 'c', { kind: 'row', before: 'row-' + 'e', section: 'three' });
+		expect(firsts(settleMove(afterGroup, grouped, into, placedRow(into, 'c'), 'three'))).toEqual([['one', 'a'], ['three', 'c']]);
+	});
+
+	it('keeps the sections when nothing moves, and when there are none', () => {
+		expect(settleMove(list, f, f, null)).toBe(list);
+		expect(settleMove([], f, moveStep(f, 'a', { kind: 'row', before: null }), 'x')).toEqual([]);
+		const back = moveStep(f, 'c', { kind: 'row', before: 'row-d' });
+		expect(settleMove(list, f, back, placedRow(back, 'c'))).toBe(list);
+	});
+
+	it('puts a step dropped at the very top in the unnamed top, or the first section when it starts there', () => {
+		const withInitial = [sec('two', 'c')];
+		const next = moveStep(f, 'd', { kind: 'row', before: 'row-a' });
+		expect(firsts(settleMove(withInitial, f, next, placedRow(next, 'd')))).toEqual([['two', 'c']]);
+		const second = moveStep(f, 'd', { kind: 'row', before: 'row-c', section: INITIAL_KEY });
+		expect(firsts(settleMove(withInitial, f, second, 'row-d', INITIAL_KEY))).toEqual([['two', 'c']]);
+		const top = moveStep(f, 'd', { kind: 'row', before: 'row-a' });
+		expect(firsts(settleMove(list, f, top, placedRow(top, 'd')))).toEqual([['one', 'd'], ['two', 'c'], ['three', 'e']]);
 	});
 });
