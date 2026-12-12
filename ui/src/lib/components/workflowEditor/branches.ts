@@ -1,5 +1,5 @@
 import type { CardRun } from './runGraph';
-import { allRows, canRoute, canRouteAny, hasNamedOutcome, rowEntry, rowsIn, scopeOfStep, steps, thenTarget, type Flow, type Scope, type StepNode, type Then } from './flow';
+import { allRows, canRoute, canRouteAny, hasNamedOutcome, modeOf, rowEntry, rowsIn, scopeOfStep, steps, thenTarget, type Flow, type Row, type Scope, type StepNode, type Then } from './flow';
 
 /**
  * IMM-3238: the branches the editor draws, one per outcome, answer or step's own (Any) route whose target is not the
@@ -44,6 +44,20 @@ export function thenKind(t: Then | undefined): BranchKind | 'next' {
 	if (t === undefined || t === 'next') return 'next';
 	if (t === 'end') return 'end';
 	return 'step' in t ? 'forward' : 'back';
+}
+
+/**
+ * IMM-3278: whether a row can go on to the next item of its scope by Next, so the line into that item is drawn. A
+ * for-each, a Repeat (its until leaves to Next) and a parallel group always do. A plain row's step or a sequential
+ * group's last step does when its own route is Next (no named outputs) or when any named output goes Next; a step
+ * whose only output leads to End or elsewhere does not, so no line suggests it goes on.
+ */
+export function fallsThrough(row: Row): boolean {
+	if (row.forEach || row.repeat || row.steps.length === 0) return true;
+	if (row.steps.length > 1 && modeOf(row) === 'parallel') return true;
+	const last = row.steps[row.steps.length - 1];
+	if (!hasNamedOutcome(last)) return row.steps.length > 1 || thenKind(last.then) === 'next';
+	return last.outcomes.some((o) => o.label !== null && thenKind(o.then) === 'next');
 }
 
 /**

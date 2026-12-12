@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { WorkflowRunStep } from '$lib/api/workflowRuns';
-import { assignLanes, branches, parseRoute, routeKey, takenRoute, takenRoutes, thenKind, type Branch } from './branches';
+import { assignLanes, branches, fallsThrough, parseRoute, routeKey, takenRoute, takenRoutes, thenKind, type Branch } from './branches';
 import type { CardRun } from './runGraph';
 import type { Flow, Outcome, StepNode, Then } from './flow';
 
@@ -111,5 +111,20 @@ describe('branches (IMM-3238)', () => {
 		expect(takenRoute(step, card('Stop', 'a-gone'), answerOf)).toBe('o-stop');
 		expect(takenRoute(step, card('Approve', 'a-again'))).toBe('o-ok');
 		expect([...takenRoutes(flow(), { review: card('Old name', 'a-ok') }, answerOf)]).toEqual([routeKey('review', 'o-ok')]);
+	});
+});
+
+describe('fallsThrough (IMM-3278)', () => {
+	const st = (id: string, outcomes: { id: string; label: string | null; fields: never[]; then?: Then }[] = [], then?: Then) => ({ id, title: id, prompt: '', outcomes, ...(then ? { then } : {}) });
+	it('follows a plain step: its own route without named outputs, any named output going Next with them', () => {
+		expect(fallsThrough({ id: 'r', steps: [st('a')] })).toBe(true);
+		expect(fallsThrough({ id: 'r', steps: [st('a', [], 'end')] })).toBe(false);
+		expect(fallsThrough({ id: 'r', steps: [st('a', [], { step: 'x' })] })).toBe(false);
+		expect(fallsThrough({ id: 'r', steps: [st('a', [{ id: 'o', label: 'Yes', fields: [], then: 'end' }, { id: 'p', label: 'No', fields: [] }])] })).toBe(true);
+		expect(fallsThrough({ id: 'r', steps: [st('a', [{ id: 'o', label: 'Yes', fields: [], then: 'end' }, { id: 'p', label: 'No', fields: [], then: { loop: 'a' } }])] })).toBe(false);
+	});
+	it('always holds for containers and parallel groups', () => {
+		expect(fallsThrough({ id: 'r', steps: [st('a', [], 'end'), st('b', [], 'end')], mode: 'parallel' })).toBe(true);
+		expect(fallsThrough({ id: 'r', steps: [], forEach: { stepId: 'a', fieldId: 'f', concurrency: 1, workflowId: null, inputMap: {}, name: 'E' } })).toBe(true);
 	});
 });

@@ -40,7 +40,7 @@
 	import { NAMING, type Naming, type Unnamed } from './history';
 	import SectionLabel from './SectionLabel.svelte';
 	import { bandAt, bandsOf, MAX_SECTIONS, type SectionDraft, type SectionOps } from './sections';
-	import { branches as branchesOf, parseRoute, takenRoutes, type Branch } from './branches';
+	import { branches as branchesOf, fallsThrough, parseRoute, takenRoutes, type Branch } from './branches';
 	import { BRANCHES, BranchView, type ConnectSource } from './branchView.svelte';
 	import { connectKey, connectThen, goesTo, type ConnectResult, type ConnectTarget } from './connect';
 	import { rowKey, sectionKey, stepKey } from './search';
@@ -986,10 +986,10 @@
 	{/if}
 {/snippet}
 
-{#snippet adds(scope: Scope, name?: string, after?: string)}
+{#snippet adds(scope: Scope, name: string | undefined, after: Row | undefined)}
 	<!-- IMM-3224: the add button of a scope; in a body it names it, so each reads apart. IMM-3252: one '+', adding a
 	     regular step; its type selector makes it a gate or a Workflow step. -->
-	<li class="add-item" style:--room-above={roomAbove(after)} data-scope-box={scope ?? ''}>
+	<li class="add-item" class:no-entry={!!after && !fallsThrough(after)} style:--room-above={roomAbove(after?.id)} data-scope-box={scope ?? ''}>
 		<button type="button" class="add" aria-label={name ? `Add a step to ${name}` : 'Add a step'} title="Add a step" onclick={() => onadd(scope)}>
 			<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" /></svg>
 		</button>
@@ -1000,10 +1000,10 @@
 	</li>
 {/snippet}
 
-{#snippet endNode(scope: Scope, after?: string)}
+{#snippet endNode(scope: Scope, after: Row | undefined)}
 	<!-- IMM-3251: where the scope's run (in a body, the item) ends, drawn like Start; outputs that end connect to it. -->
 	{@const key = connectKey({ end: scope })}
-	<li class="end-item" data-testid="flow-end" data-scope-box={scope ?? ''} style:--room-above={readonly ? roomAbove(after) : undefined}>
+	<li class="end-item" class:no-entry={!!after && !fallsThrough(after)} data-testid="flow-end" data-scope-box={scope ?? ''} style:--room-above={readonly ? roomAbove(after?.id) : undefined}>
 		<div class="start end" data-end={scope ?? ''} class:branch-target={branchView.hover === key} data-connect={connectState(key)} data-taken={endTaken(scope) ? '' : undefined}>End</div>
 	</li>
 {/snippet}
@@ -1029,6 +1029,7 @@
 			class:repeat={!!rp}
 			class:parallel={group && mode === 'parallel'}
 			class:sequential={(group && mode === 'sequential') || !!rp}
+			class:no-entry={i > 0 && !fallsThrough(rows[i - 1])}
 			data-row-id={row.id}
 			data-scope={scope ?? undefined}
 			style:--room-above={scope === null && bandStarts.has(row.id) ? `max(3.5rem, ${roomAbove(rows[i - 1]?.id) ?? '0px'})` : roomAbove(rows[i - 1]?.id)}
@@ -1137,8 +1138,8 @@
 								<ForEachBody rowId={row.id} forEach={view.forEach} {warning} {calls} {readonly} onunyield={!readonly && onunyieldcall ? () => onunyieldcall(row.id) : undefined} run={call ? { index: call.index, status: call.status, href: call.runID ? run?.runHref?.(call.runID) : undefined } : undefined} onpick={(next) => onrowchange(row.id, { forEach: view.pick(next) })} />
 							</li>
 						{/if}
-						{#if !readonly}{@render adds(row.id, fe.name, body.at(-1)?.id)}{/if}
-						{@render endNode(row.id, body.at(-1)?.id)}
+						{#if !readonly}{@render adds(row.id, fe.name, body.at(-1))}{/if}
+						{@render endNode(row.id, body.at(-1))}
 					</ol>
 				</div>
 			{/if}
@@ -1253,8 +1254,8 @@
 			<div class="start">Start</div>
 		</li>
 		{@render rowItems(shown.rows, null, 0)}
-		{#if !readonly}{@render adds(null, undefined, shown.rows.at(-1)?.id)}{/if}
-		{@render endNode(null, shown.rows.at(-1)?.id)}
+		{#if !readonly}{@render adds(null, undefined, shown.rows.at(-1))}{/if}
+		{@render endNode(null, shown.rows.at(-1))}
 	</ol>
 	{#if drawn.length > 0}
 		<!-- IMM-3238: the branches; decorative, since each output node says the same to a keyboard and a screen reader (IMM-3250). -->
@@ -2190,6 +2191,15 @@
 
 	.row.group::after {
 		top: -7.5px;
+	}
+
+	/* IMM-3278: the item above never goes on by Next (its outputs all lead elsewhere): no line into this one. */
+	.row.no-entry::before,
+	.row.no-entry::after,
+	.add-item.no-entry::before,
+	.end-item.no-entry::before,
+	.end-item.no-entry::after {
+		content: none;
 	}
 
 	.start {
