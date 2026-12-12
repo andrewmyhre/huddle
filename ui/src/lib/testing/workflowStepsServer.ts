@@ -137,7 +137,8 @@ export function workflowStepsServer(
 				if (!r) break;
 				at = parentOf(r);
 			}
-			// IMM-3240: the depth cap, counting the step's own body, which moves with it.
+			// IMM-3240: the depth cap, counting the step's own body, which moves with it. depth is the level of a step in
+			// for_each `from`'s body: the for-eaches from it up to the top.
 			const depth = (from: string | null) => {
 				let d = 0;
 				for (let at = from, seen = new Set<string>(); at !== null && !seen.has(at); d++) {
@@ -153,8 +154,8 @@ export function workflowStepsServer(
 				return Math.max(0, ...[...steps.values()].filter((r) => parentOf(r) === at).map((r) => 1 + height(r.id, seen)));
 			};
 			const cur = steps.get(id);
-			const now = cur && parentOf(cur) !== null ? depth(parentOf(cur)) + 1 + height(id) : 0;
-			const next = depth(parent) + 1 + height(id);
+			const now = cur && parentOf(cur) !== null ? depth(parentOf(cur)) + height(id) : 0;
+			const next = depth(parent) + height(id);
 			if (next > MAX_BODY_DEPTH && next > now)
 				throw refuse('for-each bodies nest at most 4 deep: each body item is a child run, and a run tree has 5 depth levels; put this step in a shallower body, or have the for-each call a workflow');
 		}

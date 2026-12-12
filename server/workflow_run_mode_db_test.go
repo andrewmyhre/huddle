@@ -124,7 +124,7 @@ func TestRunPermissionModeTreeOverPostgres(t *testing.T) {
 		{"sub_workflow", sub, always("Ok"), PermissionModeAuto},
 		{"for-each body", bodyFlow(2), dbIDs("a", "b"), PermissionModeAcceptEdits},
 		{"inherit", sub, always("Ok"), ""},
-		{"personal token ask", sub, always("Ok"), PermissionModeAsk}, // IMM-3242
+		{"ask on the row", sub, always("Ok"), PermissionModeAsk}, // as a personal token's start stores it (IMM-3242)
 	} {
 		f := newEngineFix(t, c.script)
 		f.allow = func(_ string, p Permission) bool { return p != rulesCreatePermission }
