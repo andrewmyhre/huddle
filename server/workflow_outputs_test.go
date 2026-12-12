@@ -99,6 +99,30 @@ func TestOutputWarningsForADeletedOrChangedSource(t *testing.T) {
 	}
 }
 
+// A workflow output reads only a top-level step (IMM-3240): a body step runs
+// in a child run per item, so the save refuses it and a stored one warns.
+func TestWorkflowOutputsRefuseABodyStep(t *testing.T) {
+	t.Parallel()
+	each := outStep("Each", kindForEach)
+	plan := outStep("Plan", kindPrompt, OutputField{Name: "summary", Label: "S", Type: fieldText})
+	plan.Parent = each.ID
+	steps := []graphStep{each, plan}
+	for _, from := range []string{"steps.plan.output.summary", "steps.plan.answer"} {
+		_, err := cleanWorkflowOutputs([]WorkflowDeclaredOutputIn{{Name: "s", Label: "S", From: from}}, steps)
+		if err == nil || !strings.Contains(err.Error(), "inside a for-each body") {
+			t.Errorf("%s: %v, want the body refusal", from, err)
+		}
+	}
+	// The for-each itself is a source.
+	if _, err := cleanWorkflowOutputs([]WorkflowDeclaredOutputIn{{Name: "n", Label: "N", From: "steps.each.output.count"}}, steps); err != nil {
+		t.Errorf("the for-each's count: %v", err)
+	}
+	w := outputWarnings(steps, []WorkflowDeclaredOutput{{Name: "s", From: "steps.plan.output.summary", Type: fieldText}})
+	if len(w) != 1 || w[0].Kind != warnMissingOutputSource || !strings.Contains(w[0].Message, "inside a for-each body") {
+		t.Errorf("a stored body source: %+v", w)
+	}
+}
+
 // outputsFlow is A, which answers Yes or No, then B (Yes) or C (No); B and C
 // declare a note field and the workflow maps both to outputs.
 func outputsFlow() flowSpec {

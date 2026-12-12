@@ -29,7 +29,7 @@ Groups, Repeat and nested for-each need nothing new inside a body: each is alrea
 
 ### 3.2 Scoped links
 
-A link must have both ends in one scope: 422 on write, and a blocking warning for older rows. Moving a step to another scope (a `parent_step_id` PATCH) drops its crossing links in the same transaction. Inside a body an End link or an unlinked output **ends the item**; the for-each's own Any link, in its parent scope, continues after the loop. The 10-link cap and End rules are unchanged within a scope.
+A link must have both ends in one scope: 422 on write, and a blocking warning for inconsistent rows. Moving a step to another scope (a `parent_step_id` PATCH) drops its crossing links in the same transaction. Inside a body an End link or an unlinked output **ends the item**; the for-each's own Any link, in its parent scope, continues after the loop. The 10-link cap and End rules are unchanged within a scope.
 
 ### 3.3 A body runs as a child run per item
 
@@ -110,7 +110,7 @@ steps:
 | `body_and_call` | yes | a for-each with both |
 | `body_step_ref` | no | a template outside a body names a body step (resolves empty) |
 | `item_outside_body` | no | `{{item...}}` in a top-level template |
-| `deep_body` | no | bodies nest deeper than 4 (the depth cap) |
+| `deep_body` | no | bodies nest deeper than 4 (the depth cap); since IMM-3240 only a row saved before the API held the cap |
 | `read_before_run` | no | a body template names a body step that hides a same-named outer step and has not run yet (resolves empty; added by IMM-3241) |
 
 `not_a_list` and `unknown_field` also check an `item.<path>` list path against a declared `object_list`. The start route refuses the blocking warnings in every scope of every workflow in the called set.
@@ -119,11 +119,13 @@ steps:
 
 Each body item is a child run, so a body costs one of the 5 depth levels and one of the 200 runs per tree per item, as the call form does. A body holding a Workflow step costs two levels.
 
+**The cap (IMM-3240, owner decision 2026-12-12).** Bodies nest at most 4 deep, a top-level for-each's body being depth 1, and the API holds it as the editor and the YAML importer do: the step routes refuse (422, `checkStepScope`) a create or a move that would put a step, or the deepest step of its own body, deeper. So every saved workflow exports to a file that imports again. A row saved before the API held the cap keeps working as it did, can be changed by a write that does not make it deeper, and gets `deep_body` until it is made shallower. A workflow output reads only a top-level step: a body step runs in a child run per item and is refused as an output's source.
+
 ## 4. Consequences
 
 - One engine path for bodies and calls; no new fan-out, skip or restart rules.
 - The editor's run mode selects an item and shows its child run on the body cards.
-- Nesting is cheap to author but spends depth; `deep_body` warns.
+- Nesting is cheap to author but spends depth; the API refuses more than 4 levels (IMM-3240), and `deep_body` warns about an older row past it.
 - Body outputs are reachable only through `yields`, which are untyped.
 - The API gains `parent_step_id` on steps and `item` on run `children` entries (cut to 500 characters); OpenAPI and client are regenerated.
 - The classic editors are not extended. Until they are retired, a workflow with a body must not be editable there.

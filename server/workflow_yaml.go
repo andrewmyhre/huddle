@@ -278,8 +278,13 @@ var docKey = regexp.MustCompile(`^[a-z0-9_]+$`)
 // as its `steps` (IMM-3223). Each scope lists its steps in the store's order
 // (position, then id), and keys are handed out depth first in the order the
 // file lists the steps, so an import, which writes the steps in that order,
-// exports the same file again. A link whose ends are in different scopes, an
-// older row the API now refuses, is left out as the import would refuse it.
+// exports the same file again. What an inconsistent row holds that the API
+// refuses and the import would refuse is left out (IMM-3240): a link whose ends
+// are in different scopes; a group's members outside the scope of its first
+// member in the file, which keep their step but lose the group; and the called
+// workflow and inputs of a for-each that also has body steps, which keeps its
+// body. The deep_body warning's rows (bodies nested more than maxBodyDepth
+// deep) are exported as they are, and the import refuses them.
 func ExportWorkflowYAML(w sqlc.Workflow, steps []stepRow, links []sqlc.WorkflowStepLink, callee map[pgtype.UUID]string, groups []sqlc.WorkflowStepGroup) ([]byte, error) {
 	names := map[pgtype.UUID]string{w.ID: w.Name}
 	for id, n := range callee {
@@ -352,8 +357,15 @@ func ExportWorkflowYAML(w sqlc.Workflow, steps []stepRow, links []sqlc.WorkflowS
 
 	keys := map[pgtype.UUID]string{}
 	used := map[string]bool{}
+	// groupScope is the scope of each group's first member in the file.
+	groupScope := map[pgtype.UUID]pgtype.UUID{}
 	for _, i := range order {
 		keys[steps[i].ID] = uniqueKey(stepSlugOf(steps[i].Name), "step", maxStepName, used)
+		if g := steps[i].GroupID; g.Valid {
+			if _, seen := groupScope[g]; !seen {
+				groupScope[g] = scope[steps[i].ID]
+			}
+		}
 	}
 	// out[from][answer] are the targets in link order; the Any output is the
 	// invalid answer id.
@@ -390,7 +402,7 @@ func ExportWorkflowYAML(w sqlc.Workflow, steps []stepRow, links []sqlc.WorkflowS
 		if s.Kind != "" && s.Kind != kindPrompt {
 			d.Kind = s.Kind
 		}
-		if s.GroupID.Valid {
+		if s.GroupID.Valid && groupScope[s.GroupID] == scope[s.ID] {
 			// A group that is not among the groups cannot be named: leave it out.
 			d.Group = groupKeys[s.GroupID]
 		}
@@ -398,7 +410,7 @@ func ExportWorkflowYAML(w sqlc.Workflow, steps []stepRow, links []sqlc.WorkflowS
 			x, y := s.CanvasX.Float64, s.CanvasY.Float64
 			d.Canvas = &DocCanvas{X: &x, Y: &y}
 		}
-		if s.Kind == kindSubWorkflow || s.Kind == kindForEach {
+		if s.Kind == kindSubWorkflow || s.Kind == kindForEach && len(children[s.ID]) == 0 {
 			d.Workflow = names[s.CallWorkflowID]
 			d.Inputs = inputMapOf(s.InputMap)
 			if len(d.Inputs) == 0 {

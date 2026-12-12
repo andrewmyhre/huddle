@@ -1,0 +1,83 @@
+version: 1
+name: Issue flow
+description: Split and build
+inputs:
+  - name: issue
+    label: Issue
+    required: true
+    description: the id
+  - name: mode
+    label: Mode
+outputs:
+  - name: verdict
+    label: Verdict
+    from: steps.assess_size.output.verdict
+    type: text
+groups:
+  - key: parallel_work
+    label: Parallel work
+    color: green
+steps:
+  - key: assess_size
+    name: Assess size
+    prompt: |
+      Read {{issue}}.
+      Then decide.
+    skill: issue-flow
+    profile: coder
+    canvas:
+      x: 120
+      "y": 80
+    output_fields:
+      - name: verdict
+        label: Verdict
+        type: text
+        description: one line
+    answers:
+      - key: split
+        label: Split
+        condition: too big
+        next: fan_out
+      - key: fine_as_is
+        label: Fine as is
+        next: [build, docs]
+      - key: stop
+        label: Stop
+        next: []
+  - key: fan_out
+    name: Fan out
+    kind: for_each
+    canvas:
+      x: -5.5
+      "y": 300
+    workflow: Issue flow
+    inputs:
+      issue: '{{item.identifier}}'
+    list: steps.assess_size.output.children
+    concurrency: 3
+  - key: build
+    name: Build
+    prompt: build
+    group: parallel_work
+    next: wait_for_both
+  - key: docs
+    name: Docs
+    kind: sub_workflow
+    group: parallel_work
+    workflow: Write docs
+    inputs:
+      topic: '{{issue}}'
+    next: wait_for_both
+  - key: wait_for_both
+    name: Wait for both
+    kind: join
+    next: sign_off
+  - key: sign_off
+    name: Sign off
+    kind: approval
+    prompt: Ship it?
+    show:
+      - steps.assess_size.output.verdict
+    answers:
+      - key: approve
+        label: Approve

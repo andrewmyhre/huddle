@@ -1,4 +1,5 @@
 import { ApiError } from '$lib/api';
+import { MAX_BODY_DEPTH } from '$lib/components/workflowEditor/flow';
 import type { OutputField } from '$lib/api/outputFields';
 import type { AnswerInput, StepFields, WorkflowStep, WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 import type { WorkflowLinksRegistry, WorkflowStepLink } from '$lib/api/workflowLinks';
@@ -77,6 +78,8 @@ type Body = Partial<StepFields> & { position?: number; group_id?: string | null;
  * IMM-3222: `yield` as the server holds it (checkStepScope): only a step in a for-each body may yield, of any kind; on
  * create and patch a step that would be at the top level with yield true is a 422 in the server's words, so a move to
  * the top level must send yield false with it. Omitted keeps (false on create); null is a 422 on a patch.
+ * IMM-3240: bodies nest at most 4 deep (MAX_BODY_DEPTH), as checkStepScope holds it: a create or move that would put the
+ * step, or the deepest step of its own body, deeper is a 422 in the server's words, unless the step is that deep already.
  * IMM-3239: `replace_body` on a for_each's patch with a non-null `call_workflow_id` deletes its body (at any depth, with
  * their links) and then makes the rest of the change, all or nothing; the server's 422s without a callee or on another
  * kind. A position is then a place in the list without the body. It needs `expect_body` (422 without), and is a 409
@@ -134,6 +137,26 @@ export function workflowStepsServer(
 				if (!r) break;
 				at = parentOf(r);
 			}
+			// IMM-3240: the depth cap, counting the step's own body, which moves with it.
+			const depth = (from: string | null) => {
+				let d = 0;
+				for (let at = from, seen = new Set<string>(); at !== null && !seen.has(at); d++) {
+					seen.add(at);
+					const r = steps.get(at);
+					at = r ? parentOf(r) : null;
+				}
+				return d;
+			};
+			const height = (at: string, seen = new Set<string>()): number => {
+				if (seen.has(at)) return 0;
+				seen.add(at);
+				return Math.max(0, ...[...steps.values()].filter((r) => parentOf(r) === at).map((r) => 1 + height(r.id, seen)));
+			};
+			const cur = steps.get(id);
+			const now = cur && parentOf(cur) !== null ? depth(parentOf(cur)) + 1 + height(id) : 0;
+			const next = depth(parent) + 1 + height(id);
+			if (next > MAX_BODY_DEPTH && next > now)
+				throw refuse('for-each bodies nest at most 4 deep: each body item is a child run, and a run tree has 5 depth levels; put this step in a shallower body, or have the for-each call a workflow');
 		}
 		if (kind === 'for_each' && callee && [...steps.values()].some((r) => parentOf(r) === id))
 			throw refuse('this for_each has body steps, so it cannot call a workflow: a for_each has either a called workflow or a body, not both');
