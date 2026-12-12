@@ -2,7 +2,7 @@
 	import { onMount, untrack } from 'svelte';
 	import { workflowErrorText, workflowsRegistry, type WorkflowDeclaredOutput, type WorkflowDeclaredOutputIn } from '$lib/api/workflows';
 	import { workflowStepsRegistry, type WorkflowStep } from '$lib/api/workflowSteps';
-	import { outputName, outputProblem, outputsBody, TYPE_WORDS } from '$lib/api/workflowOutputs';
+	import { outputName, outputProblem, outputsBody, stepSlug, TYPE_WORDS, withGateComments } from '$lib/api/workflowOutputs';
 	import { availableValues, outputValues, type ValueOption } from '$lib/workflowValues';
 	import ValuePicker from './ValuePicker.svelte';
 
@@ -48,7 +48,9 @@
 					callee.push({ id, outputs: [] });
 				}
 			}
-			sources = outputValues(availableValues({ steps, workflows: callee }));
+			// IMM-3249: an approval gate's comment is a source too.
+			const gates = new Set(steps.filter((s) => s.kind === 'approval').map((s) => stepSlug(s.name)));
+			sources = withGateComments(outputValues(availableValues({ steps, workflows: callee })), (slug) => gates.has(slug));
 			loadError = null;
 		} catch (err) {
 			loadError = workflowErrorText(err, 'read');
@@ -90,10 +92,10 @@
 		error = null;
 		saved = false;
 		try {
-			const types = new Map(rows.map((r) => [r.from, r.type]));
+			// IMM-3249: each row's own type, not the one of another row with the same source.
 			const body: WorkflowDeclaredOutputIn[] = outputsBody(
 				rows.map((r, i) => ({ name: nameOf(r, i), label: r.label, description: r.description, from: r.from })),
-				(from) => types.get(from) || undefined
+				(_from, i) => rows[i].type || undefined
 			);
 			const w = await workflowsRegistry(orgID).patch(workflowID, { outputs: body });
 			rows = toRows(w.outputs ?? []);

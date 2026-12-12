@@ -128,3 +128,14 @@ describe('a step rename and the outputs (IMM-3249)', () => {
 		expect(renameOutputSources(outs, f, updateStep(f, 'c', { title: 'Plan' }))).toBe(outs);
 	});
 });
+
+describe('an approval gate’s comment as a source (IMM-3249)', () => {
+	it('offers steps.<gate>.output.comment after the gate’s answer, for a top-level gate only', () => {
+		const f = flow();
+		f.rows.push({ id: 'r3', steps: [stepOf('g', 'Sign off', [], { kind: 'approval' })] });
+		const paths = outputSources(f, none).map((o) => o.path);
+		expect(paths.slice(paths.indexOf('steps.sign_off.answer'), paths.indexOf('steps.sign_off.answer') + 2)).toEqual(['steps.sign_off.answer', 'steps.sign_off.output.comment']);
+		expect(paths.filter((p) => p.endsWith('.output.comment'))).toEqual(['steps.sign_off.output.comment']);
+		expect(toServerOutputs([out('c', 'steps.sign_off.output.comment')], outputSources(f, none))[0].type).toBe('text');
+	});
+});

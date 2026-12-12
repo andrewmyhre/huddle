@@ -1,8 +1,8 @@
-import { outputName, outputProblem, outputsBody } from '$lib/api/workflowOutputs';
+import { outputName, outputProblem, outputsBody, withGateComments } from '$lib/api/workflowOutputs';
 import type { GraphWarning } from '$lib/api/workflowLinks';
 import type { WorkflowDeclaredOutput, WorkflowDeclaredOutputIn } from '$lib/api/workflows';
 import { outputValues, type ValueOption } from '$lib/workflowValues';
-import { isWorkflowStep, UNTITLED, type Flow, type Row } from './flow';
+import { isGate, isWorkflowStep, UNTITLED, type Flow, type Row } from './flow';
 import { labelFromName } from './inputs';
 import { stepValues } from './prompts';
 import { slugOf } from './serverFlow';
@@ -48,11 +48,16 @@ const PROBE = 'imm-3246-probe';
  * and a Workflow step's called workflow's outputs (`callees`, by workflow id, when read). The values a stand-in step
  * after the last top-level row sees (stepValues), so the same slugs, saved field names and ambiguous names left out.
  * Never a step in a for-each body (IMM-3240: outputs read the top scope), a whole output, a body for-each's yields
- * (the server offers its counts only), an input or a variable.
+ * (the server offers its counts only), an input or a variable. IMM-3249: an approval gate's comment too.
  */
 export function outputSources(flow: Flow, savedName: (fieldId: string) => string | undefined, callees?: Map<string, WorkflowDeclaredOutput[]>): ValueOption[] {
 	const probe: Row = { id: `${PROBE}-row`, steps: [{ id: PROBE, title: PROBE, prompt: '', outcomes: [] }] };
-	const options = outputValues(stepValues({ rows: [...flow.rows, probe] }, PROBE, [], savedName)).filter((o) => !/\.output\.yields$/.test(o.path));
+	// IMM-3249: an approval gate's comment is a source too.
+	const gates = new Set(flow.rows.flatMap((r) => (r.forEach ? [] : r.steps.filter(isGate).map((s) => slugOf(s.title.trim() || UNTITLED)))));
+	const options = withGateComments(
+		outputValues(stepValues({ rows: [...flow.rows, probe] }, PROBE, [], savedName)).filter((o) => !/\.output\.yields$/.test(o.path)),
+		(slug) => gates.has(slug)
+	);
 	if (!callees) return options;
 	const out: ValueOption[] = [];
 	for (const o of options) {

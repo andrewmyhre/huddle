@@ -248,6 +248,9 @@ export type Scope = string | null;
  * IMM-3224: how deep for-each bodies may nest. Each item of a body runs as a child run a level deeper, runs nest at most
  * 5 levels (maxRunDepth, server/workflow_childruns.go), and the server refuses a write past 4 bodies (422, `checkStepScope`, IMM-3240; ADR 0006 3.9);
  * a Workflow step in the deepest body takes the fifth level.
+ * IMM-3249: the editor counts a for-each as a level even while its body is empty (canAddForEach, rowBodyDepth), so it
+ * refuses an empty for-each in the deepest body that the server accepts (its bodyHeight counts only body steps). Kept
+ * stricter on purpose: such a for-each could never hold a step.
  */
 export const MAX_BODY_DEPTH = 4;
 
