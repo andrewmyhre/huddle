@@ -26,8 +26,6 @@ function setup(flow: Flow, extra: Record<string, unknown> = {}) {
 		onmove: vi.fn(),
 		onmoverow: vi.fn(),
 		onadd: vi.fn(),
-		onaddapproval: vi.fn(),
-		onaddworkflow: vi.fn(),
 		onrowchange: vi.fn(),
 		onforeach: vi.fn(),
 		onremoveforeach: vi.fn(),
