@@ -15,7 +15,8 @@ import (
 
 // bodiesFixture is the export of bodiesRows: a top-level group, a call-form
 // for-each, and a for-each whose body holds a Repeat, an approval gate, a
-// group of its own and a nested for-each with a body.
+// group of its own and a nested for-each with a body. The gate, the nested
+// for-each and its body step yield (IMM-3222).
 const bodiesFixture = `version: 1
 name: Bodies
 groups:
@@ -55,6 +56,7 @@ steps:
         name: Approve
         kind: approval
         prompt: Ship {{item.id}}?
+        yield: true
         answers:
           - key: "yes"
             label: "Yes"
@@ -66,10 +68,12 @@ steps:
         name: Each part
         kind: for_each
         list: steps.split.output.issues
+        yield: true
         steps:
           - key: part
             name: Part
             prompt: Do {{item}}.
+            yield: true
     next: [call_each, wrap_up]
   - key: call_each
     name: Call each
@@ -108,9 +112,11 @@ func bodiesRows() (sqlc.Workflow, []stepRow, []sqlc.WorkflowStepLink, map[pgtype
 	check.Answers = []sqlc.WorkflowStepAnswer{{ID: yid(40), Label: "Done"}}
 	approve := row(22, "Approve", kindApproval, "Ship {{item.id}}?", 11)
 	approve.Answers = []sqlc.WorkflowStepAnswer{{ID: yid(41), Label: "Yes"}, {ID: yid(42), Label: "No"}}
+	approve.Yield = true
 	part := row(24, "Each part", kindForEach, "", 11)
-	part.ListPath = "steps.split.output.issues"
+	part.ListPath, part.Yield = "steps.split.output.issues", true
 	inner := row(30, "Part", kindPrompt, "Do {{item}}.", 24)
+	inner.Yield = true
 	call := row(12, "Call each", kindForEach, "", 0)
 	call.CallWorkflowID, call.ListPath = yid(2), "steps.split.output.issues"
 	call.InputMap = inputMapJSON(map[string]string{"issue": "{{item}}"})
@@ -220,6 +226,16 @@ func TestWorkflowImportPlansBodies(t *testing.T) {
 			t.Errorf("%s parent %v, want %v", name, parent[name], want)
 		}
 	}
+	// yield: true is planned on its step only (IMM-3222).
+	var yielding []string
+	for _, st := range plan.Steps {
+		if st.In.Yield {
+			yielding = append(yielding, st.In.Name)
+		}
+	}
+	if got := strings.Join(yielding, ","); got != "Approve,Each part,Part" {
+		t.Errorf("yielding steps %s", got)
+	}
 	if probs := checkPlanScopes(plan); len(probs) > 0 {
 		t.Errorf("scope problems in a good plan: %v", probs)
 	}
@@ -282,7 +298,7 @@ func TestWorkflowYAMLBodyProblems(t *testing.T) {
 		{"unknown field in a body", body("      - {key: a, name: A, colour: red}\n", ""), "steps[1].steps[0].colour", "unknown field"},
 		{"bad field in a body", body("      - {key: a, name: A, kind: join, prompt: hi}\n", ""), "steps[1].steps[0].prompt", "join step has no prompt"},
 		{"group across scopes", "version: 1\nname: F\ngroups: [{key: g, label: G}]\nsteps:\n  - {key: top, name: Top, group: g}\n  - key: each\n    name: Each\n    kind: for_each\n    steps:\n      - {key: a, name: A, group: g}\n", "steps[1].steps[0].group", "share one scope"},
-		{"yield", body("      - {key: a, name: A, yield: true}\n", ""), "steps[1].steps[0].yield", "yield is not supported yet"},
+		{"yield at the top", "version: 1\nname: F\nsteps:\n  - {key: a, name: A, yield: true}\n", "steps[0].yield", "only a step inside a for-each body can yield"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

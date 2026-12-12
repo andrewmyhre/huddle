@@ -344,6 +344,8 @@ func planImport(doc *WorkflowDoc, org pgtype.UUID, actor string, existing map[st
 		if f.parent != "" {
 			in.Parent = stepIDs[f.parent]
 		}
+		// A yield at the top level was refused by the document's check (IMM-3222).
+		in.Yield = s.Yield
 		if s.Workflow != "" {
 			switch callee, ok := existing[strings.ToLower(s.Workflow)]; {
 			case strings.ToLower(s.Workflow) == own:

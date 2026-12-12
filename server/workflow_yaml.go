@@ -128,9 +128,8 @@ type DocStep struct {
 	// is all_succeed.
 	JoinRule string `yaml:"join_rule,omitempty"`
 	// Yield marks a body step whose finished executions append to the
-	// for-each's yields (ADR 0006 section 3.5). The server has no yield field
-	// yet (IMM-3222), so the import refuses `yield: true` rather than drop it
-	// (IMM-3223), and the export never writes it.
+	// for-each's yields (ADR 0006 section 3.5, IMM-3222). Only a body step can
+	// yield: the import refuses it at the top level, as the step routes do.
 	Yield   bool        `yaml:"yield,omitempty"`
 	Answers []DocAnswer `yaml:"answers,omitempty"`
 	// Steps is a for_each's inline body (IMM-3223, ADR 0006 section 3.7): a
@@ -389,6 +388,8 @@ func ExportWorkflowYAML(w sqlc.Workflow, steps []stepRow, links []sqlc.WorkflowS
 	var scopeSteps func(parent pgtype.UUID) []DocStep
 	stepDoc := func(s stepRow) DocStep {
 		d := DocStep{Key: keys[s.ID], Name: s.Name, Prompt: s.Prompt, Skill: s.SkillName, Profile: s.ProfileName}
+		// Only a body step yields (IMM-3222); the CHECK keeps it off the top.
+		d.Yield = s.Yield && s.ParentStepID.Valid
 		if s.Kind != "" && s.Kind != kindPrompt {
 			d.Kind = s.Kind
 		}
@@ -745,8 +746,8 @@ func (sc *docScopes) check(list []DocStep, path, scope string, depth int, groups
 				}
 			}
 		}
-		if s.Yield {
-			p.add(at+".yield", "yield is not supported yet")
+		if s.Yield && scope == "" {
+			p.add(at+".yield", "only a step inside a for-each body can yield")
 		}
 		if len(s.Steps) == 0 {
 			continue
