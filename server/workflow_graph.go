@@ -59,6 +59,14 @@ const (
 	warnUnknownField        = "unknown_field"
 	warnNotAList            = "not_a_list"
 	warnMissingOutputSource = "missing_output_source"
+
+	// For-each bodies (IMM-3218, ADR 0006 section 3.8).
+	warnCrossScopeLink  = "cross_scope_link"
+	warnEmptyBody       = "empty_body"
+	warnBodyAndCall     = "body_and_call"
+	warnBodyStepRef     = "body_step_ref"
+	warnItemOutsideBody = "item_outside_body"
+	warnDeepBody        = "deep_body"
 )
 
 // Step kinds (workflow_steps.kind). An empty kind in the checker is a prompt.
@@ -110,17 +118,57 @@ type graphLink struct{ From, Answer, To string }
 
 // GraphWarning is one thing worth a second look in a workflow's graph.
 type GraphWarning struct {
-	Kind    string `json:"kind" enum:"no_steps,unreachable,no_exit,missing_workflow,no_list_path,join_single_branch,join_without_split,joins_disagree,unknown_step_ref,ambiguous_step_ref,missing_input,undeclared_input,unknown_field,not_a_list,gate_without_answers,missing_output_source" doc:"no_steps: the workflow has no step. unreachable: no path from the first step reaches the step. no_exit: no path from the step reaches an output that ends the run (a loop with no way out). An unlinked output ends the run, so there is no dead-end warning. missing_workflow: a sub-workflow or for-each step has no called workflow (never set, or deleted). no_list_path: a for-each step has no list path. join_single_branch: only one branch of a split upstream can reach the join, so it waits for nothing. join_without_split: no split is upstream of the join, so it passes through. joins_disagree: the branches of one split can reach different joins. unknown_step_ref: an input mapping or list path names a step that is not in the workflow. ambiguous_step_ref: it names a step name two steps share. missing_input: a required input of the called workflow has no mapping. undeclared_input: the mapping names an input the called workflow does not declare. unknown_field: an input mapping or list path reads a field a prompt step does not declare (a step with free output is not checked). not_a_list: a for-each list path names a declared field that is not a list. gate_without_answers: an approval step declares no answer for the person to choose. An approval step's message and shown outputs are checked for unknown_step_ref, ambiguous_step_ref and unknown_field too. missing_output_source: a declared output of the workflow is taken from a step or field that is gone, or that has changed type; the output is empty in a run until it is chosen again. The blocking kinds, which refuse a run, are no_steps, no_exit, missing_workflow, no_list_path, missing_input, undeclared_input and gate_without_answers."`
+	Kind    string `json:"kind" enum:"no_steps,unreachable,no_exit,missing_workflow,no_list_path,join_single_branch,join_without_split,joins_disagree,unknown_step_ref,ambiguous_step_ref,missing_input,undeclared_input,unknown_field,not_a_list,gate_without_answers,missing_output_source,cross_scope_link,empty_body,body_and_call,body_step_ref,item_outside_body,deep_body" doc:"no_steps: the workflow has no step. unreachable: no path from the first step reaches the step. no_exit: no path from the step reaches an output that ends the run (a loop with no way out). An unlinked output ends the run, so there is no dead-end warning. missing_workflow: a sub-workflow step has no called workflow (never set, or deleted). no_list_path: a for-each step has no list path. join_single_branch: only one branch of a split upstream can reach the join, so it waits for nothing. join_without_split: no split is upstream of the join, so it passes through. joins_disagree: the branches of one split can reach different joins. unknown_step_ref: an input mapping or list path names a step that is not in the workflow. ambiguous_step_ref: it names a step name two steps share. missing_input: a required input of the called workflow has no mapping. undeclared_input: the mapping names an input the called workflow does not declare. unknown_field: an input mapping or list path reads a field a prompt step does not declare (a step with free output is not checked). not_a_list: a for-each list path names a declared field that is not a list. gate_without_answers: an approval step declares no answer for the person to choose. An approval step's message and shown outputs are checked for unknown_step_ref, ambiguous_step_ref and unknown_field too. missing_output_source: a declared output of the workflow is taken from a step or field that is gone, or that has changed type; the output is empty in a run until it is chosen again. For-each bodies: unreachable, no_exit, the join warnings and the references are checked per scope (the top level, and each body from its first step). cross_scope_link: a link joins steps in different scopes. empty_body: a for-each has neither body steps nor a called workflow (the workflow it called may have been deleted). body_and_call: a for-each has both. body_step_ref: a template names a step inside a for-each body it is not in, which resolves empty. item_outside_body: a top-level template uses item.<path> or item_index. deep_body: bodies nest more than 4 deep. The blocking kinds, which refuse a run, are no_steps, no_exit, missing_workflow, no_list_path, missing_input, undeclared_input, gate_without_answers, cross_scope_link, empty_body and body_and_call."`
 	StepID  string `json:"step_id,omitempty" required:"false" format:"uuid" doc:"The step the warning is about; absent for no_steps."`
 	Message string `json:"message" doc:"A sentence a person can read."`
 }
 
 // validateGraph returns the warnings for the graph, each kind in step order;
 // none means nothing to check.
+//
+// IMM-3218 (ADR 0006 section 3.8): the graph checks run once per scope, the
+// top level and each for-each body, so a body has its own start (its
+// lowest-positioned step), reachability, exits, splits and joins, and body steps
+// are not unreachable from the top level. The kind, reference and body checks
+// run over the whole workflow, resolving a step name in the scope of the step
+// that names it.
 func validateGraph(steps []graphStep, links []graphLink) []GraphWarning {
 	if len(steps) == 0 {
 		return []GraphWarning{{Kind: warnNoSteps, Message: "the workflow has no steps"}}
 	}
+	sc := newGraphScopes(steps)
+	var flow, joins []GraphWarning
+	for _, parent := range sc.order {
+		var sub []graphStep
+		for _, s := range steps {
+			if s.Parent == parent {
+				sub = append(sub, s)
+			}
+		}
+		var subLinks []graphLink
+		for _, l := range links {
+			if from, ok := sc.parentOf[l.From]; ok && from == parent {
+				subLinks = append(subLinks, l)
+			}
+		}
+		f, j := scopeWarnings(sub, subLinks, sc.bodyOf(parent))
+		flow = append(flow, f...)
+		joins = append(joins, j...)
+	}
+	warnings := flow
+	warnings = append(warnings, bodyWarnings(steps, links, sc)...)
+	warnings = append(warnings, kindWarnings(steps, sc)...)
+	warnings = append(warnings, gateWarnings(steps, sc)...)
+	warnings = append(warnings, joins...)
+	return warnings
+}
+
+// scopeWarnings are the graph checks of one scope: steps are its steps in
+// position order, links those whose from step is in it (a link to a step of
+// another scope is not followed). where names the body for the messages, ""
+// at the top level. It returns the reach and exit warnings, then the join
+// warnings.
+func scopeWarnings(steps []graphStep, links []graphLink, where string) (flow, joins []GraphWarning) {
 	type key struct{ from, answer string }
 	linked := map[key][]string{}
 	for _, l := range links {
@@ -170,15 +218,9 @@ func validateGraph(steps []graphStep, links []graphLink) []GraphWarning {
 		}
 	}
 
-	// The start is the first top-level step (IMM-3217, ADR 0006 section 3.1):
-	// with no body steps, position 0 as before.
-	start := 0
-	for i, s := range steps {
-		if s.Parent == "" {
-			start = i
-			break
-		}
-	}
+	// The start is the scope's first step (IMM-3217, ADR 0006 section 3.1): at
+	// the top level the lowest top-level step, in a body its lowest body step.
+	const start = 0
 	reached := make([]bool, len(steps))
 	reached[start] = true
 	for stack := []int{start}; len(stack) > 0; {
@@ -219,19 +261,20 @@ func validateGraph(steps []graphStep, links []graphLink) []GraphWarning {
 		}
 	}
 
-	var warnings []GraphWarning
+	first, loop := "the first step", ""
+	if where != "" {
+		first, loop = "the first step of "+where, " (in "+where+", the item can never end)"
+	}
 	for i, s := range steps {
 		if !reached[i] {
-			warnings = append(warnings, GraphWarning{Kind: warnUnreachable, StepID: s.ID,
-				Message: "step " + quote(s.Name) + " cannot be reached from the first step"})
+			flow = append(flow, GraphWarning{Kind: warnUnreachable, StepID: s.ID,
+				Message: "step " + quote(s.Name) + " cannot be reached from " + first})
 		}
 		if !canEnd[i] {
-			warnings = append(warnings, GraphWarning{Kind: warnNoExit, StepID: s.ID,
-				Message: "step " + quote(s.Name) + " is in a loop with no way out: link one of its outputs, or a step it leads to, to End or leave it unlinked"})
+			flow = append(flow, GraphWarning{Kind: warnNoExit, StepID: s.ID,
+				Message: "step " + quote(s.Name) + " is in a loop with no way out" + loop + ": link one of its outputs, or a step it leads to, to End or leave it unlinked"})
 		}
 	}
-	warnings = append(warnings, kindWarnings(steps)...)
-	warnings = append(warnings, gateWarnings(steps)...)
 	// IMM-3190: a join at the start whose Any links to two or more steps is a
 	// start split: the run's root passes through it and splits there.
 	startSplit := false
@@ -244,24 +287,213 @@ func validateGraph(steps []graphStep, links []graphLink) []GraphWarning {
 		}
 		startSplit = n >= 2
 	}
-	warnings = append(warnings, joinWarnings(steps, edges, splits, start, startSplit)...)
-	return warnings
+	return flow, joinWarnings(steps, edges, splits, start, startSplit)
+}
+
+// maxBodyDepth is how deep for-each bodies may nest before deep_body warns
+// (IMM-3218, ADR 0006 section 3.8): each body item is a child run, and a run
+// tree has 5 call-depth levels.
+const maxBodyDepth = 4
+
+// graphScopes is the scope structure of a workflow's steps (IMM-3218): which
+// body each step is in, and the step names each scope holds, so a reference
+// resolves in the scope of the step that makes it.
+type graphScopes struct {
+	byID map[string]graphStep
+	// parentOf is each step's scope: the id of its for-each, "" for top level.
+	parentOf map[string]string
+	// order lists the scopes: the top level, then each body in the order its
+	// first step appears.
+	order []string
+	// slugs counts the step names of each scope; anywhere counts them over the
+	// whole workflow.
+	slugs    map[string]map[string]int
+	bySlug   map[string]map[string]graphStep
+	anywhere map[string]int
+}
+
+func newGraphScopes(steps []graphStep) graphScopes {
+	sc := graphScopes{byID: map[string]graphStep{}, parentOf: map[string]string{}, order: []string{""},
+		slugs: map[string]map[string]int{}, bySlug: map[string]map[string]graphStep{}, anywhere: map[string]int{}}
+	seen := map[string]bool{"": true}
+	for _, s := range steps {
+		sc.byID[s.ID] = s
+		sc.parentOf[s.ID] = s.Parent
+		if !seen[s.Parent] {
+			seen[s.Parent] = true
+			sc.order = append(sc.order, s.Parent)
+		}
+		slug := stepSlugOf(s.Name)
+		if sc.slugs[s.Parent] == nil {
+			sc.slugs[s.Parent], sc.bySlug[s.Parent] = map[string]int{}, map[string]graphStep{}
+		}
+		sc.slugs[s.Parent][slug]++
+		sc.bySlug[s.Parent][slug] = s
+		sc.anywhere[slug]++
+	}
+	return sc
+}
+
+// bodyOf names a scope for a message: "" for the top level.
+func (sc graphScopes) bodyOf(parent string) string {
+	if parent == "" {
+		return ""
+	}
+	if f, ok := sc.byID[parent]; ok {
+		return "the body of " + quote(f.Name)
+	}
+	return "a for-each body"
+}
+
+// lookup resolves a step name as a step in scope sees it: in its own scope
+// first, then each enclosing scope out to the top level (ADR 0006 section
+// 3.4; an inner name hides an outer one). n is how many steps of the first
+// scope that has the name carry it; step is that step when n is 1. inBody is
+// true when no visible scope has the name but a body elsewhere does.
+func (sc graphScopes) lookup(scope, slug string) (step graphStep, n int, inBody bool) {
+	seen := map[string]bool{}
+	for at := scope; !seen[at]; {
+		seen[at] = true
+		if n := sc.slugs[at][slug]; n > 0 {
+			return sc.bySlug[at][slug], n, false
+		}
+		if at == "" {
+			break
+		}
+		at = sc.parentOf[at]
+	}
+	return graphStep{}, 0, sc.anywhere[slug] > 0
+}
+
+// hasBody is true when a step has body steps.
+func (sc graphScopes) hasBody(id string) bool { return sc.slugs[id] != nil }
+
+// depth is how many for-each bodies a step is in.
+func (sc graphScopes) depth(id string) int {
+	d := 0
+	seen := map[string]bool{}
+	for at := sc.parentOf[id]; at != "" && !seen[at]; at = sc.parentOf[at] {
+		seen[at] = true
+		d++
+	}
+	return d
+}
+
+// refWarning is the warning, if any, for a template of step s naming the step
+// slug (IMM-3218): unknown_step_ref, ambiguous_step_ref, or body_step_ref when
+// the name is only in a body s cannot see into.
+func (sc graphScopes) refWarning(s graphStep, slug string) (GraphWarning, bool) {
+	_, n, inBody := sc.lookup(s.Parent, slug)
+	switch {
+	case n == 1:
+		return GraphWarning{}, false
+	case n > 1:
+		return GraphWarning{Kind: warnAmbiguousStepRef, StepID: s.ID,
+			Message: "step " + quote(s.Name) + " refers to " + quote(slug) + ", which more than one step is called: rename one of them"}, true
+	case inBody:
+		return GraphWarning{Kind: warnBodyStepRef, StepID: s.ID,
+			Message: "step " + quote(s.Name) + " refers to " + quote(slug) + ", a step in a for-each body it cannot see, so the value is empty: read the for-each's output instead"}, true
+	}
+	return GraphWarning{Kind: warnUnknownStepRef, StepID: s.ID,
+		Message: "step " + quote(s.Name) + " refers to a step " + quote(slug) + " that this workflow does not have"}, true
+}
+
+// bodyWarnings are the checks of for-each bodies (IMM-3218, ADR 0006 section
+// 3.8): links that cross scopes, a for-each with neither body nor callee or
+// with both, bodies nested too deep, and item references at the top level.
+func bodyWarnings(steps []graphStep, links []graphLink, sc graphScopes) []GraphWarning {
+	var out []GraphWarning
+	crossed := map[string]bool{}
+	for _, l := range links {
+		from, ok := sc.parentOf[l.From]
+		to, toOK := sc.parentOf[l.To]
+		if !ok || l.To == "" || !toOK || from == to || crossed[l.From] {
+			continue
+		}
+		crossed[l.From] = true
+		out = append(out, GraphWarning{Kind: warnCrossScopeLink, StepID: l.From,
+			Message: "step " + quote(sc.byID[l.From].Name) + " links to " + quote(sc.byID[l.To].Name) + ", which is in another scope: a link stays within the top level or within one for-each body, so remove it"})
+	}
+	for _, s := range steps {
+		if s.Kind != kindForEach {
+			continue
+		}
+		switch body := sc.hasBody(s.ID); {
+		case !body && s.CallWorkflow == "":
+			out = append(out, GraphWarning{Kind: warnEmptyBody, StepID: s.ID,
+				Message: "for-each " + quote(s.Name) + " has nothing to run per item: add steps to its body, or choose a workflow to call (the workflow it called may have been deleted)"})
+		case body && s.CallWorkflow != "":
+			out = append(out, GraphWarning{Kind: warnBodyAndCall, StepID: s.ID,
+				Message: "for-each " + quote(s.Name) + " has both body steps and a workflow to call: remove one of them"})
+		case body && sc.depth(s.ID)+1 > maxBodyDepth:
+			out = append(out, GraphWarning{Kind: warnDeepBody, StepID: s.ID,
+				Message: "the body of for-each " + quote(s.Name) + " is nested more than 4 deep: a run may reach the depth cap of 5 and fail"})
+		}
+	}
+	for _, s := range steps {
+		if s.Parent != "" {
+			continue
+		}
+		if expr, ok := itemOutsideBody(s); ok {
+			out = append(out, GraphWarning{Kind: warnItemOutsideBody, StepID: s.ID,
+				Message: "step " + quote(s.Name) + " uses " + quote(expr) + ", but it is not in a for-each body, so the value is empty"})
+		}
+	}
+	return out
+}
+
+// itemOutsideBody finds the first item reference in the templates of a
+// top-level step (IMM-3218): item.<path> or item_index in a sub-workflow's
+// mapping, an approval's message, or a for-each's list path. A for-each's own
+// mapping runs per item (the call form), so item is in scope there; a bare
+// {{item}} outside a for-each reads the input named item, so it is not flagged.
+func itemOutsideBody(s graphStep) (string, bool) {
+	var tmpls []string
+	switch s.Kind {
+	case kindSubWorkflow:
+		names := make([]string, 0, len(s.InputMap))
+		for n := range s.InputMap {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		for _, n := range names {
+			tmpls = append(tmpls, s.InputMap[n])
+		}
+	case kindApproval:
+		tmpls = append(tmpls, s.Prompt)
+	case kindForEach:
+		if strings.HasPrefix(strings.TrimSpace(s.ListPath), "item.") {
+			return strings.TrimSpace(s.ListPath), true
+		}
+	}
+	for _, t := range tmpls {
+		rs, err := templateRefs(t)
+		if err != nil {
+			continue
+		}
+		for _, r := range rs {
+			switch {
+			case r.Kind == refItemIndex:
+				return "{{item_index}}", true
+			case r.Kind == refItem && len(r.Path) > 0:
+				return "{{item." + strings.Join(r.Path, ".") + "}}", true
+			}
+		}
+	}
+	return "", false
 }
 
 // kindWarnings are the warnings of sub-workflow and for-each steps: a missing
 // callee or list, references to steps that are not there, and a mapping that
 // does not fit the called workflow's inputs.
-func kindWarnings(steps []graphStep) []GraphWarning {
-	slugs := map[string]int{}
-	for _, s := range steps {
-		slugs[stepSlugOf(s.Name)]++
-	}
+func kindWarnings(steps []graphStep, sc graphScopes) []GraphWarning {
 	var out []GraphWarning
 	for _, s := range steps {
 		if s.Kind != kindSubWorkflow && s.Kind != kindForEach {
 			continue
 		}
-		if s.CallWorkflow == "" {
+		// A for-each with no callee runs its body, or has empty_body (IMM-3218).
+		if s.Kind == kindSubWorkflow && s.CallWorkflow == "" {
 			out = append(out, GraphWarning{Kind: warnMissingWorkflow, StepID: s.ID,
 				Message: "step " + quote(s.Name) + " has no workflow to run: choose one (the workflow it called may have been deleted)"})
 		}
@@ -272,7 +504,7 @@ func kindWarnings(steps []graphStep) []GraphWarning {
 		// References, in a stable order: the list path, then the mapping by input name.
 		var refs []templateRef
 		if s.ListPath != "" {
-			if r, err := parseListPath(s.ListPath); err == nil {
+			if r, err := parseForEachListPath(s.ListPath); err == nil {
 				refs = append(refs, r)
 			}
 		}
@@ -286,21 +518,15 @@ func kindWarnings(steps []graphStep) []GraphWarning {
 				refs = append(refs, rs...)
 			}
 		}
-		out = append(out, fieldWarnings(s, steps, slugs, names)...)
+		out = append(out, fieldWarnings(s, sc, names)...)
 		seen := map[string]bool{}
 		for _, r := range refs {
 			if r.Kind != refStep || seen[r.Name] {
 				continue
 			}
 			seen[r.Name] = true
-			switch slugs[r.Name] {
-			case 0:
-				out = append(out, GraphWarning{Kind: warnUnknownStepRef, StepID: s.ID,
-					Message: "step " + quote(s.Name) + " refers to a step " + quote(r.Name) + " that this workflow does not have"})
-			case 1:
-			default:
-				out = append(out, GraphWarning{Kind: warnAmbiguousStepRef, StepID: s.ID,
-					Message: "step " + quote(s.Name) + " refers to " + quote(r.Name) + ", which more than one step is called: rename one of them"})
+			if w, ok := sc.refWarning(s, r.Name); ok {
+				out = append(out, w)
 			}
 		}
 		if s.Callee == nil {
@@ -455,46 +681,51 @@ func quote(s string) string { return "\"" + s + "\"" }
 // declares fields must name a declared field (unknown_field), and a for-each
 // list path must name a list (not_a_list). A step with free output, a step
 // whose slug is ambiguous or missing (reported by the untyped checks), and a
-// path outside output (answer, run_id, ...) are not checked.
-func fieldWarnings(s graphStep, steps []graphStep, slugs map[string]int, mapNames []string) []GraphWarning {
-	bySlug := map[string]graphStep{}
-	for _, st := range steps {
-		if slugs[stepSlugOf(st.Name)] == 1 {
-			bySlug[stepSlugOf(st.Name)] = st
-		}
-	}
+// path outside output (answer, run_id, ...) are not checked. Names resolve in
+// the step's scope (IMM-3218), and a list path item.<path> in a body is checked
+// against the object_list the enclosing for-each runs over.
+func fieldWarnings(s graphStep, sc graphScopes, mapNames []string) []GraphWarning {
 	var out []GraphWarning
 	seen := map[string]bool{}
-	check := func(r templateRef, isList bool) {
-		target, ok := bySlug[r.Name]
-		if r.Kind != refStep || !ok || len(r.Path) < 2 || r.Path[0] != "output" {
-			return
-		}
-		// A prompt step's fields, or the outputs the workflow a sub-workflow
-		// step calls declares (IMM-3177); a callee with none is free output.
-		fields := target.OutputFields
-		if target.Kind == kindSubWorkflow && target.Callee != nil {
-			fields = calleeFields(target.Callee.Outputs)
-		}
-		if len(fields) == 0 {
-			return
-		}
-		expr := "steps." + r.Name + "." + strings.Join(r.Path, ".")
-		typ, found := outputPathType(fields, r.Path[1:])
+	report := func(expr, owner string, typ string, found, isList bool) {
 		switch {
 		case !found:
 			if !seen[expr] {
 				seen[expr] = true
 				out = append(out, GraphWarning{Kind: warnUnknownField, StepID: s.ID,
-					Message: "step " + quote(s.Name) + " reads " + quote(expr) + ", but " + quote(target.Name) + " does not declare that field"})
+					Message: "step " + quote(s.Name) + " reads " + quote(expr) + ", but " + owner + " does not declare that field"})
 			}
 		case isList && typ != fieldTextList && typ != fieldObjectList:
 			out = append(out, GraphWarning{Kind: warnNotAList, StepID: s.ID,
-				Message: "step " + quote(s.Name) + " runs over " + quote(expr) + ", which is not a list: choose a list field of " + quote(target.Name)})
+				Message: "step " + quote(s.Name) + " runs over " + quote(expr) + ", which is not a list: choose a list field of " + owner})
 		}
 	}
+	check := func(r templateRef, isList bool) {
+		if r.Kind == refItem && isList {
+			subs, owner, ok := sc.itemFields(s.Parent)
+			if !ok || len(r.Path) == 0 {
+				return
+			}
+			typ, found := outputPathType(subFieldsAsFields(subs), r.Path)
+			report("item."+strings.Join(r.Path, "."), owner, typ, found, true)
+			return
+		}
+		if r.Kind != refStep || len(r.Path) < 2 || r.Path[0] != "output" {
+			return
+		}
+		target, n, _ := sc.lookup(s.Parent, r.Name)
+		if n != 1 {
+			return
+		}
+		fields := targetFields(target)
+		if len(fields) == 0 {
+			return
+		}
+		typ, found := outputPathType(fields, r.Path[1:])
+		report("steps."+r.Name+"."+strings.Join(r.Path, "."), quote(target.Name), typ, found, isList)
+	}
 	if s.Kind == kindForEach && s.ListPath != "" {
-		if r, err := parseListPath(s.ListPath); err == nil {
+		if r, err := parseForEachListPath(s.ListPath); err == nil {
 			check(r, true)
 		}
 	}
@@ -504,6 +735,50 @@ func fieldWarnings(s graphStep, steps []graphStep, slugs map[string]int, mapName
 				check(r, false)
 			}
 		}
+	}
+	return out
+}
+
+// targetFields are the fields a step's output declares: a prompt step's own, or
+// the outputs the workflow a sub-workflow step calls declares (IMM-3177); none
+// is free output.
+func targetFields(target graphStep) []OutputField {
+	if target.Kind == kindSubWorkflow && target.Callee != nil {
+		return calleeFields(target.Callee.Outputs)
+	}
+	return target.OutputFields
+}
+
+// itemFields are the fields of the item in the body of the for-each forEach
+// (IMM-3218): known when the for-each runs over steps.<step>.output.<field>, a
+// declared object_list. owner names that list for a message.
+func (sc graphScopes) itemFields(forEach string) ([]OutputSubField, string, bool) {
+	f, ok := sc.byID[forEach]
+	if !ok || f.Kind != kindForEach {
+		return nil, "", false
+	}
+	r, err := parseListPath(strings.TrimSpace(f.ListPath))
+	if err != nil || len(r.Path) != 2 || r.Path[0] != "output" {
+		return nil, "", false
+	}
+	target, n, _ := sc.lookup(f.Parent, r.Name)
+	if n != 1 {
+		return nil, "", false
+	}
+	for _, fd := range targetFields(target) {
+		if fd.Name == r.Path[1] && fd.Type == fieldObjectList {
+			return fd.Fields, "the items of " + quote("steps."+r.Name+"."+strings.Join(r.Path, ".")), true
+		}
+	}
+	return nil, "", false
+}
+
+// subFieldsAsFields reads an object's fields as top-level fields, for
+// outputPathType.
+func subFieldsAsFields(subs []OutputSubField) []OutputField {
+	out := make([]OutputField, 0, len(subs))
+	for _, f := range subs {
+		out = append(out, OutputField{Name: f.Name, Label: f.Label, Type: f.Type})
 	}
 	return out
 }

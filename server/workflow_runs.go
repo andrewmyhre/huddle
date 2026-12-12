@@ -457,7 +457,9 @@ func blockingWarnings(all []GraphWarning) []GraphWarning {
 	var out []GraphWarning
 	for _, w := range all {
 		switch w.Kind {
-		case warnNoExit, warnNoSteps, warnMissingWorkflow, warnNoListPath, warnMissingInput, warnUndeclaredInput, warnGateWithoutAnswers:
+		case warnNoExit, warnNoSteps, warnMissingWorkflow, warnNoListPath, warnMissingInput, warnUndeclaredInput, warnGateWithoutAnswers,
+			warnCrossScopeLink, warnEmptyBody, warnBodyAndCall: // IMM-3218
+
 			out = append(out, w)
 		}
 	}

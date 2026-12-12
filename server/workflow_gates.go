@@ -153,11 +153,7 @@ func graphFields(kind string, f []OutputField) []OutputField {
 // gateWarnings is the advice on approval steps: no answer to choose, and
 // references (in the message and the shown outputs) to a step the workflow does
 // not have or to a field it does not declare.
-func gateWarnings(steps []graphStep) []GraphWarning {
-	slugs := map[string]int{}
-	for _, s := range steps {
-		slugs[stepSlugOf(s.Name)]++
-	}
+func gateWarnings(steps []graphStep, sc graphScopes) []GraphWarning {
 	var out []GraphWarning
 	for _, s := range steps {
 		if s.Kind != kindApproval {
@@ -184,21 +180,15 @@ func gateWarnings(steps []graphStep) []GraphWarning {
 				refs = append(refs, rs...)
 			}
 		}
-		out = append(out, fieldWarnings(graphStep{ID: s.ID, Name: s.Name, Kind: s.Kind, InputMap: m}, steps, slugs, names)...)
+		out = append(out, fieldWarnings(graphStep{ID: s.ID, Name: s.Name, Kind: s.Kind, InputMap: m, Parent: s.Parent}, sc, names)...)
 		seen := map[string]bool{}
 		for _, r := range refs {
 			if r.Kind != refStep || seen[r.Name] {
 				continue
 			}
 			seen[r.Name] = true
-			switch slugs[r.Name] {
-			case 0:
-				out = append(out, GraphWarning{Kind: warnUnknownStepRef, StepID: s.ID,
-					Message: "step " + quote(s.Name) + " refers to a step " + quote(r.Name) + " that this workflow does not have"})
-			case 1:
-			default:
-				out = append(out, GraphWarning{Kind: warnAmbiguousStepRef, StepID: s.ID,
-					Message: "step " + quote(s.Name) + " refers to " + quote(r.Name) + ", which more than one step is called: rename one of them"})
+			if w, ok := sc.refWarning(s, r.Name); ok {
+				out = append(out, w)
 			}
 		}
 	}
