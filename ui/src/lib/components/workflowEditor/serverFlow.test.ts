@@ -2036,7 +2036,8 @@ describe('undo of a delete (IMM-3201)', () => {
 
 	it('planSave re-creates a restored step with its hidden settings and its answers’ conditions; without, plain', async () => {
 		const steps = [step('a', 0), step('b', 1, { ...hidden, answers: [{ id: A1, label: 'Approved', condition: 'When it holds' }] } as Partial<WorkflowStep>), step('c', 2)];
-		const server = workflowStepsServer(steps, chain);
+		// The hidden 1Gi request is over a bare install's 512Mi, so this install has a ceiling.
+		const server = workflowStepsServer(steps, chain, [], { resourceBounds: { ceiling: { memory_limit: '', memory_request: '1Gi', cpu_limit: '' } } });
 		const { flow, ids, saved } = loaded(steps);
 		const gone = deleteStep(flow, 'b');
 		const kept = goneRecords(gone, saved, ids);

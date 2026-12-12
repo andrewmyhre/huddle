@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { getContext, onMount, untrack } from 'svelte';
 	import NamePicker from '$lib/components/NamePicker.svelte';
-	import { ceilingHint } from '$lib/api/resourceLimits';
+	import { DRIVER_DEFAULTS, overrideBounds } from '$lib/api/resourceLimits';
 	import { NO_SETTINGS, type StepSettings } from './flow';
 	import { NO_NAMES, settingsProblem, SKILL_AND_PROFILE, STEP_OPTIONS, trimSettings, type StepOptions } from './settings';
 
@@ -44,8 +44,18 @@
 
 	const problem = $derived(settingsProblem(draft, ceiling));
 	const both = $derived(draft.skill.trim() !== '' && draft.profile.trim() !== '');
-	const hint = $derived(ceilingHint(ceiling));
 	const pid = $derived(`settings-${id}`);
+	// The most a step may ask for: the server's overrideBounds when the ceiling is readable (the global Admin), else the
+	// driver's defaults, which a bare install holds a step to (an image or a ceiling may allow more).
+	const bounds = $derived(ceiling ? overrideBounds(ceiling) : null);
+	const limitsNote = $derived(
+		bounds
+			? `Most a step may ask for here: memory limit ${bounds.memory_limit}, memory request ${bounds.memory_request}, ${bounds.cpu_limit} CPU (or the image’s own, when larger).`
+			: `The install’s limits apply: by default at most a ${DRIVER_DEFAULTS.memory_limit} memory limit, a ${DRIVER_DEFAULTS.memory_request} memory request and ${DRIVER_DEFAULTS.cpu_limit} CPU, unless the image or the Admin’s ceiling allows more.`
+	);
+	// The fields' descriptions: the both-names warning and the problem, when shown, and for the limits the rules note.
+	const namesDescribed = $derived([both ? `${pid}-both` : '', problem ? `${pid}-error` : ''].filter((x) => x).join(' ') || undefined);
+	const limitsDescribed = $derived([`${pid}-note`, problem ? `${pid}-error` : ''].filter((x) => x).join(' '));
 
 	/** Saves the fields when they are valid and differ from the step's. */
 	function commit() {
@@ -77,29 +87,29 @@
 <div class="settings" role="group" aria-label="Settings of {stepTitle}" data-testid="step-settings" onchange={commit} onkeydown={key}>
 	<div class="field">
 		<label for="{pid}-skill">Skill</label>
-		<NamePicker id="{pid}-skill" label="Skill" bind:value={draft.skill} names={skills.names} status={skills.status} complete={skills.complete} resetKey={id} />
+		<NamePicker id="{pid}-skill" label="Skill" bind:value={draft.skill} names={skills.names} status={skills.status} complete={skills.complete} resetKey={id} describedby={namesDescribed} />
 	</div>
 	<div class="field">
 		<label for="{pid}-profile">Profile</label>
-		<NamePicker id="{pid}-profile" label="Profile" bind:value={draft.profile} names={profiles.names} status={profiles.status} complete={profiles.complete} resetKey={id} />
+		<NamePicker id="{pid}-profile" label="Profile" bind:value={draft.profile} names={profiles.names} status={profiles.status} complete={profiles.complete} resetKey={id} describedby={namesDescribed} />
 	</div>
-	{#if both}<p class="warning" role="alert" data-testid="settings-both">{SKILL_AND_PROFILE}</p>{/if}
+	{#if both}<p class="warning" id="{pid}-both" role="alert" data-testid="settings-both">{SKILL_AND_PROFILE}</p>{/if}
 	<div class="limits">
 		<div class="field">
 			<label for="{pid}-cpu">CPU limit</label>
-			<input id="{pid}-cpu" type="text" bind:value={draft.cpu_limit} placeholder="e.g. 2 or 1500m" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="{pid}-note" />
+			<input id="{pid}-cpu" type="text" bind:value={draft.cpu_limit} placeholder="e.g. 2 or 1500m" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby={limitsDescribed} />
 		</div>
 		<div class="field">
 			<label for="{pid}-memory">Memory limit</label>
-			<input id="{pid}-memory" type="text" bind:value={draft.memory_limit} placeholder="e.g. 4Gi" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="{pid}-note" />
+			<input id="{pid}-memory" type="text" bind:value={draft.memory_limit} placeholder="e.g. 4Gi" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby={limitsDescribed} />
 		</div>
 		<div class="field">
 			<label for="{pid}-request">Memory request</label>
-			<input id="{pid}-request" type="text" bind:value={draft.memory_request} placeholder="e.g. 1Gi" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="{pid}-note" />
+			<input id="{pid}-request" type="text" bind:value={draft.memory_request} placeholder="e.g. 1Gi" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby={limitsDescribed} />
 		</div>
 	</div>
-	<p class="note" id="{pid}-note">Empty inherits from the profile, then the image. At most 8Gi memory and 4 CPU, and the request may not be over the limit. {hint}</p>
-	{#if problem}<p class="error" role="alert" data-testid="settings-error">Not saved: {problem}</p>{/if}
+	<p class="note" id="{pid}-note">Empty inherits from the profile, then the image. {limitsNote} The request may not be over the limit.</p>
+	{#if problem}<p class="error" id="{pid}-error" role="alert" data-testid="settings-error">Not saved: {problem}</p>{/if}
 	<button type="button" class="done" onclick={done}>Done</button>
 </div>
 

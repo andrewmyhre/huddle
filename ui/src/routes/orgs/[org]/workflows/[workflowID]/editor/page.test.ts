@@ -4266,6 +4266,7 @@ describe('workflow editor page: a prompt step’s settings (IMM-3243)', () => {
 		const panel = await open('Build');
 		await fireEvent.click(within(panel).getByRole('button', { name: 'Done' }));
 		await fireEvent.blur(window);
+		await new Promise((r) => setTimeout(r, 50));
 		expect(server.calls).toEqual([]);
 	});
 
@@ -4289,6 +4290,13 @@ describe('workflow editor page: a prompt step’s settings (IMM-3243)', () => {
 		await fireEvent.click(button('Redo'));
 		await waitFor(() => expect(server.state().steps[1].profile).toBe('coder'));
 		await saved();
+		await fireEvent.blur(window);
+		await new Promise((r) => setTimeout(r, 50));
+		expect(server.calls).toEqual([
+			['patch', 'b', { profile: 'coder' }],
+			['patch', 'b', { profile: '' }],
+			['patch', 'b', { profile: 'coder' }]
+		]);
 
 		unmount();
 		render(Page);
@@ -4305,6 +4313,7 @@ describe('workflow editor page: a prompt step’s settings (IMM-3243)', () => {
 		await fireEvent.change(cpu);
 		expect(within(panel).getByTestId('settings-error').textContent).toBe('Not saved: CPU limit “6” is over the most allowed, 4.');
 		await fireEvent.blur(window);
+		await new Promise((r) => setTimeout(r, 50));
 		expect(server.calls).toEqual([]);
 		await fireEvent.input(cpu, { target: { value: '' } });
 		await fireEvent.change(cpu);

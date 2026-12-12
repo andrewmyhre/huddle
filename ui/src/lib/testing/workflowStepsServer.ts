@@ -1,6 +1,6 @@
 import { ApiError } from '$lib/api';
 import type { OutputField } from '$lib/api/outputFields';
-import { parseQuantity } from '$lib/api/resourceLimits';
+import { overrideBounds, parseQuantity, type ResourceLimits } from '$lib/api/resourceLimits';
 import type { AnswerInput, StepFields, WorkflowStep, WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 import type { WorkflowLinksRegistry, WorkflowStepLink } from '$lib/api/workflowLinks';
 import type { GroupColor, WorkflowGroup, WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
@@ -87,15 +87,18 @@ type Body = Partial<StepFields> & { position?: number; group_id?: string | null;
  * kind. A position is then a place in the list without the body. It needs `expect_body` (422 without), and is a 409
  * with nothing changed when the for_each's direct body steps are not exactly those ids (in any order).
  * IMM-3243: a step's skill and profile as server/workflow_steps.go takes them (trimmed; a name that is not 1 to 64
- * lowercase letters, digits and single hyphens is a 422 in its words) and its pod limits as checkResources does (a
- * quantity above zero, memory at most 8Gi, cpu at most 4, a request no more than the limit); only a prompt step has
- * any. A step with both a skill and a profile saves, as on the server: it is its run that fails.
+ * lowercase letters, digits and single hyphens is a 422 in its words) and its pod limits as checkResources does, each
+ * a 422 in its words: a quantity above zero, memory at most 8Gi and cpu at most 4; then each field at most the install's
+ * overrideBounds (the larger of the image's value, the driver's default when unset, and the ceiling's), and a request no
+ * more than the step's memory limit or, with none, that bound. `opts.resourceBounds` is the install's `image` and
+ * `ceiling`; both default to unset, a bare install: memory limit at most 2Gi, request at most 512Mi, cpu at most 2.
+ * Only a prompt step has any. A step with both a skill and a profile saves, as on the server: it is its run that fails.
  */
 export function workflowStepsServer(
 	initial: WorkflowStep[] = [],
 	initialLinks: WorkflowStepLink[] = [],
 	initialGroups: WorkflowGroup[] = [],
-	opts: { workflows?: string[]; workflow?: Workflow; canCreatePermissionRules?: boolean } = {}
+	opts: { workflows?: string[]; workflow?: Workflow; canCreatePermissionRules?: boolean; resourceBounds?: { image?: ResourceLimits; ceiling?: ResourceLimits } } = {}
 ) {
 	let workflow = opts.workflow ? clone(opts.workflow) : null;
 	/** IMM-3242: whether the caller holds PermissionRules: Create, which a start in accept_edits or auto needs. */
@@ -239,7 +242,7 @@ export function workflowStepsServer(
 		if (body.memory_limit !== undefined) next.memory_limit = (body.memory_limit ?? '').trim();
 		if (body.memory_request !== undefined) next.memory_request = (body.memory_request ?? '').trim();
 		if (body.cpu_limit !== undefined) next.cpu_limit = (body.cpu_limit ?? '').trim();
-		if (body.memory_limit !== undefined || body.memory_request !== undefined || body.cpu_limit !== undefined) checkResources(next, refuse);
+		if (body.memory_limit !== undefined || body.memory_request !== undefined || body.cpu_limit !== undefined) checkResources(next, refuse, overrideBounds(opts.resourceBounds?.ceiling, opts.resourceBounds?.image));
 		// IMM-3230: null is a 422 on a patch only; a create reads it as none, as the server's does.
 		if (body.show_outputs !== undefined) next.show_outputs = cleanShowOutputs(body.show_outputs ?? (creating ? [] : null), refuse);
 		// IMM-3191: the fields of sub_workflow and for_each steps.
@@ -827,21 +830,31 @@ function cleanStepName(raw: string, rule: string, refuse: (d: string) => ApiErro
 }
 
 /**
- * IMM-3243: the server's checkResources with no install bounds (cleanResources, runtime.Resources.Check): each quantity
- * above zero, memory at most 8Gi, cpu at most 4, and the memory request no more than the memory limit (8Gi when unset).
+ * IMM-3243: the server's checkResources. First cleanResources (runtime.Resources.Check against the hard maximums): each
+ * quantity above zero, memory at most 8Gi, cpu at most 4, and the request no more than the limit (8Gi when unset). Then,
+ * when any field is set, each field at most `max` (overrideBounds) and the request no more than the step's limit or,
+ * with none, `max`'s memory limit.
  */
-function checkResources(s: WorkflowStep, refuse: (d: string) => ApiError): void {
+function checkResources(s: WorkflowStep, refuse: (d: string) => ApiError, max: ResourceLimits): void {
 	const bad = (why: string) => refuse(`the step's resources are invalid: ${why}`);
-	const quantity = (name: string, v: string, max: string) => {
+	const quantity = (name: string, v: string, hard: string) => {
 		const q = parseQuantity(v);
 		if (q === null) throw bad(`${name} "${v}" is not a Kubernetes quantity (for example 4Gi or 1500m)`);
 		if (q <= 0) throw bad(`${name} "${v}" must be more than zero`);
-		if (q > parseQuantity(max)!) throw bad(`${name} "${v}" is over the most a harness may have, ${max}`);
+		if (q > parseQuantity(hard)!) throw bad(`${name} "${v}" is over the most a harness may have, ${hard}`);
 		return q;
 	};
 	const limit = s.memory_limit ? quantity('memory limit', s.memory_limit, '8Gi') : parseQuantity('8Gi')!;
 	if (s.memory_request && quantity('memory request', s.memory_request, '8Gi') > limit) throw bad(`memory request "${s.memory_request}" is over the memory limit ${s.memory_limit || '8Gi'}`);
 	if (s.cpu_limit) quantity('cpu limit', s.cpu_limit, '4');
+	if (!s.memory_limit && !s.memory_request && !s.cpu_limit) return;
+	for (const [name, v, bound] of [['memory limit', s.memory_limit, max.memory_limit], ['memory request', s.memory_request, max.memory_request], ['cpu limit', s.cpu_limit, max.cpu_limit]] as const) {
+		if (v && parseQuantity(v)! > parseQuantity(bound)!) {
+			throw refuse(`the step's ${name} "${v}" is over the most a profile or step may ask for on this install, ${bound}. A global Admin can raise it in Settings > Images (Profile and step resource ceiling)`);
+		}
+	}
+	const own = s.memory_limit || max.memory_limit;
+	if (s.memory_request && parseQuantity(s.memory_request)! > parseQuantity(own)!) throw refuse(`the step's memory request "${s.memory_request}" is over the memory limit ${own}`);
 }
 
 /** IMM-3230: the server's cleanShowOutputs: not null, at most 10 trimmed paths, each steps.<step>.output or a field of it, none twice. */

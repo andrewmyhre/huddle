@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import StepCard from './StepCard.svelte';
 import panelSource from './StepSettings.svelte?raw';
 import cardSource from './StepCard.svelte?raw';
@@ -109,13 +109,35 @@ describe('StepSettings (IMM-3243)', () => {
 		expect(changed(onchange)).toMatchObject({ cpu_limit: '' });
 	});
 
-	it('holds a limit to the install’s ceiling when it is known', async () => {
-		const { onchange } = setup(plan, { ceiling: () => ({ memory_limit: '', memory_request: '', cpu_limit: '1' }) });
+	it('holds a limit to the install’s bounds when the ceiling is known, and says them', async () => {
+		const { onchange } = setup(plan, { ceiling: () => ({ memory_limit: '', memory_request: '', cpu_limit: '3' }) });
 		const panel = await open();
-		expect(within(panel).getByText(/Most the Admin allows here: 1 CPU/)).toBeTruthy();
-		await type(panel, 'CPU limit', '2');
-		expect(within(panel).getByTestId('settings-error').textContent).toMatch(/over the ceiling the Admin set, 1/);
+		expect(within(panel).getByText(/Most a step may ask for here: memory limit 2Gi, memory request 512Mi, 3 CPU/)).toBeTruthy();
+		await type(panel, 'CPU limit', '4');
+		expect(within(panel).getByTestId('settings-error').textContent).toMatch(/on this install, 3/);
 		expect(onchange).not.toHaveBeenCalled();
+	});
+
+	it('says the install’s limits apply, with the defaults, when the ceiling is not known', async () => {
+		setup();
+		const panel = await open();
+		expect(within(panel).getByText(/install’s limits apply: by default at most a 2Gi memory limit, a 512Mi memory request and 2 CPU/)).toBeTruthy();
+		expect(within(panel).queryByText(/8Gi/)).toBeNull();
+	});
+
+	it('links the limits to the rules note, and every field to a problem or the both-names warning', async () => {
+		setup({ ...plan, settings: { ...NO_SETTINGS, skill: 'review' } });
+		const panel = await open();
+		const note = within(panel).getByText(/Empty inherits from the profile/);
+		const cpu = within(panel).getByLabelText('CPU limit');
+		expect(cpu.getAttribute('aria-describedby')).toBe(note.id);
+		expect(within(panel).getByLabelText('Skill').hasAttribute('aria-describedby')).toBe(false);
+		await pick(panel, 'Profile', 'coder');
+		expect(within(panel).getByLabelText('Skill').getAttribute('aria-describedby')).toBe(within(panel).getByTestId('settings-both').id);
+		await type(panel, 'CPU limit', '9');
+		const err = within(panel).getByTestId('settings-error').id;
+		expect(cpu.getAttribute('aria-describedby')).toBe(`${note.id} ${err}`);
+		expect(within(panel).getByLabelText('Profile').getAttribute('aria-describedby')).toContain(err);
 	});
 
 	it('follows the step’s settings when they change outside (undo)', async () => {
@@ -135,6 +157,19 @@ describe('StepSettings (IMM-3243)', () => {
 		await fireEvent.keyDown(within(panel).getByLabelText('CPU limit'), { key: 'Escape' });
 		expect(screen.queryByTestId('step-settings')).toBeNull();
 		expect(onchange).not.toHaveBeenCalled();
+	});
+
+	it('gives focus back to the opener after Done and after Esc', async () => {
+		setup({ ...plan, settings: { ...NO_SETTINGS, skill: 'review' } });
+		const summary = screen.getByTestId('settings-summary');
+		await fireEvent.click(summary);
+		await fireEvent.click(within(screen.getByTestId('step-settings')).getByRole('button', { name: 'Done' }));
+		await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId('settings-summary')));
+		cleanup();
+		setup();
+		const panel = await open();
+		await fireEvent.keyDown(within(panel).getByLabelText('CPU limit'), { key: 'Escape' });
+		await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'More actions for Plan' })));
 	});
 
 	it('sums up the settings on the card, and the summary opens them', async () => {

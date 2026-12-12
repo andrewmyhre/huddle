@@ -46,7 +46,9 @@ describe('settings checks (IMM-3243)', () => {
 		expect(settingsProblem({ ...NO_SETTINGS, memory_limit: '9Gi' })).toBe('Memory limit “9Gi” is over the most allowed, 8Gi.');
 		expect(settingsProblem({ ...NO_SETTINGS, memory_limit: 'lots' })).toMatch(/is not a Kubernetes quantity/);
 		expect(settingsProblem({ ...NO_SETTINGS, memory_limit: '1Gi', memory_request: '2Gi' })).toMatch(/over the memory limit/);
-		expect(settingsProblem({ ...NO_SETTINGS, cpu_limit: '2' }, { memory_limit: '', memory_request: '', cpu_limit: '1' })).toMatch(/over the ceiling the Admin set, 1/);
+		// The server holds a field to the larger of its ceiling and the driver default (2 CPU).
+		expect(settingsProblem({ ...NO_SETTINGS, cpu_limit: '2' }, { memory_limit: '', memory_request: '', cpu_limit: '1' })).toBeNull();
+		expect(settingsProblem({ ...NO_SETTINGS, cpu_limit: '3' }, { memory_limit: '', memory_request: '', cpu_limit: '1' })).toMatch(/on this install, 2/);
 		// A skill beside a profile saves: the warning is not a problem.
 		expect(settingsProblem({ ...NO_SETTINGS, skill: 'review', profile: 'coder' })).toBeNull();
 		expect(SKILL_AND_PROFILE).toMatch(/fails when it runs/);
@@ -100,7 +102,8 @@ describe('loading and saving settings (IMM-3243)', () => {
 
 	it('saves round trip on the fake server, and the reload holds them', async () => {
 		const steps = ab();
-		const server = workflowStepsServer(steps, chain);
+		// Step a's 4Gi is over a bare install's 2Gi, so this install has a ceiling.
+		const server = workflowStepsServer(steps, chain, [], { resourceBounds: { ceiling: { memory_limit: '4Gi', memory_request: '', cpu_limit: '' } } });
 		const { flow, saved, ids } = loaded(steps);
 		const next = withSettings(withSettings(flow, 'a', { skill: '', profile: 'coder', cpu_limit: '' }), 'b', { memory_limit: '1Gi', memory_request: '512Mi' });
 		await applyPlan(opsOf(next, saved, ids), saved, ids, server.steps, server.links);
