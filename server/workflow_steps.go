@@ -125,6 +125,9 @@ var (
 	// errYieldTopLevel is yield on a step that is not in a for-each body
 	// (IMM-3222, ADR 0006 section 3.5): only a body step can yield.
 	errYieldTopLevel = errors.New("only a step inside a for-each body can yield")
+	// errBodyChanged is a replace_body whose expect_body is not the for-each's
+	// body as it is under the lock (IMM-3239): the caller read a stale body.
+	errBodyChanged = errors.New("the for_each's body changed since it was read")
 )
 
 // answerIn is one entry of a step's answers as the caller sends them: an entry
@@ -222,6 +225,17 @@ type changeStepIn struct {
 	// value to keep. With the parent the step has when the lock is held, a
 	// top-level step that would yield is errYieldTopLevel.
 	Yield bool
+	// ReplaceBody deletes the for-each's body steps (their nested bodies,
+	// answers and links cascade, as on delete) in the same transaction, before
+	// the rest of the change is checked and written (IMM-3239). With CallWorkflow
+	// set it turns a body into a call atomically: no state between the two
+	// lacks both. The caller sends it only for a for_each with a callee.
+	ReplaceBody bool
+	// ExpectBody are the direct body step ids the caller believes the for-each
+	// has (IMM-3239). With ReplaceBody, a body under the lock that is not this
+	// set is errBodyChanged and nothing is written, so a stale editor cannot
+	// delete a step someone else added.
+	ExpectBody []pgtype.UUID
 }
 
 // workflowStepStore is what the API reads and writes through. Every write of
@@ -547,6 +561,23 @@ func (s pgWorkflowStepStore) Update(ctx context.Context, in changeStepIn) (stepR
 		if cur == nil {
 			return errStepNotFound
 		}
+		if in.ReplaceBody {
+			// Body to call form in one transaction (IMM-3239): the body goes
+			// first, then the order and the rules are read again without it.
+			if err := checkExpectBody(all, in.ID, in.ExpectBody); err != nil {
+				return err
+			}
+			if all, err = dropBody(ctx, q, in.Organization, in.Workflow, all, in.ID); err != nil {
+				return err
+			}
+			ids = ids[:0]
+			for i := range all {
+				ids = append(ids, all[i].ID)
+				if all[i].ID == in.ID {
+					cur = &all[i]
+				}
+			}
+		}
 		if in.Position != nil {
 			order, err := moveOrder(ids, in.ID, *in.Position)
 			if err != nil {
@@ -606,6 +637,55 @@ func (s pgWorkflowStepStore) Update(ctx context.Context, in changeStepIn) (stepR
 		return err
 	})
 	return out, stepErr(err)
+}
+
+// checkExpectBody is errBodyChanged unless the direct body step ids of the
+// for-each id in all are exactly expect, in any order (IMM-3239). Nested steps
+// go with their parents, so only the direct body is compared.
+func checkExpectBody(all []stepRow, id pgtype.UUID, expect []pgtype.UUID) error {
+	want := map[pgtype.UUID]bool{}
+	for _, e := range expect {
+		want[e] = true
+	}
+	have := 0
+	for _, r := range all {
+		if r.ParentStepID != id {
+			continue
+		}
+		if !want[r.ID] {
+			return errBodyChanged
+		}
+		have++
+	}
+	if have != len(want) {
+		return errBodyChanged
+	}
+	return nil
+}
+
+// dropBody deletes the direct body steps of the for-each id, which takes their
+// nested bodies, answers and links with them by the foreign keys' cascade (as
+// Delete does), closes the gaps in the positions, and returns the workflow's
+// steps read again (IMM-3239). The caller holds the workflow's lock. A for-each
+// with no body is left as it is, so a retried PATCH is harmless.
+func dropBody(ctx context.Context, q *sqlc.Queries, org, workflow pgtype.UUID, all []stepRow, id pgtype.UUID) ([]stepRow, error) {
+	dropped := false
+	for _, r := range all {
+		if r.ParentStepID != id {
+			continue
+		}
+		if _, err := q.DeleteWorkflowStep(ctx, sqlc.DeleteWorkflowStepParams{ID: r.ID, WorkflowID: workflow, OrganizationID: org}); err != nil {
+			return nil, err
+		}
+		dropped = true
+	}
+	if !dropped {
+		return all, nil
+	}
+	if err := q.CompactWorkflowSteps(ctx, sqlc.CompactWorkflowStepsParams{WorkflowID: workflow, OrganizationID: org}); err != nil {
+		return nil, err
+	}
+	return readSteps(ctx, q, org, workflow)
 }
 
 // lockedStepVariables holds the variable rules (IMM-3233) for the step id
@@ -950,6 +1030,8 @@ type PatchWorkflowStepInput struct {
 		Position       Omittable[int]               `json:"position,omitempty" required:"false" doc:"Omit to keep. Moves the step to this place in the list (0 is first); the steps it passes shift by one. 422 if it is not one of the workflow's places."`
 		ParentStepID   OmittableNullable[string]    `json:"parent_step_id,omitempty" required:"false" format:"uuid" doc:"Omit to keep. Null moves the step to the top level; otherwise the for_each step whose body it moves into (IMM-3217). The rules of create apply, and 422 if the target is the step itself or in its own body. A move to another scope drops, in the same transaction, the step's links whose other end is now in another scope; its own body moves with it. 422 if the step is in a group whose other members are in another scope (send group_id null with the move)."`
 		Yield          Omittable[bool]              `json:"yield,omitempty" required:"false" doc:"Omit to keep. Not null. true marks the step yield (IMM-3222); 422 if the step is not in a for-each body, including a move to the top level in this patch that does not also send yield false."`
+		ReplaceBody    bool                         `json:"replace_body,omitempty" required:"false" doc:"Turn a for_each's body into a call in one transaction (IMM-3239). true deletes the for_each's body steps (their nested bodies, answers and links go with them, as on delete) and sets call_workflow_id, and whatever else the patch sends, under the workflow's lock; it fails or succeeds whole. 422 unless the step is a for_each and the patch sends a non-null call_workflow_id and expect_body. 409, with nothing changed, if the body under the lock is not expect_body. A for_each with no body is changed as without it, so a retry is safe. A position in the same patch is a place in the list without the body. Omitted or false keeps the rule that a for_each with body steps cannot call a workflow (422)."`
+		ExpectBody     []string                     `json:"expect_body,omitempty" required:"false" doc:"With replace_body, required: the ids of the for_each's direct body steps the caller means to delete, [] for none (IMM-3239). Under the workflow's lock, if the for_each's direct body steps are not exactly these (in any order), the patch is 409 and nothing changes, so an editor that loaded the workflow before someone else added a body step cannot delete it. Nested steps go with their parents and are not listed. Ignored without replace_body."`
 	}
 }
 
@@ -1019,6 +1101,8 @@ func (a *WorkflowStepAPI) storeErr(ctx context.Context, what string, err error) 
 		return huma.Error422UnprocessableEntity("a step cannot be moved into itself or into a step of its own body")
 	case errors.Is(err, errBodyAndCall):
 		return huma.Error422UnprocessableEntity("this for_each has body steps, so it cannot call a workflow: a for_each has either a called workflow or a body, not both")
+	case errors.Is(err, errBodyChanged):
+		return huma.Error409Conflict("the for_each's body changed since you loaded it (another step was added to it or removed from it): nothing was changed; reload the workflow and try again")
 	case errors.Is(err, errYieldTopLevel):
 		return huma.Error422UnprocessableEntity("only a step inside a for-each body can yield: send parent_step_id, or yield false")
 	case errors.Is(err, errGroupScope):
@@ -1428,6 +1512,27 @@ func (a *WorkflowStepAPI) Patch(ctx context.Context, in *PatchWorkflowStepInput)
 		stepKindFields: stepKindFields{CallWorkflow: cur.CallWorkflowID, InputMap: inputMapOf(cur.InputMap), ListPath: cur.ListPath, Concurrency: int(cur.Concurrency), JoinRule: joinRuleOf(cur.JoinRule), OutputFields: outputFieldsOf(cur.OutputFields), ShowOutputs: showOutputsOf(cur.ShowOutputs)}}
 	if in.Body.Kind.Sent && in.Body.Kind.Value != cur.Kind {
 		return nil, huma.Error422UnprocessableEntity("a step's kind cannot change (it is " + cur.Kind + "): delete the step and add a new one")
+	}
+	// Body to call form in one write (IMM-3239): the store drops the body
+	// under the lock before it sets the callee.
+	if in.Body.ReplaceBody {
+		if cur.Kind != kindForEach {
+			return nil, huma.Error422UnprocessableEntity("replace_body is for a for_each step: only a for_each has a body")
+		}
+		if !in.Body.CallWorkflowID.Sent || in.Body.CallWorkflowID.Null {
+			return nil, huma.Error422UnprocessableEntity("replace_body needs call_workflow_id: it replaces the for_each's body with a call")
+		}
+		if in.Body.ExpectBody == nil {
+			return nil, huma.Error422UnprocessableEntity("replace_body needs expect_body: the ids of the for_each's body steps you mean to delete ([] for none)")
+		}
+		for _, raw := range in.Body.ExpectBody {
+			u, err := parseUUID(raw)
+			if err != nil || !u.Valid {
+				return nil, huma.Error422UnprocessableEntity("expect_body must be a list of step ids")
+			}
+			c.ExpectBody = append(c.ExpectBody, u)
+		}
+		c.ReplaceBody = true
 	}
 	if in.Body.Name.Sent {
 		if c.Name, err = cleanStepName(in.Body.Name.Value); err != nil {

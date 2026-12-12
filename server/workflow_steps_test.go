@@ -159,11 +159,29 @@ func (m *memStepStore) answers(step pgtype.UUID, have []sqlc.WorkflowStepAnswer,
 	return out
 }
 
-func (m *memStepStore) Update(_ context.Context, in changeStepIn) (stepRow, error) {
+func (m *memStepStore) Update(_ context.Context, in changeStepIn) (out stepRow, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := m.fail["Update"]; err != nil {
 		return stepRow{}, err
+	}
+	if in.ReplaceBody && m.flows[in.Workflow] == in.Organization {
+		if err := checkExpectBody(m.sorted(in.Workflow), in.ID, in.ExpectBody); err != nil {
+			return stepRow{}, err
+		}
+		// The body goes first, as dropBody does in the transaction, and comes
+		// back if the change is refused (IMM-3239).
+		rows, links := append([]stepRow(nil), m.rows...), append([]sqlc.WorkflowStepLink(nil), m.links...)
+		defer func() {
+			if err != nil {
+				m.rows, m.links = rows, links
+			}
+		}()
+		for _, r := range m.sorted(in.Workflow) {
+			if r.ParentStepID == in.ID {
+				m.remove(in.Workflow, r.ID)
+			}
+		}
 	}
 	for i, s := range m.rows {
 		if s.ID != in.ID || s.WorkflowID != in.Workflow || m.flows[s.WorkflowID] != in.Organization {
@@ -291,43 +309,49 @@ func (m *memStepStore) Delete(_ context.Context, org, wf, id pgtype.UUID, actor 
 	}
 	for _, s := range m.rows {
 		if s.ID == id && s.WorkflowID == wf && m.flows[wf] == org {
-			// The body goes with its for-each, as the foreign key cascades
-			// (IMM-3217), and so do the links of every removed step.
-			gone := map[pgtype.UUID]bool{id: true}
-			for grew := true; grew; {
-				grew = false
-				for _, r := range m.rows {
-					if r.WorkflowID == wf && r.ParentStepID.Valid && gone[r.ParentStepID] && !gone[r.ID] {
-						gone[r.ID], grew = true, true
-					}
-				}
-			}
-			kept := m.rows[:0:0]
-			for _, r := range m.rows {
-				if !gone[r.ID] {
-					kept = append(kept, r)
-				}
-			}
-			m.rows = kept
-			links := m.links[:0:0]
-			for _, l := range m.links {
-				if !gone[l.FromStepID] && !(l.ToStepID.Valid && gone[l.ToStepID]) {
-					links = append(links, l)
-				}
-			}
-			m.links = links
-			for pos, r := range m.sorted(wf) {
-				for j := range m.rows {
-					if m.rows[j].ID == r.ID {
-						m.rows[j].Position = int32(pos)
-					}
-				}
-			}
+			m.remove(wf, id)
 			m.touched[wf] = actor
 			return nil
 		}
 	}
 	return errStepNotFound
+}
+
+// remove deletes the step with its body and their links and closes the gaps
+// in the positions. The caller holds mu.
+func (m *memStepStore) remove(wf, id pgtype.UUID) {
+	// The body goes with its for-each, as the foreign key cascades
+	// (IMM-3217), and so do the links of every removed step.
+	gone := map[pgtype.UUID]bool{id: true}
+	for grew := true; grew; {
+		grew = false
+		for _, r := range m.rows {
+			if r.WorkflowID == wf && r.ParentStepID.Valid && gone[r.ParentStepID] && !gone[r.ID] {
+				gone[r.ID], grew = true, true
+			}
+		}
+	}
+	kept := m.rows[:0:0]
+	for _, r := range m.rows {
+		if !gone[r.ID] {
+			kept = append(kept, r)
+		}
+	}
+	m.rows = kept
+	links := m.links[:0:0]
+	for _, l := range m.links {
+		if !gone[l.FromStepID] && !(l.ToStepID.Valid && gone[l.ToStepID]) {
+			links = append(links, l)
+		}
+	}
+	m.links = links
+	for pos, r := range m.sorted(wf) {
+		for j := range m.rows {
+			if m.rows[j].ID == r.ID {
+				m.rows[j].Position = int32(pos)
+			}
+		}
+	}
 }
 
 type stepRig struct {
