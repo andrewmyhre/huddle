@@ -1021,7 +1021,7 @@ export function thenChoices(flow: Flow, stepId: string): ThenChoice[] {
 	const at = rows.findIndex((r) => r.steps.some((s) => s.id === stepId));
 	const out: ThenChoice[] = [
 		{ value: 'next', label: 'Next', then: 'next' },
-		{ value: 'end', label: 'End', then: 'end' }
+		{ value: 'end', label: scope === null ? 'End' : 'Item done', then: 'end' }
 	];
 	rows.forEach((r, i) => {
 		const id = rowEntry(r);

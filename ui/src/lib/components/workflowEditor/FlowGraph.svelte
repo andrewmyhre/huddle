@@ -1004,7 +1004,12 @@
 	<!-- IMM-3251: where the scope's run (in a body, the item) ends, drawn like Start; outputs that end connect to it. -->
 	{@const key = connectKey({ end: scope })}
 	<li class="end-item" class:no-entry={!!after && !fallsThrough(after)} data-testid="flow-end" data-scope-box={scope ?? ''} style:--room-above={readonly ? roomAbove(after?.id) : undefined}>
-		<div class="start end" data-end={scope ?? ''} class:branch-target={branchView.hover === key} data-connect={connectState(key)} data-taken={endTaken(scope) ? '' : undefined}>End</div>
+		{#if scope === null}
+			<div class="start end" data-end="" class:branch-target={branchView.hover === key} data-connect={connectState(key)} data-taken={endTaken(scope) ? '' : undefined}>End</div>
+		{:else}
+			<!-- IMM-3276: a body's end is the for-each's exit, a pip on the frame's bottom edge, on the line that goes on below. -->
+			<div class="start end exit" role="img" aria-label="Item done: on to the next item, then after the loop" title="Item done: on to the next item, then after the loop" data-end={scope} class:branch-target={branchView.hover === key} data-connect={connectState(key)} data-taken={endTaken(scope) ? '' : undefined}></div>
+		{/if}
 	</li>
 {/snippet}
 
@@ -2217,6 +2222,17 @@
 	/* IMM-3251: End, drawn like Start in a quieter tone. */
 	.start.end {
 		--wf-start: var(--wf-end, var(--ink-dim));
+	}
+
+	/* IMM-3276: a for-each's exit: a small pip, half over the frame's bottom edge, where the flow goes on below the loop. */
+	.start.end.exit {
+		min-width: 0;
+		width: 0.875rem;
+		height: 0.875rem;
+		padding: 0;
+		border-radius: 50%;
+		background: var(--page);
+		transform: translateY(calc(var(--group-pad) + 0.75rem + 1.5px));
 	}
 
 	/* IMM-3251 (run mode): the latest run ended here. */
