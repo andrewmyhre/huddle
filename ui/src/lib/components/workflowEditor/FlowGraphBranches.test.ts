@@ -208,7 +208,7 @@ describe('the output node (IMM-3250)', () => {
 		};
 		render(OutputNode, { name: 'Output Y', value: 'end', choices: thenChoices(f, 'y'), onthen: vi.fn() });
 		await fireEvent.click(screen.getByTestId('output-node'));
-		expect(items().map((i) => i.textContent)).toEqual(['Next', 'End', 'Back to X', 'Back to Y']);
+		expect(items().map((i) => i.textContent)).toEqual(['Next', 'Item done', 'Back to X', 'Back to Y']);
 	});
 });
 
