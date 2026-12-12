@@ -141,12 +141,6 @@ type DocStep struct {
 	Next *Targets `yaml:"next,omitempty"`
 }
 
-// maxDocBodyDepth is how deep bodies may nest in a file (IMM-3223): the
-// ADR 0006 depth cap (section 3.8, deep_body), a top-level for-each's body
-// being depth 1. Each body is a child run per item and spends one of the
-// maxRunDepth levels, so the file refuses what the graph check warns about.
-const maxDocBodyDepth = 4
-
 // DocOutputField is one declared output field of a prompt step
 // (OutputField); an object_list field holds the fields of its objects.
 type DocOutputField struct {
@@ -689,7 +683,7 @@ type docScopes struct {
 
 // index records the keys and names of list, the steps of one scope at path,
 // and of the bodies under it, refusing a key or name used twice and a body
-// nested deeper than maxDocBodyDepth. depth is the list's: 0 for the top level.
+// nested deeper than maxBodyDepth. depth is the list's: 0 for the top level.
 func (sc *docScopes) index(list []DocStep, path, scope string, depth int, p *problems) {
 	for i := range list {
 		s, at := &list[i], fmt.Sprintf("%s[%d]", path, i)
@@ -713,8 +707,8 @@ func (sc *docScopes) index(list []DocStep, path, scope string, depth int, p *pro
 		if len(s.Steps) == 0 {
 			continue
 		}
-		if depth+1 > maxDocBodyDepth {
-			p.add(at+".steps", fmt.Sprintf("bodies nest at most %d deep", maxDocBodyDepth))
+		if depth+1 > maxBodyDepth {
+			p.add(at+".steps", fmt.Sprintf("bodies nest at most %d deep", maxBodyDepth))
 			continue
 		}
 		sc.index(s.Steps, at+".steps", s.Key, depth+1, p)
@@ -763,7 +757,7 @@ func (sc *docScopes) check(list []DocStep, path, scope string, depth int, groups
 		case s.Workflow != "" || len(s.Inputs) > 0:
 			p.add(at+".steps", "a for_each has either workflow and inputs (it calls a workflow per item) or steps (a body), not both")
 		}
-		if depth+1 <= maxDocBodyDepth {
+		if depth+1 <= maxBodyDepth {
 			sc.check(s.Steps, at+".steps", s.Key, depth+1, groups, p)
 		}
 	}

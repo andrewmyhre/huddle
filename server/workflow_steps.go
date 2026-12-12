@@ -122,6 +122,9 @@ var (
 	errParentCycle      = errors.New("a step cannot be moved into its own body")
 	errBodyAndCall      = errors.New("a for_each with body steps cannot call a workflow")
 	errGroupScope       = errors.New("a group's members must share a scope")
+	// errBodyTooDeep is a write that would nest bodies deeper than
+	// maxBodyDepth (IMM-3240): the editor and the importer refuse the same.
+	errBodyTooDeep = errors.New("for-each bodies nest at most 4 deep")
 	// errYieldTopLevel is yield on a step that is not in a for-each body
 	// (IMM-3222, ADR 0006 section 3.5): only a body step can yield.
 	errYieldTopLevel = errors.New("only a step inside a for-each body can yield")
@@ -396,6 +399,13 @@ func moveOrder(ids []pgtype.UUID, id pgtype.UUID, to int) ([]pgtype.UUID, error)
 // steps calls no workflow; and the other members of the step's group are in its
 // scope. A workflow with no body steps passes every rule as before. A step that
 // yields must be in a body (IMM-3222), whatever its kind.
+//
+// Bodies nest at most maxBodyDepth deep (IMM-3240), as the editor and the
+// importer hold, so every saved workflow exports to a file that imports: a
+// write that puts the step, or the deepest step of its own body, deeper than
+// that is refused. A row saved before the cap that is already deeper can still
+// be changed, as long as the write does not make it deeper (deep_body warns
+// about it).
 func checkStepScope(all []stepRow, id pgtype.UUID, kind string, callee, parent, group pgtype.UUID, yield bool) error {
 	if yield && !parent.Valid {
 		return errYieldTopLevel
@@ -430,6 +440,15 @@ func checkStepScope(all []stepRow, id pgtype.UUID, kind string, callee, parent, 
 			}
 			at = r.ParentStepID
 		}
+		if d := bodyDepth(by, parent) + 1 + bodyHeight(all, id); d > maxBodyDepth {
+			cur := 0
+			if r := by[id]; r != nil && r.ParentStepID.Valid {
+				cur = bodyDepth(by, r.ParentStepID) + 1 + bodyHeight(all, id)
+			}
+			if d > cur {
+				return errBodyTooDeep
+			}
+		}
 	}
 	if kind == kindForEach && callee.Valid {
 		for _, r := range all {
@@ -446,6 +465,43 @@ func checkStepScope(all []stepRow, id pgtype.UUID, kind string, callee, parent, 
 		}
 	}
 	return nil
+}
+
+// bodyDepth is how many for-each bodies hold the step id (IMM-3240): 0 for a
+// top-level step. A parent cycle, which the store refuses, stops the walk.
+func bodyDepth(by map[pgtype.UUID]*stepRow, id pgtype.UUID) int {
+	d := 0
+	seen := map[pgtype.UUID]bool{}
+	for r := by[id]; r != nil && r.ParentStepID.Valid && !seen[r.ID]; r = by[r.ParentStepID] {
+		seen[r.ID] = true
+		d++
+	}
+	return d
+}
+
+// bodyHeight is how many bodies deep the steps under id go (IMM-3240): 0 for
+// a step with no body steps.
+func bodyHeight(all []stepRow, id pgtype.UUID) int {
+	kids := map[pgtype.UUID][]pgtype.UUID{}
+	for _, r := range all {
+		if r.ParentStepID.Valid {
+			kids[r.ParentStepID] = append(kids[r.ParentStepID], r.ID)
+		}
+	}
+	seen := map[pgtype.UUID]bool{}
+	var height func(pgtype.UUID) int
+	height = func(at pgtype.UUID) int {
+		if seen[at] {
+			return 0
+		}
+		seen[at] = true
+		h := 0
+		for _, k := range kids[at] {
+			h = max(h, 1+height(k))
+		}
+		return h
+	}
+	return height(id)
 }
 
 func (s pgWorkflowStepStore) Create(ctx context.Context, in createStepIn) (stepRow, error) {
@@ -999,7 +1055,7 @@ type CreateWorkflowStepInput struct {
 		JoinRule       string            `json:"join_rule,omitempty" required:"false" doc:"join only (422 on the other kinds, unless all_succeed): all_succeed, all_finish or first (IMM-3193); 422 for another value. Omitted is all_succeed."`
 		OutputFields   []OutputField     `json:"output_fields,omitempty" required:"false" doc:"Prompt and approval steps only (422 on the other kinds): the structured output the step declares, or the values a person fills in at the gate, at most 20 fields; see the field's own rules. A gate may not declare a field named comment (its output has one already). Omitted is none, which keeps the free output."`
 		ShowOutputs    []string          `json:"show_outputs,omitempty" required:"false" doc:"Approval steps only (422 on the other kinds): at most 10 bare paths to earlier outputs, steps.<step>.output or one field of it, or a variable's name (IMM-3233), shown beside the message."`
-		ParentStepID   string            `json:"parent_step_id,omitempty" required:"false" format:"uuid" doc:"The for_each step whose inline body the step joins (IMM-3217, ADR 0006). Omitted is top level. 422 if it is not a step of this workflow, not a for_each, or a for_each that calls a workflow (call_workflow_id set). The step goes last in the workflow's order, like any new step."`
+		ParentStepID   string            `json:"parent_step_id,omitempty" required:"false" format:"uuid" doc:"The for_each step whose inline body the step joins (IMM-3217, ADR 0006). Omitted is top level. 422 if it is not a step of this workflow, not a for_each, or a for_each that calls a workflow (call_workflow_id set), and 422 if the step would be nested more than 4 bodies deep (IMM-3240). The step goes last in the workflow's order, like any new step."`
 		Yield          bool              `json:"yield,omitempty" required:"false" doc:"Mark the step yield (IMM-3222): each finished execution appends an entry to its for_each's yields. Any kind may yield. 422 without parent_step_id: only a step inside a for-each body can yield. Omitted is false."`
 	}
 }
@@ -1028,7 +1084,7 @@ type PatchWorkflowStepInput struct {
 		ShowOutputs    Omittable[[]string]          `json:"show_outputs,omitempty" required:"false" doc:"Omit to keep. Not null; the whole new list. Approval steps only. Otherwise as on create."`
 		GroupID        OmittableNullable[string]    `json:"group_id,omitempty" required:"false" format:"uuid" doc:"Omit to keep. Null puts the step in no group; otherwise the id of a group of this workflow (422 if it is not one). Groups are visual only (IMM-3170)."`
 		Position       Omittable[int]               `json:"position,omitempty" required:"false" doc:"Omit to keep. Moves the step to this place in the list (0 is first); the steps it passes shift by one. 422 if it is not one of the workflow's places."`
-		ParentStepID   OmittableNullable[string]    `json:"parent_step_id,omitempty" required:"false" format:"uuid" doc:"Omit to keep. Null moves the step to the top level; otherwise the for_each step whose body it moves into (IMM-3217). The rules of create apply, and 422 if the target is the step itself or in its own body. A move to another scope drops, in the same transaction, the step's links whose other end is now in another scope; its own body moves with it. 422 if the step is in a group whose other members are in another scope (send group_id null with the move)."`
+		ParentStepID   OmittableNullable[string]    `json:"parent_step_id,omitempty" required:"false" format:"uuid" doc:"Omit to keep. Null moves the step to the top level; otherwise the for_each step whose body it moves into (IMM-3217). The rules of create apply, and 422 if the target is the step itself or in its own body. A move to another scope drops, in the same transaction, the step's links whose other end is now in another scope; its own body moves with it, and counts toward the depth cap of 4 (IMM-3240). 422 if the step is in a group whose other members are in another scope (send group_id null with the move)."`
 		Yield          Omittable[bool]              `json:"yield,omitempty" required:"false" doc:"Omit to keep. Not null. true marks the step yield (IMM-3222); 422 if the step is not in a for-each body, including a move to the top level in this patch that does not also send yield false."`
 		ReplaceBody    bool                         `json:"replace_body,omitempty" required:"false" doc:"Turn a for_each's body into a call in one transaction (IMM-3239). true deletes the for_each's body steps (their nested bodies, answers and links go with them, as on delete) and sets call_workflow_id, and whatever else the patch sends, under the workflow's lock; it fails or succeeds whole. 422 unless the step is a for_each and the patch sends a non-null call_workflow_id and expect_body. 409, with nothing changed, if the body under the lock is not expect_body. A for_each with no body is changed as without it, so a retry is safe. A position in the same patch is a place in the list without the body. Omitted or false keeps the rule that a for_each with body steps cannot call a workflow (422)."`
 		ExpectBody     []string                     `json:"expect_body,omitempty" required:"false" doc:"With replace_body, required: the ids of the for_each's direct body steps the caller means to delete, [] for none (IMM-3239). Under the workflow's lock, if the for_each's direct body steps are not exactly these (in any order), the patch is 409 and nothing changes, so an editor that loaded the workflow before someone else added a body step cannot delete it. Nested steps go with their parents and are not listed. Ignored without replace_body."`
@@ -1105,6 +1161,8 @@ func (a *WorkflowStepAPI) storeErr(ctx context.Context, what string, err error) 
 		return huma.Error409Conflict("the for_each's body changed since you loaded it (another step was added to it or removed from it): nothing was changed; reload the workflow and try again")
 	case errors.Is(err, errYieldTopLevel):
 		return huma.Error422UnprocessableEntity("only a step inside a for-each body can yield: send parent_step_id, or yield false")
+	case errors.Is(err, errBodyTooDeep):
+		return huma.Error422UnprocessableEntity("for-each bodies nest at most 4 deep: each body item is a child run, and a run tree has 5 depth levels; put this step in a shallower body, or have the for-each call a workflow")
 	case errors.Is(err, errGroupScope):
 		return huma.Error422UnprocessableEntity("a group's members must be in one scope (the top level or one for_each body): move the step out of its group, or the group's other steps with it")
 	case errors.Is(err, errStepNotFound):

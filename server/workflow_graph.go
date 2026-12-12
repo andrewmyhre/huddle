@@ -311,9 +311,11 @@ func scopeWarnings(steps []graphStep, links []graphLink, where string) (flow, jo
 	return flow, joinWarnings(steps, edges, splits, start, startSplit)
 }
 
-// maxBodyDepth is how deep for-each bodies may nest before deep_body warns
-// (IMM-3218, ADR 0006 section 3.8): each body item is a child run, and a run
-// tree has 5 call-depth levels.
+// maxBodyDepth is how deep for-each bodies may nest (IMM-3218, ADR 0006
+// section 3.8), a top-level for-each's body being depth 1: each body item is a
+// child run, and a run tree has 5 call-depth levels. The API refuses a write
+// past it (checkStepScope, IMM-3240) and so does the importer; deep_body warns
+// about a row saved before the API held the cap.
 const maxBodyDepth = 4
 
 // graphScopes is the scope structure of a workflow's steps (IMM-3218): which
