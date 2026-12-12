@@ -126,11 +126,27 @@ type DocStep struct {
 	Concurrency *int   `yaml:"concurrency,omitempty"`
 	// JoinRule is a join's fan-in rule (IMM-3193): all_finish or first; absent
 	// is all_succeed.
-	JoinRule string      `yaml:"join_rule,omitempty"`
-	Answers  []DocAnswer `yaml:"answers,omitempty"`
+	JoinRule string `yaml:"join_rule,omitempty"`
+	// Yield marks a body step whose finished executions append to the
+	// for-each's yields (ADR 0006 section 3.5). The server has no yield field
+	// yet (IMM-3222), so the import refuses `yield: true` rather than drop it
+	// (IMM-3223), and the export never writes it.
+	Yield   bool        `yaml:"yield,omitempty"`
+	Answers []DocAnswer `yaml:"answers,omitempty"`
+	// Steps is a for_each's inline body (IMM-3223, ADR 0006 section 3.7): a
+	// nested list in the same format, run once per item. A for_each has either
+	// Workflow and Inputs (the call form) or Steps. Keys are unique across the
+	// file; a `next` in the body names keys of the body's own list only.
+	Steps []DocStep `yaml:"steps,omitempty"`
 	// Next is the link of the implicit Any output.
 	Next *Targets `yaml:"next,omitempty"`
 }
+
+// maxDocBodyDepth is how deep bodies may nest in a file (IMM-3223): the
+// ADR 0006 depth cap (section 3.8, deep_body), a top-level for-each's body
+// being depth 1. Each body is a child run per item, and runs nest at most
+// maxRunDepth deep, so a deeper body could not run.
+const maxDocBodyDepth = 4
 
 // DocOutputField is one declared output field of a prompt step
 // (OutputField); an object_list field holds the fields of its objects.
@@ -261,6 +277,13 @@ var docKey = regexp.MustCompile(`^[a-z0-9_]+$`)
 // exports by name. groups are the workflow's step groups, in the store's order
 // (created, then id). Keys come from the step names (slugs, made unique with a
 // numeric suffix) and from the answer labels.
+//
+// A for-each's body steps (parent_step_id, IMM-3217) export nested under it
+// as its `steps` (IMM-3223). Each scope lists its steps in the store's order
+// (position, then id), and keys are handed out depth first in the order the
+// file lists the steps, so an import, which writes the steps in that order,
+// exports the same file again. A link whose ends are in different scopes, an
+// older row the API now refuses, is left out as the import would refuse it.
 func ExportWorkflowYAML(w sqlc.Workflow, steps []stepRow, links []sqlc.WorkflowStepLink, callee map[pgtype.UUID]string, groups []sqlc.WorkflowStepGroup) ([]byte, error) {
 	names := map[pgtype.UUID]string{w.ID: w.Name}
 	for id, n := range callee {
@@ -275,8 +298,40 @@ func ExportWorkflowYAML(w sqlc.Workflow, steps []stepRow, links []sqlc.WorkflowS
 	// missing_output_source advice), would be refused on import: leave it out.
 	// A source in a called workflow's output cannot be judged here (the export
 	// does not know what the callee declares), so it is kept.
-	gsteps := make([]graphStep, 0, len(steps))
+	// The scopes (IMM-3223): the top level and each body, in the store's order.
+	// A step whose parent is not among the steps is top level.
+	have := make(map[pgtype.UUID]bool, len(steps))
 	for _, s := range steps {
+		have[s.ID] = true
+	}
+	scope := make(map[pgtype.UUID]pgtype.UUID, len(steps))
+	children := map[pgtype.UUID][]int{}
+	for i, s := range steps {
+		var p pgtype.UUID
+		if s.ParentStepID.Valid && have[s.ParentStepID] {
+			p = s.ParentStepID
+		}
+		scope[s.ID] = p
+		children[p] = append(children[p], i)
+	}
+	// order is the steps depth first, as the file lists them. Only the steps
+	// reachable from the top level are in it, so a parent cycle (which the
+	// store refuses) cannot loop.
+	var order []int
+	var visit func(parent pgtype.UUID)
+	visit = func(parent pgtype.UUID) {
+		for _, i := range children[parent] {
+			order = append(order, i)
+			visit(steps[i].ID)
+		}
+	}
+	visit(pgtype.UUID{})
+
+	// An output names a top-level step: body steps are invisible outside their
+	// body (ADR 0006 section 3.4), and the import checks against the top level.
+	gsteps := make([]graphStep, 0, len(steps))
+	for _, i := range children[pgtype.UUID{}] {
+		s := steps[i]
 		gsteps = append(gsteps, graphStep{Name: s.Name, Kind: s.Kind, OutputFields: graphFields(s.Kind, outputFieldsOf(s.OutputFields))})
 	}
 	for _, o := range outputsOf(w.Outputs) {
@@ -301,8 +356,8 @@ func ExportWorkflowYAML(w sqlc.Workflow, steps []stepRow, links []sqlc.WorkflowS
 
 	keys := map[pgtype.UUID]string{}
 	used := map[string]bool{}
-	for _, s := range steps {
-		keys[s.ID] = uniqueKey(stepSlugOf(s.Name), "step", maxStepName, used)
+	for _, i := range order {
+		keys[steps[i].ID] = uniqueKey(stepSlugOf(steps[i].Name), "step", maxStepName, used)
 	}
 	// out[from][answer] are the targets in link order; the Any output is the
 	// invalid answer id.
@@ -312,9 +367,11 @@ func ExportWorkflowYAML(w sqlc.Workflow, steps []stepRow, links []sqlc.WorkflowS
 		o := output{l.FromStepID, l.AnswerID}
 		to := ""
 		if l.ToStepID.Valid {
-			// A target that is not among the steps cannot be named: skip the link.
+			// A target that is not among the steps cannot be named, and one in
+			// another scope than the from step may not be (IMM-3223): skip the
+			// link.
 			k, ok := keys[l.ToStepID]
-			if !ok {
+			if !ok || scope[l.ToStepID] != scope[l.FromStepID] {
 				continue
 			}
 			to = k
@@ -329,7 +386,8 @@ func ExportWorkflowYAML(w sqlc.Workflow, steps []stepRow, links []sqlc.WorkflowS
 		}
 	}
 
-	for _, s := range steps {
+	var scopeSteps func(parent pgtype.UUID) []DocStep
+	stepDoc := func(s stepRow) DocStep {
 		d := DocStep{Key: keys[s.ID], Name: s.Name, Prompt: s.Prompt, Skill: s.SkillName, Profile: s.ProfileName}
 		if s.Kind != "" && s.Kind != kindPrompt {
 			d.Kind = s.Kind
@@ -374,8 +432,17 @@ func ExportWorkflowYAML(w sqlc.Workflow, steps []stepRow, links []sqlc.WorkflowS
 			})
 		}
 		d.Next = out[output{s.ID, pgtype.UUID{}}]
-		doc.Steps = append(doc.Steps, d)
+		d.Steps = scopeSteps(s.ID)
+		return d
 	}
+	scopeSteps = func(parent pgtype.UUID) []DocStep {
+		var list []DocStep
+		for _, i := range children[parent] {
+			list = append(list, stepDoc(steps[i]))
+		}
+		return list
+	}
+	doc.Steps = scopeSteps(pgtype.UUID{})
 	return marshalDoc(doc)
 }
 
@@ -406,15 +473,7 @@ func uniqueKey(slug, fallback string, max int, used map[string]bool) string {
 func marshalDoc(doc WorkflowDoc) ([]byte, error) {
 	// Leave out what a reader may omit: a prompt kind, a concurrency of 1 and
 	// the default group colour.
-	doc.Steps = append([]DocStep(nil), doc.Steps...)
-	for i := range doc.Steps {
-		if doc.Steps[i].Kind == kindPrompt {
-			doc.Steps[i].Kind = ""
-		}
-		if c := doc.Steps[i].Concurrency; c != nil && *c == 1 {
-			doc.Steps[i].Concurrency = nil
-		}
-	}
+	doc.Steps = omitDefaults(doc.Steps)
 	doc.Groups = append([]DocGroup(nil), doc.Groups...)
 	for i := range doc.Groups {
 		if doc.Groups[i].Color == defaultGroupColor {
@@ -431,6 +490,25 @@ func marshalDoc(doc WorkflowDoc) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// omitDefaults copies steps without a prompt kind and a concurrency of 1, in
+// bodies too (IMM-3223).
+func omitDefaults(steps []DocStep) []DocStep {
+	if steps == nil {
+		return nil
+	}
+	steps = append([]DocStep(nil), steps...)
+	for i := range steps {
+		if steps[i].Kind == kindPrompt {
+			steps[i].Kind = ""
+		}
+		if c := steps[i].Concurrency; c != nil && *c == 1 {
+			steps[i].Concurrency = nil
+		}
+		steps[i].Steps = omitDefaults(steps[i].Steps)
+	}
+	return steps
 }
 
 // ---- import ----
@@ -580,35 +658,110 @@ func validateDoc(d *WorkflowDoc) []Problem {
 	validateDocInputs(d, &p)
 	groups := validateDocGroups(d, &p)
 
-	keys := map[string]int{}
-	names := map[string]int{}
-	for i := range d.Steps {
-		s, at := &d.Steps[i], fmt.Sprintf("steps[%d]", i)
+	// Keys and names are unique across the file, bodies included (IMM-3223):
+	// a step's name is unique in its workflow whatever its scope.
+	sc := &docScopes{keys: map[string]docPlace{}, names: map[string]string{}, groups: map[string]docPlace{}}
+	sc.index(d.Steps, "steps", "", 0, &p)
+	sc.check(d.Steps, "steps", "", 0, groups, &p)
+	// The outputs are checked against the steps, so after them. A source in a
+	// called workflow waits for the importer (callees nil).
+	checkDocOutputs(d, nil, &p)
+	return p.list
+}
+
+// docPlace is where a key is in a file: its path and its scope, the key of
+// the for-each whose body holds it ("" for the top level).
+type docPlace struct{ path, scope string }
+
+// docScopes holds a file's keys across its scopes (IMM-3223).
+type docScopes struct {
+	// keys and names (lower case) are every step's, by key and name.
+	keys  map[string]docPlace
+	names map[string]string
+	// groups is the first member seen of each group, for the scope rule.
+	groups map[string]docPlace
+}
+
+// index records the keys and names of list, the steps of one scope at path,
+// and of the bodies under it, refusing a key or name used twice and a body
+// nested deeper than maxDocBodyDepth. depth is the list's: 0 for the top level.
+func (sc *docScopes) index(list []DocStep, path, scope string, depth int, p *problems) {
+	for i := range list {
+		s, at := &list[i], fmt.Sprintf("%s[%d]", path, i)
 		switch {
 		case s.Key == "":
 			p.add(at+".key", "key is required")
 		case len(s.Key) > maxStepName || !docKey.MatchString(s.Key):
 			p.add(at+".key", "key must be lowercase letters, digits and underscores, at most 100 characters")
 		default:
-			if j, dup := keys[s.Key]; dup {
-				p.add(at+".key", fmt.Sprintf("key %s is also the key of steps[%d]", quote(s.Key), j))
+			if prev, dup := sc.keys[s.Key]; dup {
+				p.add(at+".key", fmt.Sprintf("key %s is also the key of %s", quote(s.Key), prev.path))
 			}
-			keys[s.Key] = i
+			sc.keys[s.Key] = docPlace{at, scope}
 		}
 		if name, err := cleanStepName(s.Name); err == nil {
-			if j, dup := names[strings.ToLower(name)]; dup {
-				p.add(at+".name", fmt.Sprintf("name %s is also the name of steps[%d] (names are compared ignoring case)", quote(name), j))
+			if prev, dup := sc.names[strings.ToLower(name)]; dup {
+				p.add(at+".name", fmt.Sprintf("name %s is also the name of %s (names are compared ignoring case)", quote(name), prev))
 			}
-			names[strings.ToLower(name)] = i
+			sc.names[strings.ToLower(name)] = at
+		}
+		if len(s.Steps) == 0 {
+			continue
+		}
+		if depth+1 > maxDocBodyDepth {
+			p.add(at+".steps", fmt.Sprintf("bodies nest at most %d deep", maxDocBodyDepth))
+			continue
+		}
+		sc.index(s.Steps, at+".steps", s.Key, depth+1, p)
+	}
+}
+
+// elsewhere is the path of the step with key k when the file has one, for
+// a `next` that names a step of another scope.
+func (sc *docScopes) elsewhere(k string) (string, bool) {
+	at, ok := sc.keys[k]
+	return at.path, ok
+}
+
+// check validates each step of list (a scope at path) and the bodies under it
+// that are not too deep (depth as index's): the step's own fields, its links within the scope, its
+// group's scope, and the body rules of ADR 0006 section 3.1.
+func (sc *docScopes) check(list []DocStep, path, scope string, depth int, groups map[string]int, p *problems) {
+	keys := map[string]int{}
+	for i, s := range list {
+		if s.Key != "" {
+			keys[s.Key] = i
 		}
 	}
-	for i := range d.Steps {
-		validateDocStep(&d.Steps[i], fmt.Sprintf("steps[%d]", i), keys, groups, &p)
+	for i := range list {
+		s, at := &list[i], fmt.Sprintf("%s[%d]", path, i)
+		validateDocStep(s, at, keys, groups, sc.elsewhere, p)
+		if g := s.Group; g != "" {
+			if _, ok := groups[g]; ok {
+				if first, seen := sc.groups[g]; !seen {
+					sc.groups[g] = docPlace{at, scope}
+				} else if first.scope != scope {
+					p.add(at+".group", "group "+quote(g)+" also holds "+first.path+", which is in another scope: a group's members share one scope")
+				}
+			}
+		}
+		if s.Yield {
+			p.add(at+".yield", "yield is not supported yet")
+		}
+		if len(s.Steps) == 0 {
+			continue
+		}
+		switch {
+		case s.Kind != kindForEach:
+			p.add(at+".steps", "only a for_each step has a body (steps)")
+			continue
+		case s.Workflow != "" || len(s.Inputs) > 0:
+			p.add(at+".steps", "a for_each has either workflow and inputs (it calls a workflow per item) or steps (a body), not both")
+		}
+		if depth+1 <= maxDocBodyDepth {
+			sc.check(s.Steps, at+".steps", s.Key, depth+1, groups, p)
+		}
 	}
-	// The outputs are checked against the steps, so after them. A source in a
-	// called workflow waits for the importer (callees nil).
-	checkDocOutputs(d, nil, &p)
-	return p.list
 }
 
 // validateDocInputs checks the declared inputs with cleanWorkflowInputs, one
@@ -647,7 +800,9 @@ var kindFieldPaths = []struct{ what, field string }{
 	{"has no output_fields", "output_fields"}, {"has no show_outputs", "show"}, {"has no list_path", "list"}, {"has no concurrency", "concurrency"}, {"has no join_rule", "join_rule"}, {"has no answers", "answers"},
 }
 
-func validateDocStep(s *DocStep, at string, keys, groups map[string]int, p *problems) {
+// validateDocStep checks one step; keys are those of its own scope, and
+// elsewhere finds a key of another scope (IMM-3223).
+func validateDocStep(s *DocStep, at string, keys, groups map[string]int, elsewhere func(string) (string, bool), p *problems) {
 	kind := s.Kind
 	if kind == "" {
 		kind = kindPrompt
@@ -805,9 +960,9 @@ func validateDocStep(s *DocStep, at string, keys, groups map[string]int, p *prob
 			}
 			labels[strings.ToLower(a.Label)] = j
 		}
-		checkTargets(a.Next, aat+".next", keys, p)
+		checkTargets(a.Next, aat+".next", keys, elsewhere, p)
 	}
-	checkTargets(s.Next, at+".next", keys, p)
+	checkTargets(s.Next, at+".next", keys, elsewhere, p)
 }
 
 // checkDocFieldAnswers checks the answer each output field names, by label
@@ -857,9 +1012,10 @@ func sentCondition(c string) OmittableNullable[string] {
 	return OmittableNullable[string]{Sent: true, Value: c}
 }
 
-// checkTargets checks one output's link: every key names a step, none twice,
-// at most maxLinksPerOutput.
-func checkTargets(t *Targets, at string, keys map[string]int, p *problems) {
+// checkTargets checks one output's link: every key names a step of the
+// scope (keys), none twice, at most maxLinksPerOutput. elsewhere finds a key
+// of another scope, which a link may not cross to (IMM-3223).
+func checkTargets(t *Targets, at string, keys map[string]int, elsewhere func(string) (string, bool), p *problems) {
 	if t == nil {
 		return
 	}
@@ -872,7 +1028,10 @@ func checkTargets(t *Targets, at string, keys map[string]int, p *problems) {
 		if len(t.Keys) != 1 {
 			kat = fmt.Sprintf("%s[%d]", at, k)
 		}
+		other, inOther := elsewhere(key)
 		switch {
+		case !hasKey(keys, key) && inOther:
+			p.add(kat, "next names "+quote(key)+", which is "+other+" in another scope: next names steps of the same list only")
 		case !hasKey(keys, key):
 			p.add(kat, "next names "+quote(key)+", which is not the key of a step")
 		case seen[key]:

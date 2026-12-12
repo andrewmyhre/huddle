@@ -98,7 +98,7 @@ The engine runs join steps and parallel links since IMM-3165 (see *Parallel bran
 
 ### For-each bodies (IMM-3217, ADR 0006)
 
-A `for_each` step may hold an **inline body**: ordinary steps, run once per item, instead of a called workflow. Storage and the step and link routes are in (IMM-3217), and so is the body in the run snapshot (IMM-3219, *The snapshot* below); the engine, the per-scope warnings, YAML and the editor follow under epic IMM-3215 (`docs/adr/0006-for-each-inline-body.md`).
+A `for_each` step may hold an **inline body**: ordinary steps, run once per item, instead of a called workflow. Storage and the step and link routes are in (IMM-3217), and so is the body in the run snapshot (IMM-3219, *The snapshot* below); YAML export and import are in (IMM-3223, *YAML format* below); the engine, the per-scope warnings and the editor follow under epic IMM-3215 (`docs/adr/0006-for-each-inline-body.md`).
 
 - **Data (migration 000126).** `workflow_steps.parent_step_id` names the body's for-each, or is null for a top-level step. The foreign key `(parent_step_id, workflow_id)` to `workflow_steps(id, workflow_id)` keeps the parent in the same workflow, and `ON DELETE CASCADE` deletes a for-each's body with it, nested bodies included; the positions then close up as for any delete. A CHECK refuses a step that is its own parent. A partial index covers `parent_step_id`.
 - **API.** Every step the API returns has `parent_step_id` (a uuid or null). `POST .../steps` takes an optional `parent_step_id`; `PATCH` takes it too (omitted keeps it, null moves the step to the top level). A step moved to another scope takes its own body with it.
@@ -621,7 +621,7 @@ steps:
     join_rule: first             # all_finish or first; absent is all_succeed (IMM-3193)
 ```
 
-- **Keys** are lowercase letters, digits and underscores (the step-slug rule), unique among steps; an answer key is unique in its step. The exporter uses the step name's slug (so keys match `steps.<step>` paths) and the answer label's slug, with `_2`, `_3` added on a clash.
+- **Keys** are lowercase letters, digits and underscores (the step-slug rule), unique among steps (bodies included); an answer key is unique in its step. The exporter uses the step name's slug (so keys match `steps.<step>` paths) and the answer label's slug, with `_2`, `_3` added on a clash.
 - **`next`** is a key or a list of keys, on an answer and on the step (the Any output). Absent is no link; `next: []` is an explicit End link. At most 10 keys, none twice, each the key of a step.
 - **`workflow`** is a name. The package keeps it; the import route resolves it in the importing organization (or the workflow itself, for a recursive call). Not resolved here, so a name with no match is the route's 400 (see *Export and import routes*).
 - **Not in the file**: ids, created and updated by and at, run history, pod limits. A prompt step's `kind`, a for-each `concurrency` of 1 and a join's `join_rule` of `all_succeed` are left out on export and filled in on import. `join_rule` on another kind than a join is a problem at `steps[i].join_rule`, as is an unknown rule.
@@ -666,6 +666,34 @@ steps:
   - **Called workflows' outputs** can be checked only once the importing organization resolves the callee. The format alone accepts an output taken from a called workflow's field; the import route then checks it against what that workflow declares today, and refuses the file when it is gone or of another type. A self-call offers the file's own outputs that do not depend on a self-call.
   - **Import is all or nothing.** Groups are written before the steps (a step's `group_id` is a composite foreign key), in the same transaction as everything else. The imported workflow and its copies never share a group.
   - **Export is deterministic**: groups, outputs and steps are written in a fixed order, so export, import and export again is byte for byte the same file (but for the name of a copy).
+
+- **For-each bodies (IMM-3223, ADR 0006 section 3.7).** A `for_each` has either `workflow` and `inputs` (the call form, exported exactly as before) or `steps`, its inline body: a nested list in the same format, run once per item. Both on one step is a problem at `steps[i].steps`, as is `steps` on any other kind.
+
+```yaml
+steps:
+  - key: each_issue
+    name: Each issue
+    kind: for_each
+    list: steps.split.output.issues
+    steps:                       # the body: its steps have parent_step_id = each_issue
+      - key: plan
+        name: Plan
+        prompt: Plan {{item.id}}.
+        next: implement          # a key of this list only
+      - key: implement
+        name: Implement
+        kind: sub_workflow
+        workflow: Implement
+    next: summarise              # the for-each's Any, in the top-level list
+```
+
+  - **Keys and names are unique across the file**, bodies included. A problem in a body has the nested path, such as `steps[1].steps[0].next`.
+  - **`next` names keys of its own list only** (a link stays within its scope, as the link routes require). A key of another list is a problem at the `next` that says which step it is and that it is in another scope; as for any refused file, the route answers 400 with the problem list.
+  - **A group's members share one scope**: a step whose group already holds a step of another list is a problem at `steps[...].group`.
+  - **Depth.** Bodies nest at most 4 deep (a top-level for-each's body is depth 1), the ADR's depth cap; deeper is a problem at the `steps` that goes over.
+  - **Export** lists each scope's steps in the store's order (position, then id) and hands out keys depth first in file order, whatever the stored positions, so export, import and export again is the same file. A stored link whose ends are in different scopes (an older row) is left out, as the import would refuse it. A declared output names a top-level step: a body step is invisible outside its body, so an output taken from one is left out of an export like any stale one.
+  - **Import** writes the steps depth first (a for-each, its body, then the next step), each body step with `parent_step_id` set to its for-each, and runs `checkStepScope` and `checkLinkEnds`, the step and link routes' scope rules, over the whole plan before writing; a failure there is a problem at the step's path.
+  - **`yield: true` is refused** ("yield is not supported yet", at `steps[...].yield`): the server has no yield flag yet (IMM-3222). The format refuses rather than drops what it cannot keep, as it does for an unknown field. `yield: false` is no yield; the export never writes `yield`.
 
 ### Export and import routes (IMM-3082)
 
