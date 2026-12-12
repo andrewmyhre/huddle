@@ -27,7 +27,7 @@
 	import { addRename, fromServerInputs, pendingRenames, placeholders, renameInFlow, toServerInputs, usedInputs, type InputDraft } from '$lib/components/workflowEditor/inputs';
 	import { PROMPT_HELP, stepValues, withPromptInputs, type PromptHelp } from '$lib/components/workflowEditor/prompts';
 	import type { ForEachCalls } from '$lib/components/workflowEditor/ForEachBody.svelte';
-	import { addApproval, addForEach, addRepeat, addStep, deleteStep, emptyFlow, forEachSource, giveRepeatOutcomes, ITEM, moveStep, removeForEach, UNTITLED, updateRow, updateStep, type Flow, type StepChange, type StepNode } from '$lib/components/workflowEditor/flow';
+	import { addApproval, addForEach, addRepeat, addStep, addWorkflowStep, allRows, deleteStep, emptyFlow, forEachSource, giveRepeatOutcomes, ITEM, moveRow, moveStep, removeForEach, UNTITLED, updateRow, updateStep, type Flow, type StepChange, type StepNode } from '$lib/components/workflowEditor/flow';
 	import { applyPlan, forgetGone, fromServer, goneRecords, markSaved, planSave, SaveFailed, storedJournal, storedRenames, type Ids, type Rename, type RenameJournal, type Saved, type SaveJournal } from '$lib/components/workflowEditor/serverFlow';
 
 	/**
@@ -547,7 +547,8 @@
 				finishNaming();
 				const why = await saveFirst();
 				if (why) return why;
-				const row = flow.rows.find((r) => r.id === rowId);
+				// IMM-3224: a for-each at any depth.
+				const row = allRows(flow.rows).find((r) => r.id === rowId);
 				if (!row?.forEach || !workflowsApi) return 'That for-each is gone.';
 				const list = forEachSource(flow, row)?.field.label.trim() || 'item';
 				let created: Workflow;
@@ -817,8 +818,10 @@
 					onchange={stepEdit}
 					ondelete={(id) => graphEdit(() => deleteStep(flow, id))}
 					onmove={(id, target) => graphEdit(() => moveStep(flow, id, target))}
-					onadd={() => graphEdit(() => addStep(flow))}
-					onaddapproval={() => graphEdit(() => addApproval(flow))}
+					onmoverow={(id, target) => graphEdit(() => moveRow(flow, id, target))}
+					onadd={(scope) => graphEdit(() => addStep(flow, scope))}
+					onaddapproval={(scope) => graphEdit(() => addApproval(flow, scope))}
+					onaddworkflow={(scope) => graphEdit(() => addWorkflowStep(flow, scope))}
 					onrowchange={(id, change) => graphEdit(() => updateRow(flow, id, change))}
 					onforeach={(stepId, fieldId) => graphEdit(() => addForEach(flow, stepId, fieldId))}
 					onremoveforeach={(id) => graphEdit(() => removeForEach(flow, id))}

@@ -106,6 +106,9 @@
 <div class="fe-body" data-testid="foreach-body">
 	{#if warning}<p class="fe-warning" role="alert">{warning} A for-each runs whatever outcome is chosen, so it needs a list every outcome has.</p>{/if}
 	{#if fe.workflowId}
+		<!-- IMM-3224 (ADR 0006 3.6): the call form reads as the body's one Workflow step, which yields. -->
+		<div class="call-card" data-testid="call-card">
+		<p class="call-kind">Workflow <span class="yields" title="Each item's answer and output join the for-each's items">Yields</span></p>
 		<div class="called">
 			<span class="called-label">Runs</span>
 			<strong class="called-name">{calledName}</strong>
@@ -134,6 +137,7 @@
 		{#if unmapped.length > 0}
 			<p class="note">{unmapped.length === 1 ? 'Its input is' : 'Its inputs are'} not mapped: <a href={calls?.classic}>map inputs in the classic editor</a>.</p>
 		{/if}
+		</div>
 	{:else if !readonly && calls}
 		<div class="picker">
 			<span class="called-label">Pick a workflow to run for each item</span>
@@ -167,6 +171,38 @@
 		min-width: 14rem;
 		max-width: var(--node-max, 24rem);
 		font-size: var(--text-s);
+	}
+
+	/* IMM-3224: the call form as a Workflow card, as WorkflowStepCard draws one. */
+	.call-card {
+		display: grid;
+		gap: 0.5rem;
+		padding: 0.625rem 0.75rem;
+		border: 1px solid var(--divider);
+		border-left: 4px solid var(--wf-workflow, var(--tone-blue));
+		border-radius: var(--radius-xs);
+		background: var(--surface-raised);
+		box-shadow: 0 1px 2px var(--shadow);
+	}
+
+	.call-kind {
+		display: flex;
+		align-items: center;
+		gap: 0.3rem;
+		margin: 0;
+		color: var(--wf-workflow, var(--tone-blue));
+		font-weight: var(--font-semibold);
+		letter-spacing: 0.02em;
+		text-transform: uppercase;
+	}
+
+	.yields {
+		padding: 0 0.375rem;
+		border-radius: 999px;
+		background: color-mix(in srgb, var(--wf-output, var(--tone-amber)) 14%, transparent);
+		color: var(--wf-output, var(--tone-amber));
+		letter-spacing: normal;
+		text-transform: none;
 	}
 
 	.called {
