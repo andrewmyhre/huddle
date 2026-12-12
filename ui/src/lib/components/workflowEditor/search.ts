@@ -5,7 +5,7 @@
  */
 import { bodyOf, fieldsOf, forEachSource, isWorkflowStep, untilOf, type Flow, type ForEach, type Row, type StepNode } from './flow';
 import { callFormView } from './serverFlow';
-import { bandsOf, type SectionDraft } from './sections';
+import { shownBands, type SectionDraft } from './sections';
 
 /** IMM-3256: the key a step card carries for the search. */
 export const stepKey = (id: string) => `step:${id}`;
@@ -54,7 +54,7 @@ export function searchFlow(flow: Flow, query: string, callee: CalleeName = () =>
 	const hits: string[] = [];
 	const has = (words: string[]) => words.some((w) => w !== '' && fold(w).includes(q));
 	// IMM-3259: a section's name is a place too, drawn before the first row of its band.
-	const bands = bandsOf(flow, sections);
+	const bands = shownBands(flow, sections);
 	const walk = (rows: Row[], top = false) => {
 		for (const [i, row] of rows.entries()) {
 			const band = top ? bands.find((b) => b.index === i) : undefined;

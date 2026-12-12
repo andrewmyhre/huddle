@@ -68,5 +68,7 @@ describe('connecting an output by pointing (IMM-3251)', () => {
 		expect([connectKey({ step: 'a' }), connectKey({ row: 'row-5' }), connectKey({ end: null }), connectKey({ end: 'row-5' })]).toEqual(['a', 'row-5', 'end:', 'end:row-5']);
 		const f = flow();
 		expect([goesTo(f, 'review', 'next'), goesTo(f, 'review', 'end'), goesTo(f, 'review', { step: 'ship' }), goesTo(f, 'review', { loop: 'plan' })]).toEqual(['goes to the next step', 'ends the run', 'goes to Ship', 'goes back to Plan']);
+		// IMM-3276: a body's end finishes the item.
+		expect(goesTo(f, 'x', 'end')).toBe('finishes the item');
 	});
 });

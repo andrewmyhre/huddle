@@ -12,6 +12,7 @@
 		section,
 		editable,
 		autofocus = false,
+		removable = true,
 		onrename,
 		onrecolor,
 		onremove
@@ -20,6 +21,8 @@
 		editable: boolean;
 		/** Opens the name for editing when it first shows (a section just added). */
 		autofocus?: boolean;
+		/** False for the initial section, which is not a section until named: there is nothing to delete. */
+		removable?: boolean;
 		onrename: (name: string) => void;
 		onrecolor: (color: string) => void;
 		onremove: () => void;
@@ -151,7 +154,7 @@
 					<button type="button" class="chip" role="radio" tabindex={active === color ? 0 : -1} data-color={color} aria-checked={section.color === color} aria-label={label(color)} title={label(color)} style:--tone="var(--tone-{color})" onclick={() => pick(color)} onfocus={() => (active = color)}></button>
 				{/each}
 			</div>
-			<button type="button" class="remove" onkeydown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(true); } }} onclick={() => { close(false); onremove(); }}>Delete section</button>
+			{#if removable}<button type="button" class="remove" onkeydown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(true); } }} onclick={() => { close(false); onremove(); }}>Delete section</button>{/if}
 		</div>
 	{/if}
 </div>
