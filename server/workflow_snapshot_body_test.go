@@ -1,0 +1,166 @@
+package server
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/andrewmyhre/huddle/db/sqlc"
+)
+
+// IMM-3219: a for-each's body is nested in the run snapshot, the top level
+// holding top-level rows only, at any depth; links go with their scope.
+func TestSnapshotNestsBodies(t *testing.T) {
+	t.Parallel()
+	mk := func() pgtype.UUID { u, _ := newUUID(); return u }
+	w := sqlc.Workflow{ID: mk(), Name: "W"}
+	top, each, plan, inner, deep, after, callee := mk(), mk(), mk(), mk(), mk(), mk(), mk()
+	step := func(id pgtype.UUID, name string, pos int32, kind string, parent pgtype.UUID) stepRow {
+		return stepRow{WorkflowStep: sqlc.WorkflowStep{ID: id, Name: name, Position: pos, Kind: kind, ParentStepID: parent, InputMap: []byte(`{}`), Concurrency: 1}}
+	}
+	none := pgtype.UUID{}
+	g := workflowGraph{
+		Steps: []stepRow{
+			step(top, "Top", 0, kindPrompt, none),
+			step(each, "Each", 1, kindForEach, none),
+			step(plan, "Plan", 2, kindPrompt, each),
+			step(inner, "Inner", 3, kindForEach, each),
+			step(deep, "Deep", 4, kindSubWorkflow, inner),
+			step(after, "After", 5, kindPrompt, none),
+		},
+		Links: []sqlc.WorkflowStepLink{
+			{ID: mk(), FromStepID: each, ToStepID: after},
+			{ID: mk(), FromStepID: plan, ToStepID: inner},
+			{ID: mk(), FromStepID: deep},
+			{ID: mk(), FromStepID: top, ToStepID: each},
+			{ID: mk(), FromStepID: inner},
+		},
+	}
+	g.Steps[4].CallWorkflowID = callee
+	snap := snapshotOf(w, g)
+	names := func(steps []RunSnapshotStep) string {
+		var n []string
+		for _, s := range steps {
+			n = append(n, s.Name)
+		}
+		return strings.Join(n, ",")
+	}
+	if got := names(snap.Steps); got != "Top,Each,After" {
+		t.Fatalf("top-level steps = %s, want Top,Each,After", got)
+	}
+	if !snap.HasBody {
+		t.Error("HasBody is false with body steps")
+	}
+	if len(snap.Links) != 2 || snap.Links[0].FromStepID != uuidString(top) || snap.Links[1].FromStepID != uuidString(each) {
+		t.Errorf("top-level links = %+v, want Top>Each then Each>After", snap.Links)
+	}
+	if snap.Steps[0].Body != nil || snap.Steps[2].Body != nil {
+		t.Errorf("a step with no body carries one: %+v", snap.Steps)
+	}
+	b := snap.Steps[1].Body
+	if b == nil || names(b.Steps) != "Plan,Inner" {
+		t.Fatalf("Each's body = %+v, want Plan,Inner", b)
+	}
+	// End has no target and sorts first, as at the top level.
+	if len(b.Links) != 2 || b.Links[0].FromStepID != uuidString(inner) || b.Links[0].ToStepID != "" || b.Links[1].FromStepID != uuidString(plan) || b.Links[1].ToStepID != uuidString(inner) {
+		t.Errorf("Each's body links = %+v, want Inner>End then Plan>Inner", b.Links)
+	}
+	nb := b.Steps[1].Body
+	if nb == nil || names(nb.Steps) != "Deep" || len(nb.Links) != 1 || nb.Links[0].FromStepID != uuidString(deep) {
+		t.Fatalf("Inner's body = %+v, want Deep with its End link", nb)
+	}
+	if nb.Steps[0].CallWorkflowID != uuidString(callee) {
+		t.Errorf("the nested call = %q", nb.Steps[0].CallWorkflowID)
+	}
+	// Callee names reach body steps too.
+	withCalleeNames(&snap, map[string]WorkflowRunSnapshot{uuidString(callee): {Name: "Callee"}})
+	if got := snap.Steps[1].Body.Steps[1].Body.Steps[0].CallWorkflowName; got != "Callee" {
+		t.Errorf("nested callee name = %q, want Callee", got)
+	}
+	// The body is stored as JSON and reads back the same; a body's links are
+	// never null.
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back WorkflowRunSnapshot
+	if err := json.Unmarshal(raw, &back); err != nil {
+		t.Fatal(err)
+	}
+	if back.Steps[1].Body == nil || back.Steps[1].Body.Steps[1].Body == nil || back.Steps[1].Body.Steps[1].Body.Steps[0].Name != "Deep" {
+		t.Errorf("round trip lost the bodies: %s", raw)
+	}
+	if strings.Contains(string(raw), `"links":null`) || strings.Contains(string(raw), `"steps":null`) {
+		t.Errorf("a null list in the stored snapshot: %s", raw)
+	}
+	// A for-each with no body steps has no body.
+	plain := snapshotOf(w, workflowGraph{Steps: []stepRow{step(each, "Each", 0, kindForEach, none)}})
+	if plain.Steps[0].Body != nil || plain.HasBody {
+		t.Errorf("a for-each with no body: %+v", plain)
+	}
+	if raw, _ := json.Marshal(plain); strings.Contains(string(raw), `"body"`) {
+		t.Errorf("a snapshot without bodies carries a body key: %s", raw)
+	}
+}
+
+// IMM-3219: the start check still sees body steps, and resolves a body step's
+// callee through the run's called map.
+func TestRunWarningsSeeBodySteps(t *testing.T) {
+	t.Parallel()
+	called := map[string]WorkflowRunSnapshot{"w2": {WorkflowID: "w2", Name: "Child", Inputs: []WorkflowDeclaredInput{{Name: "issue", Required: true}},
+		Steps: []RunSnapshotStep{{ID: "c1", Name: "C1", Kind: kindPrompt}}, Links: []RunSnapshotLink{{FromStepID: "c1"}}}}
+	top := WorkflowRunSnapshot{WorkflowID: "w1", Name: "Top", Called: called,
+		Steps: []RunSnapshotStep{{ID: "t1", Name: "Each", Kind: kindForEach, ListPath: "inputs.list", Body: &RunSnapshotBody{
+			Steps: []RunSnapshotStep{{ID: "b1", Name: "Call", Kind: kindSubWorkflow, CallWorkflowID: "w2"}},
+			Links: []RunSnapshotLink{{FromStepID: "b1"}},
+		}}},
+		Links: []RunSnapshotLink{{FromStepID: "t1"}}}
+	var found bool
+	for _, w := range runWarnings(top) {
+		if w.Kind == warnMissingInput && w.StepID == "b1" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("warnings = %+v, want the body step's missing input", runWarnings(top))
+	}
+}
+
+// IMM-3219: a run stored before bodies (and before kinds) has no body key and
+// reads exactly as it did.
+func TestOldSnapshotStillReads(t *testing.T) {
+	t.Parallel()
+	const stored = `{"workflow_id":"8b0c6c55-6e0f-4b8e-9a52-1f1e0f1c2d3e","name":"Old","description":"from before bodies","inputs":[{"name":"repo","label":"Repo","required":true}],` +
+		`"steps":[{"id":"11111111-1111-4111-8111-111111111111","name":"Code","prompt":"code {{repo}}","skill":"","profile":"","position":0,"answers":[{"id":"33333333-3333-4333-8333-333333333333","label":"ok","position":0}]},` +
+		`{"id":"22222222-2222-4222-8222-222222222222","name":"Review","prompt":"review","skill":"","profile":"","position":1,"answers":[]}],` +
+		`"links":[{"from_step_id":"11111111-1111-4111-8111-111111111111","answer_id":"33333333-3333-4333-8333-333333333333","to_step_id":"22222222-2222-4222-8222-222222222222"},{"from_step_id":"22222222-2222-4222-8222-222222222222"}]}`
+	d := runDetailOut(runRow{Run: sqlc.WorkflowRun{Snapshot: []byte(stored)}})
+	s := d.Snapshot
+	if s.Name != "Old" || len(s.Inputs) != 1 || len(s.Steps) != 2 || len(s.Links) != 2 || s.HasBody {
+		t.Fatalf("old snapshot = %+v", s)
+	}
+	if s.Steps[0].Name != "Code" || s.Steps[0].Kind != "" || len(s.Steps[0].Answers) != 1 || s.Steps[1].Name != "Review" {
+		t.Errorf("old steps = %+v", s.Steps)
+	}
+	for _, st := range s.Steps {
+		if st.Body != nil {
+			t.Errorf("old step %s has a body", st.Name)
+		}
+	}
+	if s.Links[0].ToStepID != "22222222-2222-4222-8222-222222222222" || s.Links[1].ToStepID != "" {
+		t.Errorf("old links = %+v", s.Links)
+	}
+	raw, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"body"`) {
+		t.Errorf("the old snapshot reads back with a body key: %s", raw)
+	}
+	// The start check over it is what it was: nothing blocks.
+	if bl := blockingWarnings(snapshotWarnings(s)); len(bl) != 0 {
+		t.Errorf("blocking warnings over the old snapshot = %+v", bl)
+	}
+}
