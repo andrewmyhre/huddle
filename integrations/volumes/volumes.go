@@ -450,7 +450,7 @@ func (i *Integration) Test(ctx context.Context, _ integrations.Host, _ integrati
 	if !on {
 		return integrations.TestResult{Message: "project volumes are not turned on for this installation"}, nil
 	}
-	got, err := i.offered(ctx, l)
+	got, err := i.offeredAdmitted(ctx, l)
 	if err != nil {
 		return integrations.TestResult{}, err
 	}
@@ -460,15 +460,47 @@ func (i *Integration) Test(ctx context.Context, _ integrations.Host, _ integrati
 	return integrations.TestResult{OK: true, Message: fmt.Sprintf("%d storage classes offered", len(got))}, nil
 }
 
-// offered is the detected classes that the global config also allows.
+// offered is the cluster's StorageClasses that the global config also names
+// (IMM-3282). The env allow-list no longer limits it. Where the API's role may
+// only get classes, the cluster side falls back to the allow-listed ones.
 func (i *Integration) offered(ctx context.Context, l limits) ([]kv.StorageClass, error) {
-	all, err := i.prov.StorageClasses(ctx)
+	var all []kv.StorageClass
+	var err error
+	if cl, ok := i.prov.(clusterLister); ok {
+		all, err = cl.ClusterStorageClasses(ctx)
+	} else {
+		all, err = i.prov.StorageClasses(ctx)
+	}
 	if err != nil {
 		return nil, err
 	}
 	var out []kv.StorageClass
 	for _, c := range all {
 		if _, ok := l.classes[c.Name]; ok {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
+// offeredAdmitted is offered narrowed to the classes the platform admits: what
+// a project may pick. When the platform's list cannot be read, only longhorn is
+// taken as admitted and the reason is logged.
+func (i *Integration) offeredAdmitted(ctx context.Context, l limits) ([]kv.StorageClass, error) {
+	got, err := i.offered(ctx, l)
+	if err != nil {
+		return nil, err
+	}
+	admitted, aerr := i.admittedSet(ctx)
+	if aerr != nil {
+		if i.warn != nil {
+			i.warn(fmt.Sprintf("volumes: %v: offering only %s", aerr, LegacyAdmitted))
+		}
+		admitted = func(c string) (bool, string) { return c == LegacyAdmitted, "" }
+	}
+	var out []kv.StorageClass
+	for _, c := range got {
+		if ok, _ := admitted(c.Name); ok {
 			out = append(out, c)
 		}
 	}
@@ -510,15 +542,15 @@ func toAny(list []vol) []any {
 	return out
 }
 
-// OfferedClasses is the classes a volume may use: detected in the cluster and
-// allowed by the global config, with the size limits the config sets, sorted
+// OfferedClasses is the classes a volume may use: in the cluster, admitted by
+// the platform and allowed by the global config, with the size limits the config sets, sorted
 // by name. Empty while the kind is off.
 func (i *Integration) OfferedClasses(ctx context.Context) ([]integrations.ClassOffer, error) {
 	l, on, err := i.limits()
 	if err != nil || !on {
 		return nil, err
 	}
-	got, err := i.offered(ctx, l)
+	got, err := i.offeredAdmitted(ctx, l)
 	if err != nil {
 		return nil, fmt.Errorf("list storage classes: %w", err)
 	}
