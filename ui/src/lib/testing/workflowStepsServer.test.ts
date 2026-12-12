@@ -24,4 +24,23 @@ describe('workflowStepsServer runs.start permission_mode (IMM-3236)', () => {
 		await expect(server.runs.start('w-1', {}, withMode('yolo'))).rejects.toMatchObject({ status: 422, problem: { detail: 'permission_mode must be ask, accept_edits or auto' } });
 		expect(server.runIds()).toEqual([]);
 	});
+
+	it('IMM-3242: takes an empty mode as the project default, read as null', async () => {
+		const server = workflowStepsServer([plan], []);
+		const run = await server.runs.start('w-1', {}, withMode(''));
+		expect(run.permission_mode).toBeNull();
+		expect((await server.runs.get(run.id)).permission_mode).toBeNull();
+	});
+
+	it('IMM-3242: without PermissionRules: Create, refuses accept_edits and auto with the server’s 403, and takes ask', async () => {
+		const server = workflowStepsServer([plan], [], [], { canCreatePermissionRules: false });
+		for (const mode of ['auto', 'accept_edits']) {
+			await expect(server.runs.start('w-1', {}, withMode(mode))).rejects.toMatchObject({
+				status: 403,
+				problem: { detail: 'starting a workflow run in Auto or Auto-accept edits needs PermissionRules: Create in the project, as turning that mode on for a session does' }
+			});
+		}
+		expect(server.runIds()).toEqual([]);
+		expect((await server.runs.start('w-1', {}, withMode('ask'))).permission_mode).toBe('ask');
+	});
 });
