@@ -1,5 +1,5 @@
 import type { CardRun } from './runGraph';
-import { allRows, canRoute, canRouteAny, hasNamedOutcome, modeOf, rowEntry, rowsIn, scopeOfStep, steps, thenTarget, type Flow, type Row, type Scope, type StepNode, type Then } from './flow';
+import { allRows, canRoute, canRouteAny, hasNamedOutcome, isGate, rowEntry, rowsIn, scopeOfStep, steps, thenTarget, type Flow, type Row, type Scope, type StepNode, type Then } from './flow';
 
 /**
  * IMM-3238: the branches the editor draws, one per outcome, answer or step's own (Any) route whose target is not the
@@ -48,16 +48,17 @@ export function thenKind(t: Then | undefined): BranchKind | 'next' {
 
 /**
  * IMM-3278: whether a row can go on to the next item of its scope by Next, so the line into that item is drawn. A
- * for-each, a Repeat (its until leaves to Next) and a parallel group always do. A plain row's step or a sequential
- * group's last step does when its own route is Next (no named outputs) or when any named output goes Next; a step
- * whose only output leads to End or elsewhere does not, so no line suggests it goes on.
+ * for-each, a Repeat (its until leaves to Next) and a group always do (a sequential group's last step has no Any route
+ * of its own: planSave links it to the next row). A plain row's step does when its own (Any) route is Next, since the
+ * engine offers Any as an answer and takes a missing or unknown one as Any (chooseAnswer), or when any named output
+ * goes Next. A gate has no Any: only its answers count. So a step whose every route leads to End or elsewhere draws
+ * no line suggesting it goes on.
  */
 export function fallsThrough(row: Row): boolean {
-	if (row.forEach || row.repeat || row.steps.length === 0) return true;
-	if (row.steps.length > 1 && modeOf(row) === 'parallel') return true;
-	const last = row.steps[row.steps.length - 1];
-	if (!hasNamedOutcome(last)) return row.steps.length > 1 || thenKind(last.then) === 'next';
-	return last.outcomes.some((o) => o.label !== null && thenKind(o.then) === 'next');
+	if (row.forEach || row.repeat || row.steps.length !== 1) return true;
+	const step = row.steps[0];
+	if (!isGate(step) && thenKind(step.then) === 'next') return true;
+	return step.outcomes.some((o) => o.label !== null && thenKind(o.then) === 'next');
 }
 
 /**

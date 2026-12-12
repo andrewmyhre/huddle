@@ -899,8 +899,13 @@ describe('the line into the next item (IMM-3278)', () => {
 		expect(rowEl('row-3').classList.contains('no-entry')).toBe(false);
 	});
 
-	it('is not drawn when every named output leads elsewhere', () => {
+	it("is drawn while the step's own (Other) route is Next, even with every named output elsewhere", () => {
 		graph({ rows: [{ id: 'row-1', steps: [node('plan', [out('a', 'Ship it', { step: 'ship' }), out('b', 'Stop', 'end')])] }, { id: 'row-2', steps: [node('docs')] }, { id: 'row-3', steps: [node('ship')] }] });
+		expect(rowEl('row-2').classList.contains('no-entry')).toBe(false);
+	});
+
+	it("is not drawn when every named output and the step's own route lead elsewhere", () => {
+		graph({ rows: [{ id: 'row-1', steps: [node('plan', [out('a', 'Ship it', { step: 'ship' }), out('b', 'Stop', 'end')], 'end')] }, { id: 'row-2', steps: [node('docs')] }, { id: 'row-3', steps: [node('ship')] }] });
 		expect(rowEl('row-2').classList.contains('no-entry')).toBe(true);
 	});
 

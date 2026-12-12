@@ -121,10 +121,18 @@ describe('fallsThrough (IMM-3278)', () => {
 		expect(fallsThrough({ id: 'r', steps: [st('a', [], 'end')] })).toBe(false);
 		expect(fallsThrough({ id: 'r', steps: [st('a', [], { step: 'x' })] })).toBe(false);
 		expect(fallsThrough({ id: 'r', steps: [st('a', [{ id: 'o', label: 'Yes', fields: [], then: 'end' }, { id: 'p', label: 'No', fields: [] }])] })).toBe(true);
-		expect(fallsThrough({ id: 'r', steps: [st('a', [{ id: 'o', label: 'Yes', fields: [], then: 'end' }, { id: 'p', label: 'No', fields: [], then: { loop: 'a' } }])] })).toBe(false);
+		// Any (the step's own route) is still Next, and the agent may answer Any: the line stays.
+		expect(fallsThrough({ id: 'r', steps: [st('a', [{ id: 'o', label: 'Yes', fields: [], then: 'end' }, { id: 'p', label: 'No', fields: [], then: { loop: 'a' } }])] })).toBe(true);
+		expect(fallsThrough({ id: 'r', steps: [st('a', [{ id: 'o', label: 'Yes', fields: [], then: 'end' }, { id: 'p', label: 'No', fields: [], then: { loop: 'a' } }], 'end')] })).toBe(false);
 	});
-	it('always holds for containers and parallel groups', () => {
+	it('counts only a gate\'s answers, which have no Any', () => {
+		const gate = (then: Then) => ({ ...st('g', [{ id: 'o', label: 'Approve', fields: [], then }, { id: 'p', label: 'Request changes', fields: [], then: 'end' as Then }]), kind: 'approval' as const });
+		expect(fallsThrough({ id: 'r', steps: [gate('end')] })).toBe(false);
+		expect(fallsThrough({ id: 'r', steps: [gate('next')] })).toBe(true);
+	});
+	it('always holds for containers and groups', () => {
 		expect(fallsThrough({ id: 'r', steps: [st('a', [], 'end'), st('b', [], 'end')], mode: 'parallel' })).toBe(true);
+		expect(fallsThrough({ id: 'r', steps: [st('a'), st('b', [{ id: 'o', label: 'Stop', fields: [], then: 'end' }])], mode: 'sequential' })).toBe(true);
 		expect(fallsThrough({ id: 'r', steps: [], forEach: { stepId: 'a', fieldId: 'f', concurrency: 1, workflowId: null, inputMap: {}, name: 'E' } })).toBe(true);
 	});
 });
