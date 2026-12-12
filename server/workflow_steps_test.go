@@ -119,11 +119,14 @@ func (m *memStepStore) Create(_ context.Context, in createStepIn) (stepRow, erro
 	if m.taken(in.Workflow, in.Name, pgtype.UUID{}) {
 		return stepRow{}, errStepNameTaken
 	}
+	if err := checkStepScope(m.sorted(in.Workflow), in.ID, in.Kind, in.CallWorkflow, in.Parent, pgtype.UUID{}); err != nil {
+		return stepRow{}, err
+	}
 	m.now = m.now.Add(time.Minute)
 	ts := pgtype.Timestamptz{Time: m.now, Valid: true}
 	s := stepRow{WorkflowStep: sqlc.WorkflowStep{ID: in.ID, WorkflowID: in.Workflow, Kind: in.Kind, Name: in.Name, Prompt: in.Prompt, SkillName: in.Skill,
 		CallWorkflowID: in.CallWorkflow, InputMap: inputMapJSON(in.InputMap), ListPath: in.ListPath, Concurrency: concurrencyOf(in.Concurrency), JoinRule: joinRuleOf(in.JoinRule), OutputFields: outputFieldsJSON(in.OutputFields),
-		Position: int32(len(m.sorted(in.Workflow))), CreatedBy: in.Actor, UpdatedBy: in.Actor, CreatedAt: ts, UpdatedAt: ts}}
+		ParentStepID: in.Parent, Position: int32(len(m.sorted(in.Workflow))), CreatedBy: in.Actor, UpdatedBy: in.Actor, CreatedAt: ts, UpdatedAt: ts}}
 	s.Answers = m.answers(s.ID, nil, in.Answers)
 	m.rows = append(m.rows, s)
 	m.touched[in.Workflow] = in.Actor
@@ -187,12 +190,21 @@ func (m *memStepStore) Update(_ context.Context, in changeStepIn) (stepRow, erro
 			}
 			s.Answers = m.answers(s.ID, s.Answers, in.Answers)
 		}
+		group, parent := s.GroupID, s.ParentStepID
 		if in.SetGroup {
 			if in.Group.Valid && !m.hasGroup(in.Workflow, in.Group) {
 				return stepRow{}, errGroupNotFound
 			}
-			s.GroupID = in.Group
+			group = in.Group
 		}
+		if in.SetParent {
+			parent = in.Parent
+		}
+		if err := checkStepScope(m.sorted(in.Workflow), in.ID, s.Kind, in.CallWorkflow, parent, group); err != nil {
+			return stepRow{}, err
+		}
+		moved := parent != s.ParentStepID
+		s.GroupID, s.ParentStepID = group, parent
 		m.now = m.now.Add(time.Minute)
 		s.Name, s.Prompt, s.SkillName, s.UpdatedBy = in.Name, in.Prompt, in.Skill, in.Actor
 		s.CallWorkflowID, s.InputMap, s.ListPath, s.Concurrency = in.CallWorkflow, inputMapJSON(in.InputMap), in.ListPath, concurrencyOf(in.Concurrency)
@@ -200,6 +212,9 @@ func (m *memStepStore) Update(_ context.Context, in changeStepIn) (stepRow, erro
 		s.OutputFields = outputFieldsJSON(in.OutputFields)
 		s.UpdatedAt = pgtype.Timestamptz{Time: m.now, Valid: true}
 		m.rows[i] = s
+		if moved {
+			m.dropCrossingLinks(in.Workflow, in.ID)
+		}
 		for pos, id := range order {
 			for j := range m.rows {
 				if m.rows[j].ID == id && m.rows[j].WorkflowID == in.Workflow {
@@ -215,6 +230,26 @@ func (m *memStepStore) Update(_ context.Context, in changeStepIn) (stepRow, erro
 		}
 	}
 	return stepRow{}, errStepNotFound
+}
+
+// dropCrossingLinks removes the step's links whose ends are now in different
+// scopes, as DeleteWorkflowStepLinksAcrossScopes does (IMM-3217). The caller
+// holds mu.
+func (m *memStepStore) dropCrossingLinks(wf, step pgtype.UUID) {
+	parent := map[pgtype.UUID]pgtype.UUID{}
+	for _, r := range m.rows {
+		if r.WorkflowID == wf {
+			parent[r.ID] = r.ParentStepID
+		}
+	}
+	kept := m.links[:0:0]
+	for _, l := range m.links {
+		if l.WorkflowID == wf && (l.FromStepID == step || l.ToStepID == step) && l.ToStepID.Valid && parent[l.FromStepID] != parent[l.ToStepID] {
+			continue
+		}
+		kept = append(kept, l)
+	}
+	m.links = kept
 }
 
 func (m *memStepStore) SetLayout(_ context.Context, org, wf pgtype.UUID, in []layoutIn) ([]stepRow, error) {
@@ -246,9 +281,33 @@ func (m *memStepStore) Delete(_ context.Context, org, wf, id pgtype.UUID, actor 
 	if err := m.fail["Delete"]; err != nil {
 		return err
 	}
-	for i, s := range m.rows {
+	for _, s := range m.rows {
 		if s.ID == id && s.WorkflowID == wf && m.flows[wf] == org {
-			m.rows = append(m.rows[:i], m.rows[i+1:]...)
+			// The body goes with its for-each, as the foreign key cascades
+			// (IMM-3217), and so do the links of every removed step.
+			gone := map[pgtype.UUID]bool{id: true}
+			for grew := true; grew; {
+				grew = false
+				for _, r := range m.rows {
+					if r.WorkflowID == wf && r.ParentStepID.Valid && gone[r.ParentStepID] && !gone[r.ID] {
+						gone[r.ID], grew = true, true
+					}
+				}
+			}
+			kept := m.rows[:0:0]
+			for _, r := range m.rows {
+				if !gone[r.ID] {
+					kept = append(kept, r)
+				}
+			}
+			m.rows = kept
+			links := m.links[:0:0]
+			for _, l := range m.links {
+				if !gone[l.FromStepID] && !(l.ToStepID.Valid && gone[l.ToStepID]) {
+					links = append(links, l)
+				}
+			}
+			m.links = links
 			for pos, r := range m.sorted(wf) {
 				for j := range m.rows {
 					if m.rows[j].ID == r.ID {
