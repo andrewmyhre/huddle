@@ -17,6 +17,7 @@ import {
 	removeForEach,
 	rowsIn,
 	setYield,
+	steps as stepsOf,
 	updateStep,
 	type Flow,
 	type Row,
@@ -149,9 +150,9 @@ describe('planSave: a body of every kind (IMM-3226)', () => {
 			[r, fe],
 			[w, fe]
 		]);
-		// A Workflow step: sub_workflow with its call and mapping, no prompt, and no yield (the API has no field for it yet).
-		expect(creates.find((o) => o.stepId === w)!.body).toEqual({ name: 'Workflow step', kind: 'sub_workflow', call_workflow_id: W, input_map: { issue: '{{item}}' } });
-		expect(JSON.stringify(server.calls)).not.toContain('yield');
+		// A Workflow step: sub_workflow with its call and mapping, no prompt, and yield (IMM-3222), made in its body.
+		expect(creates.find((o) => o.stepId === w)!.body).toEqual({ name: 'Workflow step', kind: 'sub_workflow', call_workflow_id: W, input_map: { issue: '{{item}}' }, yield: true });
+		expect(server.state().steps.filter((x) => x.yield).map((x) => x.name)).toEqual(['Workflow step']);
 		// Positions depth first: each body right after its for-each.
 		expect(tree(server)).toEqual([
 			['A', null],
@@ -184,14 +185,24 @@ describe('planSave: a body of every kind (IMM-3226)', () => {
 				'R > Workflow step (answer)'
 			].sort()
 		);
-		// The model keeps yield for IMM-3222 to save.
+		// IMM-3222: yield reloads from the server.
 		expect(rowsIn(st.flow.rows, fe)!.at(-1)!.steps[0].yield).toBe(true);
 	});
 
-	it('writes nothing for yield alone: the API has no field for it yet (IMM-3222)', () => {
+	it('patches yield alone on a step that stays in its body, and reloads it (IMM-3222)', async () => {
 		const { steps, links } = oneBody();
 		const { flow, ids } = fromServer(steps, links);
-		expect(planSave(setYield(flow, 'b', true), { steps, links }, ids)).toEqual({ ops: [] });
+		expect(planSave(setYield(flow, 'b', true), { steps, links }, ids)).toEqual({ ops: [{ op: 'patch', stepId: 'b', body: { yield: true }, fieldNames: [] }] });
+		const server = workflowStepsServer(steps, links);
+		const st = open(server);
+		edit(st, setYield(st.flow, 'b', true));
+		await saveAndReload(server, st);
+		expect(server.state().steps.find((x) => x.id === 'b')).toMatchObject({ yield: true });
+		expect(stepsOf(st.flow).find((x) => x.id === 'b')?.yield).toBe(true);
+		edit(st, setYield(st.flow, 'b', false));
+		expect(plan(st)).toEqual([{ op: 'patch', stepId: 'b', body: { yield: false }, fieldNames: [] }]);
+		await saveAndReload(server, st);
+		expect(server.state().steps.find((x) => x.id === 'b')).toMatchObject({ yield: false });
 	});
 
 	it('renames in a body, a swap included, through a temporary name', async () => {
@@ -355,7 +366,8 @@ describe('planSave: the call form (IMM-3226, ADR 0006 3.6)', () => {
 			{ op: 'create', stepId: callKey('row-2'), body: { name: 'Workflow step', kind: 'sub_workflow', call_workflow_id: W, input_map: { issue: '{{item}}' } }, fieldNames: [] },
 			{ op: 'patch', stepId: 'row-2', body: { call_workflow_id: null, input_map: {} }, fieldNames: [] },
 			{ op: 'create', stepId: added, body: { name: 'New step', kind: 'prompt', prompt: '' }, fieldNames: [], parent: 'row-2' },
-			{ op: 'parent', stepId: callKey('row-2'), parent: 'row-2' },
+			// IMM-3222: the call step yields from its move in, so the for-each keeps collecting the callee's output.
+			{ op: 'parent', stepId: callKey('row-2'), parent: 'row-2', yield: true },
 			// A create appends: the body moves up to right after its for-each.
 			{ op: 'move', stepId: callKey('row-2'), position: 2 },
 			{ op: 'move', stepId: added, position: 3 },
@@ -368,6 +380,7 @@ describe('planSave: the call form (IMM-3226, ADR 0006 3.6)', () => {
 			['New step', 'For each fe'],
 			['Z', null]
 		]);
+		expect(server.state().steps.find((s) => s.kind === 'sub_workflow')).toMatchObject({ yield: true });
 	});
 
 	it('keeps the call on the server whichever write of the conversion fails, and a retry finishes it', async () => {
@@ -623,5 +636,113 @@ describe('planSave: more bodies (IMM-3226)', () => {
 			expect(tree(server), `retry after ${i} writes`).toEqual(tree(clean));
 			expect(linkNames(server), `retry after ${i} writes`).toEqual(linkNames(clean));
 		}
+	});
+});
+
+describe('yield (IMM-3222, ADR 0006 3.5)', () => {
+	/** oneBody with B yielding. */
+	const yielding = () => {
+		const { steps, links } = oneBody();
+		return { steps: steps.map((s) => (s.id === 'b' ? { ...s, yield: true } : s)), links };
+	};
+
+	it('loads a body step’s yield and saves nothing back', () => {
+		const { steps, links } = yielding();
+		const { flow, ids } = fromServer(steps, links);
+		expect(stepsOf(flow).filter((s) => s.yield).map((s) => s.id)).toEqual(['b']);
+		expect(planSave(flow, { steps, links }, ids)).toEqual({ ops: [] });
+	});
+
+	it('creates a yielding step in its body with yield, and the reload keeps it', async () => {
+		const server = workflowStepsServer(oneBody().steps, oneBody().links);
+		const st = open(server);
+		let f = addStep(st.flow, 'row-2');
+		const added = lastStep(f, 'row-2');
+		f = setYield(f, added, true);
+		edit(st, f);
+		const ops = await saveAndReload(server, st);
+		expect(ops.find((o) => o.op === 'create')).toEqual({ op: 'create', stepId: added, body: { name: 'New step', kind: 'prompt', prompt: '', yield: true }, fieldNames: [], parent: 'row-2' });
+		expect(server.state().steps.filter((s) => s.yield).map((s) => s.name)).toEqual(['New step']);
+	});
+
+	it('clears yield in the same PATCH as a move to the top level', async () => {
+		const server = workflowStepsServer(yielding().steps, yielding().links);
+		const st = open(server);
+		edit(st, moveStep(st.flow, 'b', { kind: 'row', before: null, scope: null }));
+		const ops = await saveAndReload(server, st);
+		expect(ops.filter((o) => o.op === 'parent')).toEqual([{ op: 'parent', stepId: 'b', parent: null, yield: false }]);
+		expect(server.state().steps.find((s) => s.id === 'b')).toMatchObject({ parent_step_id: null, yield: false });
+	});
+
+	it('keeps yield on a move between bodies, and sets it in the move of a step that yields arriving from the top', async () => {
+		const steps = [source(), forEach('one', 1), step('b', 2, { ...inBody('one'), yield: true }), forEach('two', 3), step('c', 4, inBody('two')), step('z', 5)];
+		const links = [link('l1', 'a', 'one'), link('l2', 'one', 'two'), link('l3', 'two', 'z')];
+		const server = workflowStepsServer(steps, links);
+		const st = open(server);
+		const two = st.flow.rows[2].id;
+		let f = moveStep(st.flow, 'b', { kind: 'row', before: null, scope: two });
+		f = setYield(moveStep(f, 'z', { kind: 'row', before: null, scope: two }), 'z', true);
+		edit(st, f);
+		const ops = await saveAndReload(server, st);
+		expect(ops.filter((o) => o.op === 'parent')).toEqual([
+			{ op: 'parent', stepId: 'b', parent: two },
+			{ op: 'parent', stepId: 'z', parent: two, yield: true }
+		]);
+		expect(server.state().steps.filter((s) => s.yield).map((s) => [s.id, s.parent_step_id])).toEqual([
+			['b', 'two'],
+			['z', 'two']
+		]);
+	});
+
+	it('rescues a yielding step from a removed for-each with yield false, then yields again in its new body', async () => {
+		const steps = [source(), forEach('one', 1), step('b', 2, { ...inBody('one'), yield: true }), forEach('two', 3), step('c', 4, inBody('two'))];
+		const server = workflowStepsServer(steps, [link('l1', 'a', 'one'), link('l2', 'one', 'two')]);
+		const st = open(server);
+		const two = st.flow.rows[2].id;
+		edit(st, removeForEach(moveStep(st.flow, 'b', { kind: 'row', before: null, scope: two }), 'row-2'));
+		const ops = await saveAndReload(server, st);
+		expect(ops.filter((o) => o.op === 'parent')).toEqual([
+			{ op: 'parent', stepId: 'b', parent: null, yield: false },
+			{ op: 'parent', stepId: 'b', parent: two, yield: true }
+		]);
+		expect(server.state().steps.find((s) => s.id === 'b')).toMatchObject({ parent_step_id: 'two', yield: true });
+	});
+
+	it('keeps a nested for-each’s yield, which the editor does not show, and clears it when it moves to the top', async () => {
+		const steps = [source(), forEach('outer', 1), forEach('inner', 2, { ...inBody('outer'), yield: true }), step('d', 3, inBody('inner'))];
+		const server = workflowStepsServer(steps, [link('l1', 'a', 'outer')]);
+		const st = open(server);
+		expect(planSave(st.flow, st.saved, st.ids)).toEqual({ ops: [] });
+		const inner = bodyOf(st.flow.rows[1].forEach!)[0].id;
+		edit(st, moveRow(st.flow, inner, { kind: 'row', before: null, scope: null }));
+		const ops = await saveAndReload(server, st);
+		expect(ops.filter((o) => o.op === 'parent')).toEqual([{ op: 'parent', stepId: inner, parent: null, yield: false }]);
+	});
+
+	it('converts a call form whose call step no longer yields to a body, the step moving in without yield', async () => {
+		const steps = [source(), forEach('fe', 1, { call_workflow_id: W, input_map: { issue: '{{item}}' } })];
+		const server = workflowStepsServer(steps, [link('l1', 'a', 'fe')], [], { workflows: [W] });
+		const st = open(server);
+		edit(st, setYield(st.flow, callKey('row-2'), false));
+		const ops = await saveAndReload(server, st);
+		expect(ops.slice(0, 3)).toEqual([
+			{ op: 'create', stepId: callKey('row-2'), body: { name: 'Workflow step', kind: 'sub_workflow', call_workflow_id: W, input_map: { issue: '{{item}}' } }, fieldNames: [] },
+			{ op: 'patch', stepId: 'row-2', body: { call_workflow_id: null, input_map: {} }, fieldNames: [] },
+			{ op: 'parent', stepId: callKey('row-2'), parent: 'row-2' }
+		]);
+		expect(server.state().steps.find((s) => s.kind === 'sub_workflow')).toMatchObject({ parent_step_id: 'fe', yield: false });
+	});
+});
+
+describe('the fake server’s yield rules (IMM-3222)', () => {
+	it('refuses yield at the top level on create and patch, and a move to the top that keeps it', async () => {
+		const server = workflowStepsServer(oneBody().steps, oneBody().links);
+		await expect(server.steps.create({ name: 'T', yield: true })).rejects.toMatchObject({ status: 422 });
+		await expect(server.steps.patch('z', { yield: true })).rejects.toMatchObject({ status: 422 });
+		expect(JSON.stringify(await server.steps.patch('b', { yield: true }))).toContain('"yield":true');
+		await expect(server.steps.patch('b', { parent_step_id: null })).rejects.toMatchObject({ status: 422 });
+		await expect(server.steps.patch('b', { yield: null as unknown as boolean })).rejects.toMatchObject({ status: 422 });
+		const moved = await server.steps.patch('b', { parent_step_id: null, yield: false });
+		expect(moved).toMatchObject({ parent_step_id: null, yield: false });
 	});
 });

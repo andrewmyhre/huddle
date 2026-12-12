@@ -70,6 +70,12 @@ export interface StepFields {
 	 * omit to keep, null moves the step to the top level.
 	 */
 	parent_step_id: string | null;
+	/**
+	 * IMM-3222 (ADR 0006 3.5): each finished execution of the step appends an entry to its for-each's `yields`. Only a
+	 * step in a for-each body may yield (422 otherwise, also for a move to the top level that does not send false). On
+	 * patch omit to keep; not null.
+	 */
+	yield: boolean;
 }
 
 export interface WorkflowStepsRegistry {

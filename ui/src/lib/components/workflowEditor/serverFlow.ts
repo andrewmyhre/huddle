@@ -623,7 +623,12 @@ export function fromServer(
 	const editable = drawn;
 	const ids: Ids = { steps: new Map(), fields: new Map(), answers: new Map(), groups: new Map() };
 	const resumed: string[] = [];
+	// IMM-3222 (ADR 0006 3.5): a body step's yield flag, as the server holds it; the toggle is IMM-3228's.
 	const node = (s: WorkflowStep): StepNode => {
+		const n = nodeOf(s);
+		return s.yield && parentOf(s) !== null ? { ...n, yield: true } : n;
+	};
+	const nodeOf = (s: WorkflowStep): StepNode => {
 		ids.steps.set(s.id, s.id);
 		const drafts = (fs: OutputField[]) =>
 			fs
@@ -772,7 +777,8 @@ export function asCallForm(flow: Flow): Flow {
 			if (!r.forEach) return r;
 			const body = bodyOf(r.forEach);
 			const only = body.length === 1 && !body[0].forEach && !body[0].repeat && body[0].steps.length === 1 ? body[0].steps[0] : undefined;
-			if (only && only.id === callKey(r.id) && isWorkflowStep(only) && only.outcomes.length === 0)
+			// IMM-3222: the call form always collects its callee's output, so only a call step that still yields folds back.
+			if (only && only.id === callKey(r.id) && isWorkflowStep(only) && only.outcomes.length === 0 && only.yield === true)
 				return { ...r, forEach: { ...r.forEach, workflowId: only.callWorkflowId ?? null, inputMap: { ...(only.inputMap ?? {}) }, body: [] } };
 			return r.forEach.body ? { ...r, forEach: { ...r.forEach, body: fold(r.forEach.body) } } : r;
 		});
@@ -882,6 +888,7 @@ type Body = Partial<
 		| 'memory_request'
 		| 'cpu_limit'
 		| 'show_outputs'
+		| 'yield'
 	>
 >;
 
@@ -930,8 +937,10 @@ export type Op =
 	/**
 	 * IMM-3226: a move to another scope, a `parent_step_id` PATCH: into the body of a for-each (by row id), or the top
 	 * level (null). With `ungroup` it leaves its group in the same PATCH, as the server needs for a group's member.
+	 * IMM-3222: with `yield` it sets the step's yield flag in the same PATCH, as the server needs for a step leaving
+	 * every body (false) or one that yields arriving from the top level (true).
 	 */
-	| { op: 'parent'; stepId: string; parent: string | null; ungroup?: true };
+	| { op: 'parent'; stepId: string; parent: string | null; ungroup?: true; yield?: boolean };
 
 export type Plan = { ops: Op[] } | { problem: string };
 
@@ -1161,7 +1170,11 @@ const cut = (s: string, max: number) => Array.from(s).slice(0, max).join('').tri
  *    step in a group leaves it in the same PATCH, and membership is set again after;
  * 6. a for-each that had body steps gets its call (the call form again) only once they are gone;
  * 7. groups and membership (leaving first), positions, then the links of every scope.
- * `yield` (ADR 0006 3.5) is kept in the flow but not sent: the steps API has no field for it yet (IMM-3222).
+ * IMM-3222 (ADR 0006 3.5): `yield` is saved on a step node in a body; the server refuses it at the top level, so a
+ * step that changes scope carries it in its `parent` PATCH (false when it leaves every body, true when it yields
+ * arriving from the top level), a converted call step gets it with its move into the body, and a step that stays in
+ * its body patches it. A for-each, join or start keeps the flag the server holds (the editor does not model it there),
+ * cleared only when it moves to the top level.
  */
 export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<string, WorkflowStep>): Plan {
 	// IMM-3225: a call-form body as loaded saves as the call form, unchanged; IMM-3226: so does one cut back to its call step.
@@ -1310,12 +1323,17 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 	const groupNow = new Map(saved.steps.map((s) => [s.id, s.group_id && !dropped.has(s.group_id) ? s.group_id : null]));
 	const rescues: Op[] = [];
 	const parentNow = new Map<string, string | null>();
+	// IMM-3222: each step's yield on the server as the writes go, and what this plan wants of it.
+	const yieldNow = new Map(saved.steps.map((s) => [s.id, s.yield ?? false]));
+	const wantYield = (it: Item): boolean => it.scope !== null && (it.kind === 'step' ? it.node?.yield === true : (serverOf(it.id)?.yield ?? false));
 	for (const it of items) {
 		const sid = keptId(it.id);
 		if (!sid) continue;
 		const p = byServerId.get(sid)!.parent_step_id ?? null;
 		if (p !== null && !kept.has(p)) {
-			rescues.push({ op: 'parent', stepId: it.id, parent: null, ...(byServerId.get(sid)!.group_id ? { ungroup: true as const } : {}) });
+			const unyield = yieldNow.get(sid) === true;
+			yieldNow.set(sid, false);
+			rescues.push({ op: 'parent', stepId: it.id, parent: null, ...(byServerId.get(sid)!.group_id ? { ungroup: true as const } : {}), ...(unyield ? { yield: false } : {}) });
 			groupNow.set(sid, null);
 			parentNow.set(sid, null);
 		} else parentNow.set(sid, p);
@@ -1338,7 +1356,10 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 			const sid = keptId(it.id)!;
 			const ungroup = groupNow.get(sid) !== null;
 			groupNow.set(sid, null);
-			return { op: 'parent', stepId: it.id, parent: it.scope, ...(ungroup ? { ungroup: true as const } : {}) };
+			const want = wantYield(it);
+			const setYield = want !== yieldNow.get(sid);
+			yieldNow.set(sid, want);
+			return { op: 'parent', stepId: it.id, parent: it.scope, ...(ungroup ? { ungroup: true as const } : {}), ...(setYield ? { yield: want } : {}) };
 		});
 	// IMM-3226: the links a move to another scope cuts (all but an End or a step's link to itself), removed before it.
 	const moved = new Set([...rescues, ...parents].map((o) => keptId((o as { stepId: string }).stepId)!));
@@ -1365,6 +1386,16 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 	const fieldNames = new Map<string, string>();
 	const visible = visibleTo(flow.rows);
 	const parentOfItem = (it: Item) => (it.scope === null ? {} : { parent: it.scope });
+	// IMM-3222: a kept step whose yield differs from the server's patches it; one that moves scope set it in its move.
+	const yieldPatch = (it: Item, body: Body) => {
+		const sid = keptId(it.id);
+		if (sid === undefined) return;
+		const want = wantYield(it);
+		if (want !== yieldNow.get(sid)) {
+			body.yield = want;
+			yieldNow.set(sid, want);
+		}
+	};
 
 	for (const it of items) {
 		const serverId = ids.steps.get(it.id);
@@ -1444,9 +1475,11 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 				};
 				const made: Op = { op: 'create', stepId: s.id, body, fieldNames: [], ...(out.answers.length > 0 ? { answerKeys: out.answerKeys } : {}) };
 				if (isCallStep(s.id)) {
+					// IMM-3222 (ADR 0006 3.6): the call step is made at the top level, so it yields from its move into the body,
+					// and the for-each keeps collecting the callee's output.
 					callCreates.push(made);
-					if (it.scope !== null) callParents.push({ op: 'parent', stepId: s.id, parent: it.scope });
-				} else creates.push({ ...made, ...parentOfItem(it) });
+					if (it.scope !== null) callParents.push({ op: 'parent', stepId: s.id, parent: it.scope, ...(wantYield(it) ? { yield: true } : {}) });
+				} else creates.push({ ...made, ...(wantYield(it) ? { body: { ...body, yield: true } } : {}), ...parentOfItem(it) });
 				continue;
 			}
 			const body: Body = {};
@@ -1455,6 +1488,7 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 			if (!sameMap(map, before.input_map ?? {})) body.input_map = map;
 			const answersChange = !sameAnswers(out.answers, before.answers);
 			if (answersChange) body.answers = out.answers;
+			yieldPatch(it, body);
 			if (Object.keys(body).length > 0) patches.push({ op: 'patch', stepId: s.id, body, fieldNames: [], ...(answersChange ? { answerKeys: out.answerKeys } : {}) });
 			continue;
 		}
@@ -1475,7 +1509,8 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 					prompt: s.prompt,
 					answers: back ? withConditions(out.answers, out.answerKeys, back, ids) : out.answers,
 					...(out.fields.length > 0 ? { output_fields: out.fields } : {}),
-					...(gate.show.length > 0 ? { show_outputs: gate.show } : {})
+					...(gate.show.length > 0 ? { show_outputs: gate.show } : {}),
+					...(wantYield(it) ? { yield: true } : {})
 				};
 				creates.push({ op: 'create', stepId: s.id, body, fieldNames: out.names, answerKeys: out.answerKeys, ...parentOfItem(it) });
 				continue;
@@ -1487,6 +1522,7 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 			if (answersChange) body.answers = out.answers;
 			if (!sameFields(out.fields, fieldsOf(before))) body.output_fields = out.fields;
 			if (!sameList(gate.show, before.show_outputs ?? [])) body.show_outputs = gate.show;
+			yieldPatch(it, body);
 			if (Object.keys(body).length > 0) patches.push({ op: 'patch', stepId: s.id, body, fieldNames: out.names, ...(answersChange ? { answerKeys: out.answerKeys } : {}) });
 			continue;
 		}
@@ -1502,7 +1538,8 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 				name,
 				kind: 'prompt',
 				prompt: s.prompt,
-				...(back ? hiddenOf(back) : {})
+				...(back ? hiddenOf(back) : {}),
+				...(wantYield(it) ? { yield: true } : {})
 			};
 			// A step is created with no answer ids (IMM-3195): with named outcomes, its answers and then its fields follow.
 			if (out.answers.length === 0) {
@@ -1527,6 +1564,7 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 		if (answersChange) {
 			body.answers = out.answers;
 		}
+		yieldPatch(it, body);
 		// Fields naming a new answer wait for its id: a second patch after this one (IMM-3197).
 		const split = fieldsChange && out.pending.length > 0;
 		if (fieldsChange && !split) body.output_fields = out.fields;
@@ -1894,7 +1932,11 @@ export async function applyPlan(
 				}
 				case 'parent': {
 					// IMM-3226: a move to another scope; the server drops the links it leaves across scopes, and so does `saved`.
-					const step = await stepsApi.patch(serverId(o.stepId), { parent_step_id: o.parent === null ? null : serverId(o.parent), ...(o.ungroup ? { group_id: null } : {}) });
+					const step = await stepsApi.patch(serverId(o.stepId), {
+					parent_step_id: o.parent === null ? null : serverId(o.parent),
+					...(o.ungroup ? { group_id: null } : {}),
+					...(o.yield !== undefined ? { yield: o.yield } : {})
+				});
 					replace(step);
 					const scope = new Map(saved.steps.map((s) => [s.id, s.parent_step_id ?? null]));
 					saved.links = saved.links.filter((l) => l.to_step_id === null || scope.get(l.from_step_id) === scope.get(l.to_step_id));
