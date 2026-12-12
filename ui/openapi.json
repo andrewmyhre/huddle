@@ -7073,6 +7073,16 @@
               "array",
               "null"
             ]
+          },
+          "sections": {
+            "description": "Omit to keep. Not null; the whole new list of sections (IMM-3258), at most 50 (an empty list removes every section). An entry with an id keeps that section; one without adds a section. 422 for a first step that is not a top-level step of this workflow, two sections at one step, or a colour outside the palette.",
+            "items": {
+              "$ref": "#/components/schemas/WorkflowSectionIn"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "type": "object"
@@ -11670,6 +11680,16 @@
               "null"
             ]
           },
+          "sections": {
+            "description": "The named sections of the top-level steps, in step order (IMM-3258). Each runs from its first step to the next section's; the steps above the first are the unnamed default section. Annotation only: runs ignore them.",
+            "items": {
+              "$ref": "#/components/schemas/WorkflowSection"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "updated_at": {
             "format": "date-time",
             "type": "string"
@@ -11686,6 +11706,7 @@
           "description",
           "inputs",
           "outputs",
+          "sections",
           "created_by",
           "updated_by",
           "created_at",
@@ -12475,6 +12496,64 @@
           "answer",
           "error",
           "created_at"
+        ],
+        "type": "object"
+      },
+      "WorkflowSection": {
+        "additionalProperties": false,
+        "properties": {
+          "color": {
+            "description": "A colour of the UI's tone palette: gray, blue, green, amber, red, orange, purple, teal or pink.",
+            "type": "string"
+          },
+          "first_step_id": {
+            "description": "The top-level step the section starts at. It runs until the next section's first step.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "name": {
+            "description": "The section's name: 1 to 60 characters, no leading or trailing space.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "color",
+          "first_step_id"
+        ],
+        "type": "object"
+      },
+      "WorkflowSectionIn": {
+        "additionalProperties": false,
+        "properties": {
+          "color": {
+            "description": "One of gray, blue, green, amber, red, orange, purple, teal or pink.",
+            "type": "string"
+          },
+          "first_step_id": {
+            "description": "A top-level step of this workflow (not in a for-each's body). Each section starts at a different step.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "id": {
+            "description": "A section the workflow has, to keep (rename, recolour or move it). Omit for a new section.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "name": {
+            "description": "1 to 60 characters once trimmed, no NUL character.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "color",
+          "first_step_id"
         ],
         "type": "object"
       },

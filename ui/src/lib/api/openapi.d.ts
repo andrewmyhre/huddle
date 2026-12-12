@@ -8413,6 +8413,8 @@ export interface components {
             name?: string;
             /** @description Omit to keep. Not null; the whole new list (an empty list removes every output). Each is taken from a field of one of the workflow's steps: 422 for an unknown step or field, or a type that does not match. */
             outputs?: components["schemas"]["WorkflowDeclaredOutputIn"][] | null;
+            /** @description Omit to keep. Not null; the whole new list of sections (IMM-3258), at most 50 (an empty list removes every section). An entry with an id keeps that section; one without adds a section. 422 for a first step that is not a top-level step of this workflow, two sections at one step, or a colour outside the palette. */
+            sections?: components["schemas"]["WorkflowSectionIn"][] | null;
         };
         PatchWorkflowStepInputBody: {
             /** @description Omit to keep. Not null; the whole new list, in order. An entry with an id keeps that answer (a rename or a move keeps its id), one without is added, and an answer of the step left out is removed. An id that is not one of the step's, or listed twice, is 422. An empty list removes every answer. Otherwise the rules are those of create. */
@@ -10166,6 +10168,8 @@ export interface components {
             organization_id: string;
             /** @description The outputs a run produces, in order, each taken from a step's field (IMM-3177). A workflow that calls this one reads them as steps.<step>.output.<name>. */
             outputs: components["schemas"]["WorkflowDeclaredOutput"][] | null;
+            /** @description The named sections of the top-level steps, in step order (IMM-3258). Each runs from its first step to the next section's; the steps above the first are the unnamed default section. Annotation only: runs ignore them. */
+            sections: components["schemas"]["WorkflowSection"][] | null;
             /** Format: date-time */
             updated_at: string;
             /** @description The OIDC subject of the person who last changed it. */
@@ -10527,6 +10531,35 @@ export interface components {
              */
             step_kind: "prompt" | "join" | "sub_workflow" | "for_each" | "approval";
             step_name: string;
+        };
+        WorkflowSection: {
+            /** @description A colour of the UI's tone palette: gray, blue, green, amber, red, orange, purple, teal or pink. */
+            color: string;
+            /**
+             * Format: uuid
+             * @description The top-level step the section starts at. It runs until the next section's first step.
+             */
+            first_step_id: string;
+            /** Format: uuid */
+            id: string;
+            /** @description The section's name: 1 to 60 characters, no leading or trailing space. */
+            name: string;
+        };
+        WorkflowSectionIn: {
+            /** @description One of gray, blue, green, amber, red, orange, purple, teal or pink. */
+            color: string;
+            /**
+             * Format: uuid
+             * @description A top-level step of this workflow (not in a for-each's body). Each section starts at a different step.
+             */
+            first_step_id: string;
+            /**
+             * Format: uuid
+             * @description A section the workflow has, to keep (rename, recolour or move it). Omit for a new section.
+             */
+            id?: string;
+            /** @description 1 to 60 characters once trimmed, no NUL character. */
+            name: string;
         };
         WorkflowStep: {
             /** @description The answers the step declares, in order. Every step also has an implicit Any output, the fall-through when no declared answer is chosen; it is not listed here and may not be declared. */
