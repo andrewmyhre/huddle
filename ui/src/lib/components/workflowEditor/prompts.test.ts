@@ -168,3 +168,26 @@ describe('prompt placeholders in the new editor (IMM-3200)', () => {
 		expect(classify('steps.stra_e.output', s)).toBe('step');
 	});
 });
+
+describe('a body for-each’s yields in suggestions (IMM-3228)', () => {
+	const st = (id: string, title: string, extra: Partial<StepNode> = {}): StepNode => ({ id, title, prompt: '', outcomes: [{ id: `${id}-o`, label: null, fields: [{ id: `${id}-f`, label: 'Ids', type: 'list' }] }], ...extra });
+	const each = (id: string, name: string, extra: Partial<NonNullable<Flow['rows'][number]['forEach']>>): Flow['rows'][number] => ({ id, steps: [], forEach: { stepId: 'a', fieldId: 'a-f', concurrency: 1, workflowId: null, inputMap: {}, name, ...extra } });
+	const after = (fe: Flow['rows'][number]): Flow => ({ rows: [{ id: 'r1', steps: [st('a', 'Plan')] }, fe, { id: 'r9', steps: [st('z', 'Later')] }] });
+	const of = (flow: Flow) => stepValues(flow, 'z', []).filter((v) => v.path.startsWith('steps.each.'));
+
+	it('offers steps.<slug>.output.yields before the counts, a list of entries with their fields', () => {
+		const values = of(after(each('fe', 'Each', { body: [{ id: 'r2', steps: [st('b', 'Read', { yield: true })] }] })));
+		expect(values.map((v) => v.path)).toEqual(['steps.each.answer', ...['yields', 'count', 'finished', 'failed', 'skipped'].map((c) => `steps.each.output.${c}`)]);
+		expect(values[1]).toMatchObject({ type: 'object_list', group: 'Each', source: 'step' });
+		expect(values[1].itemFields?.map((f) => f.name)).toEqual(['item_index', 'step', 'answer', 'output']);
+		expect(classify('steps.each.output.yields', { inputs: [], values })).toBe('step');
+	});
+
+	it('offers no yields for a call form, loaded or picked, nor a for-each with neither yet', () => {
+		const counts = ['steps.each.answer', ...['count', 'finished', 'failed', 'skipped'].map((c) => `steps.each.output.${c}`)];
+		expect(of(after(each('fe', 'Each', { workflowId: 'w' }))).map((v) => v.path)).toEqual(counts);
+		const loaded = each('fe', 'Each', { body: [{ id: 'r2', steps: [{ id: 'fe:call', title: 'Workflow step', prompt: '', outcomes: [], kind: 'workflow', callWorkflowId: 'w', inputMap: {}, yield: true }] }] });
+		expect(of(after(loaded)).map((v) => v.path)).toEqual(counts);
+		expect(of(after(each('fe', 'Each', {}))).map((v) => v.path)).toEqual(counts);
+	});
+});
