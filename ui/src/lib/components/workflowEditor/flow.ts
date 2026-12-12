@@ -57,15 +57,33 @@ export interface StepNode {
 	 * answer), `showOutputs` the earlier outputs shown beside the message and `gateFields` the values the person may fill
 	 * in, whatever they answer. Unset is a prompt step.
 	 */
-	kind?: 'approval';
+	kind?: StepKind;
 	showOutputs?: string[];
 	gateFields?: OutputFieldDraft[];
+	/**
+	 * IMM-3224: a Workflow step's called workflow (the server's sub_workflow `call_workflow_id`), null until one is
+	 * picked. Picked and mapped on the Workflow card (IMM-3227); unset on other kinds.
+	 */
+	callWorkflowId?: string | null;
+	/** IMM-3224: each input of a Workflow step's called workflow mapped to a template (the server's `input_map`). */
+	inputMap?: Record<string, string>;
+	/**
+	 * IMM-3224 (ADR 0006 3.5): each finished execution of this step appends an entry to its for-each's `yields`. Valid
+	 * only inside a for-each body: setYield refuses it elsewhere, and a step moved out of every body loses it.
+	 */
+	yield?: boolean;
 }
 
-export type StepChange = Partial<Pick<StepNode, 'title' | 'prompt' | 'outcomes' | 'showOutputs' | 'gateFields'>>;
+/** IMM-3224: what a step is: unset a prompt step, an approval gate (IMM-3230), or a Workflow step (the server's sub_workflow). */
+export type StepKind = 'approval' | 'workflow';
+
+export type StepChange = Partial<Pick<StepNode, 'title' | 'prompt' | 'outcomes' | 'showOutputs' | 'gateFields' | 'callWorkflowId' | 'inputMap'>>;
 
 /** IMM-3230: whether a step is an approval gate. */
 export const isGate = (step: StepNode): boolean => step.kind === 'approval';
+
+/** IMM-3224: whether a step is a Workflow step, which runs another workflow and waits for it. */
+export const isWorkflowStep = (step: StepNode): boolean => step.kind === 'workflow';
 
 /** IMM-3230: the answers a new gate starts with, as the classic editor's. */
 export const GATE_ANSWERS = ['Approve', 'Request changes'];
@@ -95,9 +113,9 @@ export interface Row {
 	/** Only matters for a parallel group. All succeed when unset. */
 	waitFor?: WaitFor;
 	/**
-	 * Set on a for-each container: it runs a picked workflow once per item of a step's list output, up to
-	 * `concurrency` items at a time (the server allows 1 to 4). It has no steps of its own (IMM-3191): the called
-	 * workflow is edited on its own page, and the container only shows it, so it reads as nested.
+	 * Set on a for-each container: it runs its body once per item of a step's list output, up to `concurrency` items at
+	 * a time (the server allows 1 to 4). It has no steps of its own: its body holds them (IMM-3224), or in the call form
+	 * it runs a picked workflow, edited on its own page (IMM-3191).
 	 */
 	forEach?: ForEach;
 	/**
@@ -121,13 +139,44 @@ export interface ForEach {
 	stepId: string;
 	fieldId: string;
 	concurrency: number;
-	/** The workflow run once per item, null until one is picked (IMM-3191). */
+	/**
+	 * The call form (IMM-3191, ADR 0006 3.6): the workflow run once per item, null until one is picked. Shown as a body
+	 * holding one Workflow step; a step added to that body moves the call onto a real Workflow step first (openBody).
+	 * IMM-3225 and IMM-3226 load and save it as such a body; until then it stays here, as the server holds it.
+	 */
 	workflowId: string | null;
 	/** Each input of the called workflow mapped to a template; the item is {{item}} (IMM-3191). */
 	inputMap: Record<string, string>;
 	/** Its name as a server step (IMM-3191): unique among the workflow's steps, like a step's title. */
 	name: string;
+	/**
+	 * IMM-3224 (ADR 0006): the inline body, run once per item: rows of the same kinds as the top level, nested for-each
+	 * included. Unset is empty. Never holds a row while `workflowId` is set.
+	 */
+	body?: Row[];
 }
+
+/** IMM-3224: a for-each's body rows; unset is empty. */
+export const bodyOf = (fe: ForEach): Row[] => fe.body ?? [];
+
+/**
+ * IMM-3224: where a row sits: null at the top level, else the row id of the for-each whose body holds it. Each scope
+ * runs on its own: links stay inside it (ADR 0006 3.2).
+ */
+export type Scope = string | null;
+
+/**
+ * IMM-3224: how deep for-each bodies may nest. Each item of a body runs as a child run a level deeper, runs nest at most
+ * 5 levels (maxRunDepth, server/workflow_childruns.go), and the server warns past 4 bodies (`deep_body`, ADR 0006 3.8);
+ * a Workflow step in the deepest body takes the fifth level.
+ */
+export const MAX_BODY_DEPTH = 4;
+
+/** IMM-3224: the hint when a drop would nest bodies too deep. */
+export const DEPTH_HINT = `For-each bodies nest at most ${MAX_BODY_DEPTH} deep: each item runs a level deeper, and runs nest at most 5 levels.`;
+
+/** IMM-3224: the hint when a for-each is dropped into its own body. */
+export const OWN_BODY_HINT = 'A for-each can’t go into its own body.';
 
 /** The template that hands a for-each's item to the called workflow (IMM-3191). */
 export const ITEM = '{{item}}';
@@ -143,8 +192,12 @@ export interface Flow {
 	rows: Row[];
 }
 
-/** Where a dragged step lands: beside a step (joining its group), or as a row of its own before a row (null: at the end). */
-export type DropTarget = { kind: 'beside'; stepId: string; side: 'before' | 'after' } | { kind: 'row'; before: string | null };
+/**
+ * Where a dragged step lands: beside a step (joining its group), or as a row of its own before a row (null: at the end)
+ * of a scope (IMM-3224: a for-each's body by its row id; unset or null, the top level). A dragged container only lands
+ * as a row.
+ */
+export type DropTarget = { kind: 'beside'; stepId: string; side: 'before' | 'after' } | { kind: 'row'; before: string | null; scope?: Scope };
 
 /** IMM-3193: a row with under 2 steps is no group, so it carries no mode or rule, as a reload would build it. */
 function ungroup(r: Row): Row {
@@ -153,8 +206,79 @@ function ungroup(r: Row): Row {
 	return rest;
 }
 
-/** Rows left with no steps go, except a for-each, which never has steps (IMM-3191); rows left under 2 steps lose their group settings (IMM-3193). */
-const prune = (rows: Row[]) => rows.filter((r) => r.steps.length > 0 || r.forEach).map(ungroup);
+/**
+ * Rows left with no steps go, except a for-each, which never has steps (IMM-3191); rows left under 2 steps lose their
+ * group settings (IMM-3193). IMM-3224: the same in every body, and a for-each keeps an empty body (it shows a drop target).
+ */
+const prune = (rows: Row[]): Row[] => rows.filter((r) => r.steps.length > 0 || r.forEach).map((r) => ungroup(r.forEach?.body ? { ...r, forEach: { ...r.forEach, body: prune(r.forEach.body) } } : r));
+
+/** IMM-3224: every row at every depth, in flow order: each for-each's body right after it. */
+export function allRows(rows: Row[]): Row[] {
+	return rows.flatMap((r) => [r, ...(r.forEach ? allRows(bodyOf(r.forEach)) : [])]);
+}
+
+/** IMM-3224: every row at every depth through `f`, a body's rows before the for-each holding them. */
+function mapRows(rows: Row[], f: (r: Row) => Row): Row[] {
+	return rows.map((r) => f(r.forEach?.body ? { ...r, forEach: { ...r.forEach, body: mapRows(r.forEach.body, f) } } : r));
+}
+
+/** IMM-3224: the rows of one scope, or undefined when no for-each has that row id. */
+export function rowsIn(rows: Row[], scope: Scope): Row[] | undefined {
+	if (scope === null) return rows;
+	const fe = allRows(rows).find((r) => r.id === scope)?.forEach;
+	return fe ? bodyOf(fe) : undefined;
+}
+
+/** IMM-3224: the rows with one scope's rows replaced by `f` of them. */
+function withRowsIn(rows: Row[], scope: Scope, f: (rows: Row[]) => Row[]): Row[] {
+	if (scope === null) return f(rows);
+	return rows.map((r) => {
+		if (!r.forEach) return r;
+		if (r.id === scope) return { ...r, forEach: { ...r.forEach, body: f(bodyOf(r.forEach)) } };
+		return r.forEach.body ? { ...r, forEach: { ...r.forEach, body: withRowsIn(r.forEach.body, scope, f) } } : r;
+	});
+}
+
+/** IMM-3224: the first row at any depth `match` takes, with its scope, that scope's rows and its index there. */
+function locate(rows: Row[], match: (r: Row) => boolean, scope: Scope = null): { scope: Scope; rows: Row[]; index: number } | undefined {
+	for (let i = 0; i < rows.length; i++) {
+		const r = rows[i];
+		if (match(r)) return { scope, rows, index: i };
+		const inner = r.forEach && locate(bodyOf(r.forEach), match, r.id);
+		if (inner) return inner;
+	}
+	return undefined;
+}
+
+/** IMM-3224: the scope a row sits in, or undefined when the flow has no such row. */
+export const scopeOfRow = (flow: Flow, rowId: string): Scope | undefined => locate(flow.rows, (r) => r.id === rowId)?.scope;
+
+/** IMM-3224: the scope a step sits in, or undefined when the flow has no such step. */
+export const scopeOfStep = (flow: Flow, stepId: string): Scope | undefined => locate(flow.rows, (r) => r.steps.some((s) => s.id === stepId))?.scope;
+
+/** IMM-3224: how many bodies hold a scope: 0 the top level, 1 a top-level for-each's body, and so on (-1: no such scope). */
+export function scopeDepth(flow: Flow, scope: Scope): number {
+	let depth = 0;
+	for (let s: Scope | undefined = scope; s !== null; s = scopeOfRow(flow, s), depth++) if (s === undefined) return -1;
+	return depth;
+}
+
+/** IMM-3224: how many bodies nest inside a row, itself included: 0 for any row but a for-each. */
+export function rowBodyDepth(row: Row): number {
+	return row.forEach ? 1 + Math.max(0, ...bodyOf(row.forEach).map(rowBodyDepth)) : 0;
+}
+
+/** IMM-3224: a step without the yield flag. */
+function dropYield(step: StepNode): StepNode {
+	if (step.yield === undefined) return step;
+	const { yield: _yield, ...rest } = step;
+	return rest;
+}
+
+/** IMM-3224: a row's own steps without the yield flag, for a row leaving every body (its for-each bodies keep theirs). */
+function withoutYield(row: Row): Row {
+	return row.steps.some((s) => s.yield !== undefined) ? { ...row, steps: row.steps.map(dropYield) } : row;
+}
 
 /** A step's title when it has none. */
 export const UNTITLED = 'Untitled step';
@@ -166,28 +290,50 @@ export function emptyFlow(): Flow {
 
 /** Every step, in flow order. */
 export function steps(flow: Flow): StepNode[] {
-	return flow.rows.flatMap((r) => r.steps);
+	// IMM-3224: bodies included, each right after its for-each.
+	return allRows(flow.rows).flatMap((r) => r.steps);
 }
 
 function nextId(flow: Flow, prefix: 'row' | 'step'): string {
-	const ids = prefix === 'row' ? flow.rows.map((r) => r.id) : steps(flow).map((s) => s.id);
+	// IMM-3224: ids are unique at every depth.
+	const ids = prefix === 'row' ? allRows(flow.rows).map((r) => r.id) : steps(flow).map((s) => s.id);
 	const n = Math.max(0, ...ids.map((id) => Number(id.slice(prefix.length + 1)) || 0));
 	return `${prefix}-${n + 1}`;
 }
 
 /** The flow with one step's fields changed. */
 export function updateStep(flow: Flow, id: string, change: StepChange): Flow {
-	return { rows: flow.rows.map((r) => ({ ...r, steps: r.steps.map((s) => (s.id === id ? { ...s, ...change } : s)) })) };
+	return { rows: mapRows(flow.rows, (r) => ({ ...r, steps: r.steps.map((s) => (s.id === id ? { ...s, ...change } : s)) })) };
 }
 
-/** The flow with one row's group settings changed. */
+/** The flow with one row's group settings changed (IMM-3224: at any depth). */
 export function updateRow(flow: Flow, id: string, change: RowChange): Flow {
-	return { rows: flow.rows.map((r) => (r.id === id ? { ...r, ...change } : r)) };
+	return { rows: mapRows(flow.rows, (r) => (r.id === id ? { ...r, ...change } : r)) };
 }
 
-/** The flow without one step; a row left empty goes too. */
+/** The flow without one step; a row left empty goes too (IMM-3224: at any depth). */
 export function deleteStep(flow: Flow, id: string): Flow {
-	return { rows: prune(flow.rows.map((r) => ({ ...r, steps: r.steps.filter((s) => s.id !== id) }))) };
+	return { rows: prune(mapRows(flow.rows, (r) => ({ ...r, steps: r.steps.filter((s) => s.id !== id) }))) };
+}
+
+/**
+ * IMM-3224 (ADR 0006 3.6): the flow with a call-form for-each's call moved into its body as one yielding Workflow
+ * step, so the body can take more. Any other scope is left as it is.
+ */
+export function openBody(flow: Flow, scope: Scope): Flow {
+	if (scope === null) return flow;
+	const fe = allRows(flow.rows).find((r) => r.id === scope)?.forEach;
+	if (!fe?.workflowId || bodyOf(fe).length > 0) return flow;
+	const step: StepNode = { id: nextId(flow, 'step'), title: freeTitle(flow, 'Workflow step'), prompt: '', outcomes: [], kind: 'workflow', callWorkflowId: fe.workflowId, inputMap: fe.inputMap, yield: true };
+	return updateRow(flow, scope, { forEach: { ...fe, workflowId: null, inputMap: {}, body: [{ id: nextId(flow, 'row'), steps: [step] }] } });
+}
+
+/** IMM-3224: the flow with a step as a new last row of a scope (a call-form body opened first), or unchanged when there is no such scope. */
+function addRow(flow: Flow, scope: Scope, make: (flow: Flow) => StepNode): Flow {
+	const base = openBody(flow, scope);
+	if (!rowsIn(base.rows, scope)) return flow;
+	const row: Row = { id: nextId(base, 'row'), steps: [make(base)] };
+	return { rows: withRowsIn(base.rows, scope, (rows) => [...rows, row]) };
 }
 
 /**
@@ -195,9 +341,13 @@ export function deleteStep(flow: Flow, id: string): Flow {
  * other step has (New step, New step 2, ...), because the server refuses two
  * steps of one workflow with the same name (IMM-3189).
  */
-export function addStep(flow: Flow): Flow {
-	const step: StepNode = { id: nextId(flow, 'step'), title: freeTitle(flow, 'New step'), prompt: '', outcomes: [] };
-	return { rows: [...flow.rows, { id: nextId(flow, 'row'), steps: [step] }] };
+export function addStep(flow: Flow, scope: Scope = null): Flow {
+	return addRow(flow, scope, (f) => ({ id: nextId(f, 'step'), title: freeTitle(f, 'New step'), prompt: '', outcomes: [] }));
+}
+
+/** IMM-3224: the flow with a new Workflow step as the last row of a scope, titled Workflow step (or 2, ...), with no workflow picked. */
+export function addWorkflowStep(flow: Flow, scope: Scope = null): Flow {
+	return addRow(flow, scope, (f) => ({ id: nextId(f, 'step'), title: freeTitle(f, 'Workflow step'), prompt: '', outcomes: [], kind: 'workflow', callWorkflowId: null, inputMap: {} }));
 }
 
 /** A title no step of the flow has: the base, then the base with 2, 3, ... (IMM-3189). */
@@ -212,17 +362,30 @@ function freeTitle(flow: Flow, base: string): string {
  * IMM-3230: the flow with a new approval gate as its last row, titled Approval (or Approval 2, ...), with no message
  * yet and the answers Approve and Request changes.
  */
-export function addApproval(flow: Flow): Flow {
-	const step: StepNode = {
-		id: nextId(flow, 'step'),
-		title: freeTitle(flow, 'Approval'),
+export function addApproval(flow: Flow, scope: Scope = null): Flow {
+	return addRow(flow, scope, (f) => ({
+		id: nextId(f, 'step'),
+		title: freeTitle(f, 'Approval'),
 		prompt: '',
 		kind: 'approval',
 		outcomes: GATE_ANSWERS.map((label) => newOutcome(label)),
 		showOutputs: [],
 		gateFields: []
-	};
-	return { rows: [...flow.rows, { id: nextId(flow, 'row'), steps: [step] }] };
+	}));
+}
+
+/**
+ * IMM-3224: why a step or a row may not move to a target, in the person's words, or null. A for-each never goes into
+ * its own body, and bodies nest at most MAX_BODY_DEPTH deep. A step can always move: only a for-each adds a level.
+ */
+export function moveProblem(flow: Flow, moved: { rowId: string } | { stepId: string }, target: DropTarget): string | null {
+	if (!('rowId' in moved)) return null;
+	const row = allRows(flow.rows).find((r) => r.id === moved.rowId);
+	if (!row) return null;
+	const scope = target.kind === 'row' ? (target.scope ?? null) : scopeOfStep(flow, target.stepId);
+	if (scope === undefined) return null;
+	if (scope !== null && allRows([row]).some((r) => r.id === scope)) return OWN_BODY_HINT;
+	return scopeDepth(flow, scope) + rowBodyDepth(row) > MAX_BODY_DEPTH ? DEPTH_HINT : null;
 }
 
 /**
@@ -231,36 +394,83 @@ export function addApproval(flow: Flow): Flow {
  * empty goes, and a move that changes nothing returns the same structure.
  */
 export function moveStep(flow: Flow, id: string, target: DropTarget): Flow {
-	const from = flow.rows.findIndex((r) => r.steps.some((s) => s.id === id));
-	if (from < 0) return flow;
+	const from = locate(flow.rows, (r) => r.steps.some((s) => s.id === id));
+	if (!from) return flow;
 	if (target.kind === 'beside' && target.stepId === id) return flow;
-	const step = flow.rows[from].steps.find((s) => s.id === id)!;
+	// IMM-3224: the scope it lands in, at any depth; a call-form body is opened to take it.
+	const to = target.kind === 'beside' ? scopeOfStep(flow, target.stepId) : (target.scope ?? null);
+	if (to === undefined || !rowsIn(flow.rows, to)) return flow;
+	const base = openBody(flow, to);
+	const src = from.rows[from.index];
+	const moved = src.steps.find((s) => s.id === id)!;
+	// IMM-3224: yield is for body steps only.
+	const step = to === null ? dropYield(moved) : moved;
 	// A row the step leaves empty goes.
-	const emptied = flow.rows[from].steps.length === 1;
+	const emptied = src.steps.length === 1;
 	// IMM-3193: group settings are settled once the final rows are built (prune, ungroup), so a step put back beside its sibling keeps them.
-	const rows = flow.rows.map((r, i) => (i === from ? { ...r, steps: r.steps.filter((s) => s.id !== id) } : r));
+	let rows = withRowsIn(base.rows, from.scope, (rs) => rs.map((r) => (r.id === src.id ? { ...r, steps: r.steps.filter((s) => s.id !== id) } : r)));
 
 	if (target.kind === 'beside') {
-		const at = rows.findIndex((r) => r.steps.some((s) => s.id === target.stepId));
-		if (at < 0) return flow;
-		const row = rows[at];
-		const i = row.steps.findIndex((s) => s.id === target.stepId) + (target.side === 'after' ? 1 : 0);
-		const steps2 = [...row.steps.slice(0, i), step, ...row.steps.slice(i)];
-		// IMM-3194: a step that lands last in a Repeat with no until picked takes its first named outcome, as addRepeat does.
-		const first = step.outcomes.find((o) => o.label !== null);
-		const pick = row.repeat && !untilOf({ ...row, steps: steps2 }) && steps2[steps2.length - 1] === step && first;
-		rows[at] = { ...row, steps: steps2, ...(pick ? { repeat: { untilOutcomeId: first.id } } : {}) };
-		return { rows: prune(rows) };
+		let found = false;
+		rows = withRowsIn(rows, to, (rs) =>
+			rs.map((row) => {
+				const i0 = row.steps.findIndex((s) => s.id === target.stepId);
+				if (i0 < 0) return row;
+				found = true;
+				const i = i0 + (target.side === 'after' ? 1 : 0);
+				const steps2 = [...row.steps.slice(0, i), step, ...row.steps.slice(i)];
+				// IMM-3194: a step that lands last in a Repeat with no until picked takes its first named outcome, as addRepeat does.
+				const first = step.outcomes.find((o) => o.label !== null);
+				const pick = row.repeat && !untilOf({ ...row, steps: steps2 }) && steps2[steps2.length - 1] === step && first;
+				return { ...row, steps: steps2, ...(pick ? { repeat: { untilOutcomeId: first.id } } : {}) };
+			})
+		);
+		return found ? { rows: prune(rows) } : flow;
 	}
 
 	// Its own row: keep the old row's id when the step leaves it empty, so the move reads as the same row moving.
-	let at = target.before === null ? rows.length : rows.findIndex((r) => r.id === target.before);
+	const into = rowsIn(rows, to)!;
+	const back = emptied && target.before === src.id;
+	if (back && to !== from.scope) return flow;
+	if (target.before !== null && !back && !into.some((r) => r.id === target.before)) return flow;
+	const id2 = emptied ? src.id : nextId(base, 'row');
+	rows = withRowsIn(rows, from.scope, (rs) => rs.filter((r) => !(r.id === src.id && emptied)));
+	rows = withRowsIn(rows, to, (rs) => {
+		const at = back ? from.index : target.before === null ? rs.length : rs.findIndex((r) => r.id === target.before);
+		return [...rs.slice(0, at), { id: id2, steps: [step] }, ...rs.slice(at)];
+	});
+	return { rows: prune(rows) };
+}
+
+/**
+ * IMM-3224: the flow with a whole row (a step's row, a group, a Repeat or a for-each with its body) moved to a row
+ * target at any depth. Unchanged when it would not move or moveProblem refuses it. Its steps lose yield at the top level.
+ */
+export function moveRow(flow: Flow, rowId: string, target: DropTarget): Flow {
+	if (target.kind !== 'row' || target.before === rowId || moveProblem(flow, { rowId }, target)) return flow;
+	const from = locate(flow.rows, (r) => r.id === rowId);
+	const to = target.scope ?? null;
+	if (!from || !rowsIn(flow.rows, to)) return flow;
+	const base = openBody(flow, to);
+	const row = to === null ? withoutYield(from.rows[from.index]) : from.rows[from.index];
+	let rows = withRowsIn(base.rows, from.scope, (rs) => rs.filter((r) => r.id !== rowId));
+	const into = rowsIn(rows, to)!;
+	const at = target.before === null ? into.length : into.findIndex((r) => r.id === target.before);
 	if (at < 0) return flow;
-	const kept = rows.filter((r, i) => !(i === from && emptied) && (r.steps.length > 0 || r.forEach)).map(ungroup);
-	if (emptied && from < at) at -= 1;
-	const id2 = emptied ? flow.rows[from].id : nextId(flow, 'row');
-	kept.splice(at, 0, { id: id2, steps: [step] });
-	return { rows: kept };
+	rows = withRowsIn(rows, to, (rs) => [...rs.slice(0, at), row, ...rs.slice(at)]);
+	return { rows: prune(rows) };
+}
+
+/** IMM-3224: whether a step may yield: only in a for-each body (ADR 0006 3.5). */
+export const canYield = (flow: Flow, stepId: string): boolean => {
+	const scope = scopeOfStep(flow, stepId);
+	return scope !== undefined && scope !== null;
+};
+
+/** IMM-3224: the flow with a step's yield flag set or cleared; setting it outside a body changes nothing. */
+export function setYield(flow: Flow, stepId: string, on: boolean): Flow {
+	if (on && !canYield(flow, stepId)) return flow;
+	return { rows: mapRows(flow.rows, (r) => ({ ...r, steps: r.steps.map((s) => (s.id !== stepId ? s : on ? { ...s, yield: true } : dropYield(s))) })) };
 }
 
 let fieldSeq = 0;
@@ -340,7 +550,7 @@ export const canForEach = (step: StepNode, fieldId: string): boolean =>
 	step.outcomes.some((o) => o.label === null && o.fields.some((f) => f.id === fieldId && f.type === 'list'));
 
 /** Every name a step or a for-each of the flow holds, lower-cased: the server's step names are unique ignoring case. */
-const takenNames = (flow: Flow) => new Set([...steps(flow).map((s) => s.title.trim()), ...flow.rows.flatMap((r) => (r.forEach ? [r.forEach.name] : []))].map((n) => n.toLowerCase()));
+const takenNames = (flow: Flow) => new Set([...steps(flow).map((s) => s.title.trim()), ...allRows(flow.rows).flatMap((r) => (r.forEach ? [r.forEach.name] : []))].map((n) => n.toLowerCase()));
 
 /** A name no step or for-each holds: the base, or the base with 2, 3, ... (cut to the server's 100 characters). */
 function uniqueName(base: string, taken: Set<string>): string {
@@ -352,24 +562,34 @@ function uniqueName(base: string, taken: Set<string>): string {
 
 /**
  * The flow with a for-each over a step's list output, as a container right after the step's row with no workflow
- * picked yet (IMM-3191). One per output: asking again changes nothing.
+ * picked yet (IMM-3191). One per output: asking again changes nothing. IMM-3224: in the step's own scope, and not
+ * when that would nest bodies past MAX_BODY_DEPTH (see canAddForEach).
  */
 export function addForEach(flow: Flow, stepId: string, fieldId: string): Flow {
-	if (flow.rows.some((r) => r.forEach?.stepId === stepId && r.forEach.fieldId === fieldId)) return flow;
-	const at = flow.rows.findIndex((r) => r.steps.some((s) => s.id === stepId));
-	if (at < 0) return flow;
-	const step = flow.rows[at].steps.find((s) => s.id === stepId)!;
+	if (allRows(flow.rows).some((r) => r.forEach?.stepId === stepId && r.forEach.fieldId === fieldId)) return flow;
+	const from = locate(flow.rows, (r) => r.steps.some((s) => s.id === stepId));
+	if (!from || !canAddForEach(flow, stepId)) return flow;
+	const step = from.rows[from.index].steps.find((s) => s.id === stepId)!;
 	// IMM-3191: only over a list every run of the step has.
 	if (!canForEach(step, fieldId)) return flow;
 	const field = fieldsOf(step).find((f) => f.id === fieldId);
 	const name = uniqueName(`For each ${field?.label.trim() || 'item'}`, takenNames(flow));
 	const row: Row = { id: nextId(flow, 'row'), steps: [], forEach: { stepId, fieldId, concurrency: 1, workflowId: null, inputMap: {}, name } };
-	return { rows: [...flow.rows.slice(0, at + 1), row, ...flow.rows.slice(at + 1)] };
+	const at = from.index;
+	return { rows: withRowsIn(flow.rows, from.scope, (rs) => [...rs.slice(0, at + 1), row, ...rs.slice(at + 1)]) };
 }
 
-/** The flow without a for-each (IMM-3191: it holds no steps, so nothing stays behind). */
+/** IMM-3224: whether a for-each may be made beside a step: its body would be one level deeper than the step's scope. */
+export function canAddForEach(flow: Flow, stepId: string): boolean {
+	const scope = scopeOfStep(flow, stepId);
+	return scope !== undefined && scopeDepth(flow, scope) + 1 <= MAX_BODY_DEPTH;
+}
+
+/** The flow without a for-each, at any depth (IMM-3224: its body goes with it; undo brings both back). */
 export function removeForEach(flow: Flow, rowId: string): Flow {
-	return { rows: flow.rows.filter((r) => r.id !== rowId) };
+	const from = locate(flow.rows, (r) => r.id === rowId);
+	if (!from) return flow;
+	return { rows: withRowsIn(flow.rows, from.scope, (rs) => rs.filter((r) => r.id !== rowId)) };
 }
 
 /** A workflow a for-each may call, as much of it as picking needs (IMM-3191). */
@@ -397,7 +617,8 @@ export function unmappedInputs(fe: ForEach, w: Callee): string[] {
  * repeat holds steps in sequence only) or already in a repeat (the cap counts across the outer loop's passes) may not.
  */
 export function canRepeat(flow: Flow, stepId: string): boolean {
-	const row = flow.rows.find((r) => r.steps.some((s) => s.id === stepId));
+	// IMM-3224: at any depth, and a Workflow step too.
+	const row = allRows(flow.rows).find((r) => r.steps.some((s) => s.id === stepId));
 	return !!row && !row.repeat && !row.forEach && row.steps.length === 1;
 }
 
@@ -407,7 +628,7 @@ export function canRepeat(flow: Flow, stepId: string): boolean {
  */
 export function addRepeat(flow: Flow, stepId: string): Flow {
 	if (!canRepeat(flow, stepId)) return flow;
-	const row = flow.rows.find((r) => r.steps.some((s) => s.id === stepId))!;
+	const row = allRows(flow.rows).find((r) => r.steps.some((s) => s.id === stepId))!;
 	const first = row.steps[0].outcomes.find((o) => o.label !== null);
 	return updateRow(flow, row.id, { repeat: { untilOutcomeId: first?.id ?? null } });
 }
@@ -436,7 +657,7 @@ export const REPEAT_OUTCOMES = [DONE, 'Try again'];
  * named outcomes already.
  */
 export function giveRepeatOutcomes(flow: Flow, rowId: string): Flow {
-	const row = flow.rows.find((r) => r.id === rowId);
+	const row = allRows(flow.rows).find((r) => r.id === rowId);
 	const last = row?.repeat ? repeatLast(row) : undefined;
 	if (!row || !last || hasNamedOutcome(last)) return flow;
 	const done = last.outcomes[0] ? { ...last.outcomes[0], label: DONE } : newOutcome(DONE);
