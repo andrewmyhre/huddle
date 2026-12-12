@@ -14,8 +14,7 @@ const calls = (): ForEachCalls => ({
 	steps: vi.fn(async () => ['Plan', 'Build']),
 	href: (id: string) => `/wf/${id}`,
 	open: vi.fn(async () => null),
-	create: vi.fn(async () => null),
-	classic: '/classic'
+	create: vi.fn(async () => null)
 });
 
 function setup(flow: Flow, extra: Record<string, unknown> = {}) {

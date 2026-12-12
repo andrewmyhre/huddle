@@ -1,7 +1,7 @@
 import { availableValues, itemValues, type ValueOption } from '$lib/workflowValues';
 import { previewNames } from '$lib/api/outputFields';
 import { labelFromName, MAX_INPUT_NAME, MAX_INPUTS, newInput, type InputDraft } from './inputs';
-import { fieldsOf, forEachSource, modeOf, rowsIn, scopeOfRow, scopeOfStep, UNTITLED, type Flow, type OutputType, type Row, type Scope } from './flow';
+import { allRows, bodyOf, fieldsOf, forEachSource, modeOf, rowsIn, scopeOfRow, scopeOfStep, UNTITLED, updateRow, type Flow, type OutputType, type Row, type Scope } from './flow';
 import { slugOf } from './serverFlow';
 
 /**
@@ -224,6 +224,22 @@ export function stepValues(flow: Flow, stepId: string, inputs: InputDraft[], sav
 	return [...options.filter(isInput), ...itemValues(options, listPath), ...options.filter((o) => !isInput(o))];
 }
 
+/** IMM-3227: the id of the stand-in step bodyValues puts first in a body. */
+const PROBE = 'imm-3227-probe';
+
+/**
+ * IMM-3227: what a template at the start of a for-each's body may use (a call-form for-each's mapping): as stepValues
+ * gives a step placed first in that body, so the item, the inputs and the outer steps before the for-each.
+ */
+export function bodyValues(flow: Flow, rowId: string, inputs: InputDraft[], savedName?: (fieldId: string) => string | undefined): ValueOption[] {
+	const row = allRows(flow.rows).find((r) => r.id === rowId);
+	if (!row?.forEach) return [];
+	const probe: Row = { id: `${PROBE}-row`, steps: [{ id: PROBE, title: PROBE, prompt: '', outcomes: [] }] };
+	const probed = updateRow(flow, rowId, { forEach: { ...row.forEach, body: [probe, ...bodyOf(row.forEach)] } });
+	// The stand-in is never before itself, so it offers nothing of its own.
+	return stepValues(probed, PROBE, inputs, savedName);
+}
+
 /**
  * IMM-3200: what the page gives each step card through Svelte context (the graph between them is left alone): the
  * values a step's prompt may use, and how many inputs the workflow declares (for the 20-input cap). Functions, so a
@@ -234,6 +250,8 @@ export interface PromptHelp {
 	inputCount(): number;
 	/** IMM-3230: the name a field is saved under on the server, if it has been saved. */
 	savedName?(fieldId: string): string | undefined;
+	/** IMM-3227: the values a call-form for-each's mapping may use (bodyValues). */
+	bodyValues?(rowId: string): ValueOption[];
 }
 
 export const PROMPT_HELP = Symbol('IMM-3200 prompt help');

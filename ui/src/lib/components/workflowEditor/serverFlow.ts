@@ -5,6 +5,7 @@ import { workflowLinkErrorText, type WorkflowLinksRegistry, type WorkflowStepLin
 import { ANY_ANSWER, workflowStepErrorText, type AnswerInput, type StepFields, type WorkflowStep, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 import { allRows, bodyOf, forEachSource, isWorkflowStep, forEachWarning, GATE_COMMENT, isGate, MAX_SHOW_OUTPUTS, modeOf, showOutputProblem, repeatLast, steps as flowSteps, UNTITLED, untilChoices, untilOf, type Flow, type ForEach, type GroupMode, type Outcome, type OutputType, type Row, type StepNode, type WaitFor, waitForOf } from './flow';
 import { templateProblem } from './prompts';
+import { inputMapProblem } from './inputMap';
 
 /**
  * Loading and saving the new editor's flow (IMM-3189). The server keeps steps
@@ -662,7 +663,8 @@ export function asCallForm(flow: Flow): Flow {
 /**
  * IMM-3225: a for-each row as the graph draws it. A call form loaded as its one-step body (`callKey`) reads as the call
  * form, as on main, so ForEachBody shows its call card with Change. `pick` writes a pick from there back: a new
- * workflow into that one call step, and Change (no workflow) to an empty body, ready for the picker or steps.
+ * workflow into that one call step, and Change (no workflow) to an empty body, ready for the picker or steps. IMM-3227:
+ * Change keeps the mapping, so the next pick keeps it too.
  */
 export function callFormView(row: Row & { forEach: ForEach }): { forEach: ForEach; pick: (next: ForEach) => ForEach } {
 	const fe = row.forEach;
@@ -674,7 +676,7 @@ export function callFormView(row: Row & { forEach: ForEach }): { forEach: ForEac
 		forEach: folded,
 		pick: (next) =>
 			next.workflowId === null
-				? { ...next, inputMap: {}, body: [] }
+				? { ...next, body: [] }
 				: { ...next, workflowId: null, inputMap: {}, body: [{ ...callRow, steps: [{ ...callRow.steps[0], callWorkflowId: next.workflowId, inputMap: { ...next.inputMap } }] }] }
 	};
 }
@@ -1246,11 +1248,16 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 			const want = forEachOf(flow, it.row, order, fieldNames, visible.get(it.id) ?? new Set());
 			if ('problem' in want) return want;
 			const name = fe.name.trim();
+			// IMM-3227: a body form saves no mapping. One kept by Change (no workflow, no body yet) waits for the next pick.
+			const feMap = fe.workflowId === null && bodyOf(fe).length > 0 ? {} : fe.inputMap;
+			// IMM-3227: as a Workflow step's, the call form's mapping.
+			const badMap = inputMapProblem(name, feMap);
+			if (badMap) return { problem: badMap };
 			if (!before) {
 				const record = restore?.get(it.id);
 				const body: Body & { name: string } = { name, kind: 'for_each', list_path: want.list_path, concurrency: fe.concurrency, ...(record?.kind === 'for_each' ? hiddenOf(record) : {}) };
 				if (fe.workflowId) body.call_workflow_id = fe.workflowId;
-				if (Object.keys(fe.inputMap).length > 0) body.input_map = fe.inputMap;
+				if (Object.keys(feMap).length > 0) body.input_map = feMap;
 				creates.push({ op: 'create', stepId: it.id, body, fieldNames: [], ...parentOfItem(it) });
 				continue;
 			}
@@ -1260,7 +1267,7 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 			if (fe.concurrency !== (before.concurrency || 1)) body.concurrency = fe.concurrency;
 			const call: Body = {};
 			if (fe.workflowId !== (before.call_workflow_id ?? null)) call.call_workflow_id = fe.workflowId;
-			if (!sameMap(fe.inputMap, before.input_map ?? {})) call.input_map = fe.inputMap;
+			if (!sameMap(feMap, before.input_map ?? {})) call.input_map = feMap;
 			// IMM-3226 (ADR 0006 3.6): back to the call form, the call waits for the body steps to go (the server refuses both).
 			if (fe.workflowId !== null && Object.keys(call).length > 0 && saved.steps.some((s) => s.parent_step_id === before.id)) calls.push({ op: 'patch', stepId: it.id, body: call, fieldNames: [] });
 			else if (fe.workflowId === null && before.call_workflow_id) {
@@ -1295,6 +1302,9 @@ export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<strin
 			const name = s.title.trim();
 			const callee = s.callWorkflowId ?? null;
 			const map = s.inputMap ?? {};
+			// IMM-3227: a mapping the server would refuse (cleanInputMap) pauses saving, saying which input.
+			const badMap = inputMapProblem(name || UNTITLED, map);
+			if (badMap) return { problem: badMap };
 			if (!before) {
 				const record = restore?.get(s.id);
 				const back = record && kindOf(record) === 'sub_workflow' ? record : undefined;

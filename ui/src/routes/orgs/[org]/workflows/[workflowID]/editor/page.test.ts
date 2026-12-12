@@ -954,6 +954,213 @@ describe('workflow editor page: for-each calls a workflow (IMM-3191)', () => {
 	});
 });
 
+describe('workflow editor page: Workflow step inputs (IMM-3227)', () => {
+	const W = '00000000-0000-4000-8000-00000000aaaa';
+	const fix = { id: W, organization_id: acme.id, name: 'Fix one issue', inputs: [{ name: 'issue', label: 'Issue', required: true, description: '' }] } as unknown as Workflow;
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		orgsMock.mockResolvedValue([acme]);
+		localStorage.clear();
+	});
+
+	/** Find issues, then a Workflow step calling Fix one issue with nothing mapped, on the fake server. */
+	function setup() {
+		const server = workflowStepsServer(
+			[step('a', 'Find issues', 0, { prompt: 'Find them' }), step('w', 'Call', 1, { kind: 'sub_workflow', call_workflow_id: W, input_map: {} } as Partial<WorkflowStep>)],
+			[link('l1', 'a', 'w')],
+			[],
+			{ workflows: [W] }
+		);
+		const childSteps = { list: vi.fn().mockResolvedValue([step('x1', 'Read the issue', 0)]) } as unknown as WorkflowStepsRegistry;
+		stepsMock.mockImplementation((_org, id) => (id === flow.id ? server.steps : childSteps));
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		registryMock.mockReturnValue({ get: vi.fn(async (id: string) => [flow, fix].find((w) => w.id === id) ?? Promise.reject(new ApiError(404, 'GET'))), list: vi.fn(async () => [flow, fix]) } as unknown as WorkflowsRegistry);
+		return server;
+	}
+
+	const card = () => screen.getByTestId('workflow-step-card');
+	const tools = () => within(screen.getByRole('group', { name: 'Editor' }));
+	const mapped = (server: ReturnType<typeof setup>) => server.state().steps.find((s) => s.id === 'w')!.input_map;
+
+	it('maps an input on the card, saves it as a PATCH with undo and redo, and reloads it; a save with no edit writes nothing', async () => {
+		const server = setup();
+		const { unmount } = render(Page);
+		const value = await screen.findByRole('button', { name: /^Value of issue:/ });
+		expect(within(card()).getByTestId('call-warnings').textContent).toBe('step "Call" does not map the required input "issue" of "Fix one issue"');
+		await fireEvent.click(value);
+		const box = card().querySelector('textarea')!;
+		await fireEvent.input(box, { target: { value: 'From {{steps.find_issues.answer}}' } });
+		await fireEvent.keyDown(box, { key: 'Enter' });
+		await fireEvent.blur(window);
+		await waitFor(() => expect(mapped(server)).toEqual({ issue: 'From {{steps.find_issues.answer}}' }));
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+		expect(server.calls).toEqual([['patch', 'w', { input_map: { issue: 'From {{steps.find_issues.answer}}' } }]]);
+		expect(within(card()).queryByTestId('call-warnings')).toBeNull();
+		// The chip reads an earlier step's value.
+		const chip = within(card()).getByRole('button', { name: /^Value of issue:/ }).querySelector('.chip') as HTMLElement;
+		expect(chip.dataset.kind).toBe('step');
+
+		await fireEvent.click(tools().getByRole('button', { name: 'Undo' }));
+		await waitFor(() => expect(mapped(server)).toEqual({}));
+		await fireEvent.click(tools().getByRole('button', { name: 'Redo' }));
+		await waitFor(() => expect(mapped(server)).toEqual({ issue: 'From {{steps.find_issues.answer}}' }));
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+		unmount();
+
+		// Reloaded: the value is there, and a save with no edit writes nothing.
+		const writes = server.calls.length;
+		render(Page);
+		const back = await screen.findByRole('button', { name: /^Value of issue:/ });
+		expect(back.textContent).toBe('From {{steps.find_issues.answer}}');
+		expect(screen.queryByRole('note')).toBeNull();
+		await fireEvent.blur(window);
+		await new Promise((r) => setTimeout(r, 50));
+		expect(server.calls.length).toBe(writes);
+	});
+
+	it('removes a leftover key, saving the whole new map', async () => {
+		const server = setup();
+		await server.steps.patch('w', { input_map: { issue: 'x', old: 'y' } });
+		const writes = server.calls.length;
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Remove the mapping of old, no longer an input' }));
+		await fireEvent.blur(window);
+		await waitFor(() => expect(mapped(server)).toEqual({ issue: 'x' }));
+		expect(server.calls.slice(writes)).toEqual([['patch', 'w', { input_map: { issue: 'x' } }]]);
+	});
+
+	it('pauses saving on a value the server would refuse, saying which input', async () => {
+		const server = setup();
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: /^Value of issue:/ }));
+		const box = card().querySelector('textarea')!;
+		await fireEvent.input(box, { target: { value: 'Hi {{name' } });
+		await fireEvent.keyDown(box, { key: 'Enter' });
+		await fireEvent.blur(window);
+		await waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('The input issue of “Call” has a {{ that is never closed'));
+		expect(server.calls).toEqual([]);
+	});
+});
+
+describe('workflow editor page: a Workflow step’s Change and New workflow… (IMM-3227)', () => {
+	const W = '00000000-0000-4000-8000-00000000aaaa';
+	const T = '00000000-0000-4000-8000-00000000cccc';
+	const NEW = '00000000-0000-4000-8000-00000000bbbb';
+	const fix = { id: W, organization_id: acme.id, name: 'Fix one issue', inputs: [{ name: 'issue', label: 'Issue', required: true, description: '' }] } as unknown as Workflow;
+	const triage = { id: T, organization_id: acme.id, name: 'Triage', inputs: [{ name: 'item', label: 'Item', required: true, description: '' }] } as unknown as Workflow;
+	const items = { name: 'items', label: 'Items', type: 'text_list', description: '' } as const;
+	const gotoMock = vi.mocked(goto);
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		orgsMock.mockResolvedValue([acme]);
+		localStorage.clear();
+	});
+
+	/** A Workflow step `w` called Call, at the top level after Find issues, or in a for-each body; PATCHes can be made to fail. */
+	function setup(call: string | null, inputMap: Record<string, string>, inBody: boolean) {
+		const w = step('w', 'Call', 2, { kind: 'sub_workflow', call_workflow_id: call, input_map: inputMap, ...(inBody ? { parent_step_id: 'fe' } : {}) } as Partial<WorkflowStep>);
+		const server = inBody
+			? workflowStepsServer(
+					[step('find', 'Find', 0, { output_fields: [items] } as Partial<WorkflowStep>), step('fe', 'For each Items', 1, { kind: 'for_each', prompt: '', list_path: 'steps.find.output.items', concurrency: 1, call_workflow_id: null, input_map: {} } as Partial<WorkflowStep>), w],
+					[link('l1', 'find', 'fe')],
+					[],
+					{ workflows: [W, T, NEW] }
+				)
+			: workflowStepsServer([step('a', 'Find issues', 0, { prompt: 'Find them' }), w], [link('l1', 'a', 'w')], [], { workflows: [W, T, NEW] });
+		const failing = { patch: 0 };
+		const steps = {
+			...server.steps,
+			patch: (async (...a: Parameters<typeof server.steps.patch>) => {
+				if (failing.patch > 0) {
+					failing.patch--;
+					throw new ApiError(500, 'PATCH');
+				}
+				return server.steps.patch(...a);
+			}) as typeof server.steps.patch
+		} as WorkflowStepsRegistry;
+		const childSteps = { list: vi.fn().mockResolvedValue([step('x1', 'Read the issue', 0)]) } as unknown as WorkflowStepsRegistry;
+		stepsMock.mockImplementation((_org, id) => (id === flow.id ? steps : childSteps));
+		linksMock.mockReturnValue(server.links);
+		groupsMock.mockReturnValue(server.groups);
+		const all = [flow, fix, triage];
+		const workflows = {
+			get: vi.fn(async (id: string) => all.find((x) => x.id === id) ?? Promise.reject(new ApiError(404, 'GET'))),
+			list: vi.fn(async () => all),
+			create: vi.fn(async (body: { name: string }) => ({ id: NEW, organization_id: acme.id, name: body.name, inputs: [] }) as unknown as Workflow)
+		};
+		registryMock.mockReturnValue(workflows as unknown as WorkflowsRegistry);
+		return { server, workflows, failing };
+	}
+
+	const card = () => screen.getByTestId('workflow-step-card');
+	const tools = () => within(screen.getByRole('group', { name: 'Editor' }));
+	const call = (server: ReturnType<typeof setup>['server']) => {
+		const s = server.state().steps.find((x) => x.id === 'w')!;
+		return { call_workflow_id: s.call_workflow_id, input_map: s.input_map };
+	};
+	const saved = () => waitFor(() => expect(screen.getByTestId('save-status').textContent).toContain('Saved'));
+
+	it('keeps the map through Change and a new pick, and undo and redo restore both the workflow and the map', async () => {
+		const { server } = setup(W, { issue: 'x' }, true);
+		render(Page);
+		await fireEvent.click(await within(await screen.findByTestId('workflow-step-card')).findByRole('button', { name: 'Change' }));
+		await fireEvent.click(await within(card()).findByRole('button', { name: 'Triage' }));
+		// The kept key Triage does not declare is a leftover; the item is added for the body.
+		expect(await within(card()).findByRole('button', { name: 'Remove the mapping of issue, no longer an input' })).toBeTruthy();
+		await fireEvent.blur(window);
+		await waitFor(() => expect(call(server)).toEqual({ call_workflow_id: T, input_map: { item: '{{item}}', issue: 'x' } }));
+		await saved();
+
+		await fireEvent.click(tools().getByRole('button', { name: 'Undo' }));
+		await saved();
+		await fireEvent.click(tools().getByRole('button', { name: 'Undo' }));
+		await waitFor(() => expect(call(server)).toEqual({ call_workflow_id: W, input_map: { issue: 'x' } }));
+		await saved();
+		await fireEvent.click(tools().getByRole('button', { name: 'Redo' }));
+		await saved();
+		await fireEvent.click(tools().getByRole('button', { name: 'Redo' }));
+		await waitFor(() => expect(call(server)).toEqual({ call_workflow_id: T, input_map: { item: '{{item}}', issue: 'x' } }));
+		await saved();
+	});
+
+	it('New workflow… outside a body names it after the workflow and the step, adds no input, and opens it with ?parent=', async () => {
+		const { server, workflows } = setup(null, {}, false);
+		render(Page);
+		await fireEvent.click(await within(await screen.findByTestId('workflow-step-card')).findByRole('button', { name: 'New workflow…' }));
+		await waitFor(() => expect(gotoMock).toHaveBeenCalledWith(`/orgs/acme/workflows/${NEW}/editor?parent=${flow.id}`));
+		expect(workflows.create).toHaveBeenCalledWith({ name: `${flow.name} · Call` });
+		expect(call(server)).toEqual({ call_workflow_id: NEW, input_map: {} });
+	});
+
+	it('New workflow… in a body adds the item input and maps it, keeping the map Change kept', async () => {
+		const { server, workflows } = setup(null, { note: 'y' }, true);
+		render(Page);
+		await fireEvent.click(await within(await screen.findByTestId('workflow-step-card')).findByRole('button', { name: 'New workflow…' }));
+		await waitFor(() => expect(gotoMock).toHaveBeenCalledWith(`/orgs/acme/workflows/${NEW}/editor?parent=${flow.id}`));
+		expect(workflows.create).toHaveBeenCalledWith({ name: `${flow.name} · Call`, inputs: [{ name: 'item', label: 'Item', required: true }] });
+		expect(call(server)).toEqual({ call_workflow_id: NEW, input_map: { item: '{{item}}', note: 'y' } });
+	});
+
+	it('says the new workflow was made when its link cannot be saved yet, and does not open it', async () => {
+		const { workflows, failing } = setup(null, {}, false);
+		const made = workflows.create.getMockImplementation()!;
+		workflows.create.mockImplementation(async (body) => {
+			// The second save, pointing the step at the new workflow, fails: at once and when tried again (IMM-3201).
+			failing.patch = 2;
+			return made(body);
+		});
+		render(Page);
+		await fireEvent.click(await within(await screen.findByTestId('workflow-step-card')).findByRole('button', { name: 'New workflow…' }));
+		const alert = await within(card()).findByRole('alert');
+		expect(alert.textContent).toContain('The server refused that (500). Please try again.');
+		expect(alert.textContent).toContain(`${flow.name} · Call was created; its link will save when the editor can save.`);
+		expect(gotoMock).not.toHaveBeenCalled();
+	});
+});
+
 describe('workflow editor page: inputs (IMM-3199)', () => {
 	const declared = { ...flow, inputs: [{ name: 'issue', label: 'Issue', required: true, description: '' }] } as unknown as Workflow;
 
