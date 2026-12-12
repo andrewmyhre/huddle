@@ -27,7 +27,7 @@
 	import { addRename, fromServerInputs, pendingRenames, placeholders, renameInFlow, toServerInputs, usedInputs, type InputDraft } from '$lib/components/workflowEditor/inputs';
 	import { PROMPT_HELP, stepValues, withPromptInputs, type PromptHelp } from '$lib/components/workflowEditor/prompts';
 	import type { ForEachCalls } from '$lib/components/workflowEditor/ForEachBody.svelte';
-	import { addApproval, addForEach, addRepeat, addStep, deleteStep, emptyFlow, forEachSource, giveRepeatOutcomes, ITEM, moveStep, removeForEach, UNTITLED, updateRow, updateStep, type Flow, type StepChange, type StepNode } from '$lib/components/workflowEditor/flow';
+	import { addApproval, addForEach, addRepeat, addStep, addWorkflowStep, allRows, deleteStep, emptyFlow, forEachSource, giveRepeatOutcomes, ITEM, moveRow, moveStep, removeForEach, scopeOfStep, steps as flowSteps, UNTITLED, updateRow, updateStep, type Flow, type StepChange, type StepNode } from '$lib/components/workflowEditor/flow';
 	import { applyPlan, forgetGone, fromServer, goneRecords, markSaved, planSave, SaveFailed, storedJournal, storedRenames, type Ids, type Rename, type RenameJournal, type Saved, type SaveJournal } from '$lib/components/workflowEditor/serverFlow';
 
 	/**
@@ -335,7 +335,7 @@
 		if (!api || view.kind !== 'ready' || !view.editable || runMode) return;
 		finishNaming();
 		// IMM-3201: the inputs a prompt creates go into the same edit, so one undo takes back the prompt and them together.
-		edit(updateStep(flow, id, change), change.prompt !== undefined ? withPromptInputs(inputs, change.prompt) : inputs, undefined, draft);
+		edit(updateStep(flow, id, change), change.prompt !== undefined ? withPromptInputs(inputs, change.prompt, (scopeOfStep(flow, id) ?? null) !== null) : inputs, undefined, draft);
 	}
 
 	setContext<PromptHelp>(PROMPT_HELP, {
@@ -368,7 +368,8 @@
 		flow = next;
 		inputs = nextInputs;
 		forgetGone(next, ids);
-		const present = new Set(next.rows.flatMap((r) => [...r.steps.map((s) => s.id), ...(r.forEach ? [r.id] : [])]));
+		// IMM-3224: every step and for-each at any depth, as forgetGone, so a body step's record survives undo.
+		const present = new Set([...flowSteps(next).map((s) => s.id), ...allRows(next.rows).flatMap((r) => (r.forEach ? [r.id] : []))]);
 		for (const [k, r] of revive ?? []) if (!ids.steps.has(k)) restore.set(k, r);
 		for (const k of [...restore.keys()]) if (!present.has(k)) restore.delete(k);
 		dirty = true;
@@ -547,7 +548,8 @@
 				finishNaming();
 				const why = await saveFirst();
 				if (why) return why;
-				const row = flow.rows.find((r) => r.id === rowId);
+				// IMM-3224: a for-each at any depth.
+				const row = allRows(flow.rows).find((r) => r.id === rowId);
 				if (!row?.forEach || !workflowsApi) return 'That for-each is gone.';
 				const list = forEachSource(flow, row)?.field.label.trim() || 'item';
 				let created: Workflow;
@@ -657,7 +659,7 @@
 	 */
 	function openStream(execution: WorkflowRunStep, sessionID: string, project: RunnableProject) {
 		const stepID = [...ids.steps].find(([, serverID]) => serverID === execution.step_id)?.[0];
-		const title = stepID ? flow.rows.flatMap((r) => r.steps).find((s) => s.id === stepID)?.title : undefined;
+		const title = stepID ? flowSteps(flow).find((s) => s.id === stepID)?.title : undefined;
 		const active = document.activeElement;
 		// A switch keeps the first opener: focus goes back to where the person was before the popout.
 		const opener = stream?.opener ?? (active instanceof HTMLElement && active !== document.body ? active : null);
@@ -817,8 +819,10 @@
 					onchange={stepEdit}
 					ondelete={(id) => graphEdit(() => deleteStep(flow, id))}
 					onmove={(id, target) => graphEdit(() => moveStep(flow, id, target))}
-					onadd={() => graphEdit(() => addStep(flow))}
-					onaddapproval={() => graphEdit(() => addApproval(flow))}
+					onmoverow={(id, target) => graphEdit(() => moveRow(flow, id, target))}
+					onadd={(scope) => graphEdit(() => addStep(flow, scope))}
+					onaddapproval={(scope) => graphEdit(() => addApproval(flow, scope))}
+					onaddworkflow={(scope) => graphEdit(() => addWorkflowStep(flow, scope))}
 					onrowchange={(id, change) => graphEdit(() => updateRow(flow, id, change))}
 					onforeach={(stepId, fieldId) => graphEdit(() => addForEach(flow, stepId, fieldId))}
 					onremoveforeach={(id) => graphEdit(() => removeForEach(flow, id))}

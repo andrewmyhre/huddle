@@ -3,9 +3,9 @@ import { ApiError } from '$lib/api';
 import type { OutputField } from '$lib/api/outputFields';
 import type { WorkflowStep, WorkflowStepsRegistry } from '$lib/api/workflowSteps';
 import type { WorkflowLinksRegistry, WorkflowStepLink } from '$lib/api/workflowLinks';
-import { addForEach, addOutcome, addRepeat, addStep, deleteStep, giveRepeatOutcomes, modeOf, moveStep, newField, newOutcome, pickWorkflow, tidyOutcomes, untilOf, updateRow, updateStep, waitForOf, type Flow, type Outcome } from './flow';
+import { addForEach, addOutcome, addRepeat, addStep, addWorkflowStep, deleteStep, giveRepeatOutcomes, modeOf, moveStep, newField, newOutcome, pickWorkflow, tidyOutcomes, untilOf, updateRow, updateStep, waitForOf, type Flow, type Outcome } from './flow';
 import { workflowStepsServer } from '$lib/testing/workflowStepsServer';
-import { applyPlan, chainOf, forgetGone, fromServer, goneRecords, hiddenName, joinKey, markSaved, planSave, SaveFailed, slugOf, startKey, storedJournal, type Ids, type Op, type Saved } from './serverFlow';
+import { applyPlan, chainOf, forgetGone, fromServer, goneRecords, hiddenName, joinKey, markSaved, notYetSaved, planSave, SaveFailed, slugOf, startKey, storedJournal, type Ids, type Op, type Saved } from './serverFlow';
 
 // IMM-3189: loading the new editor's flow from steps and links, and planning the writes that save it.
 
@@ -2029,5 +2029,46 @@ describe('undo of a delete (IMM-3201)', () => {
 		expect(back.answers!.map((a) => [a.label, a.condition])).toEqual([['Approved', 'When it holds']]);
 		expect(server.state().steps.map((s) => s.name)).toEqual(['A', 'B', 'C']);
 		expect(server.state().links.map((l) => [l.from_step_id, l.to_step_id]).sort()).toEqual([['a', back.id], [back.id, 'c']].sort());
+	});
+});
+
+describe('planSave and for-each bodies until IMM-3226 (IMM-3224)', () => {
+	const call = (workflowId: string | null, body?: Flow['rows']): Flow => ({
+		rows: [
+			{ id: 'a', steps: [{ id: 'a', title: 'A', prompt: '', outcomes: [] }] },
+			{ id: 'row-2', steps: [], forEach: { stepId: 'a', fieldId: 'f', concurrency: 1, workflowId, inputMap: {}, name: 'Each', body } }
+		]
+	});
+
+	it('refuses a flow with a body step, whatever else is right, so no half of a body is written', () => {
+		const { flow, saved, ids } = loaded();
+		const withBody = addStep(call('wf-1'), 'row-2');
+		expect(notYetSaved(withBody)).toBe('For-each bodies can’t be saved yet. Undo, or move the steps out of “Each”, to save.');
+		expect(planSave(withBody, saved, ids)).toEqual({ problem: notYetSaved(withBody) });
+		// A nested for-each counts, even with an empty body of its own.
+		const nested = { ...flow, rows: [...flow.rows, { id: 'row-9', steps: [], forEach: { stepId: 'a', fieldId: 'f', concurrency: 1, workflowId: null, inputMap: {}, name: 'Outer', body: [{ id: 'row-10', steps: [], forEach: { stepId: 'a', fieldId: 'f', concurrency: 1, workflowId: null, inputMap: {}, name: 'Inner' } }] } }] };
+		expect('problem' in planSave(nested, saved, ids)).toBe(true);
+	});
+
+	it('refuses a Workflow step at the top level too', () => {
+		const { flow, saved, ids } = loaded();
+		const added = addWorkflowStep(flow);
+		expect(planSave(added, saved, ids)).toEqual({ problem: 'Workflow steps can’t be saved yet. Undo, or remove “Workflow step”, to save.' });
+	});
+
+	it('still saves the call form and an empty body as before', () => {
+		expect(notYetSaved(call('wf-1'))).toBeNull();
+		expect(notYetSaved(call(null, []))).toBeNull();
+		const { flow, saved, ids } = loaded();
+		expect(notYetSaved(flow)).toBeNull();
+		expect(opsOf(flow, saved, ids)).toEqual([]);
+	});
+
+	it('does not take a for-each moved into a body for gone', () => {
+		const { flow, ids } = loaded();
+		const f: Flow = { rows: [...flow.rows, { id: 'row-9', steps: [], forEach: { stepId: 'a', fieldId: 'f', concurrency: 1, workflowId: null, inputMap: {}, name: 'Outer', body: [{ id: 'row-10', steps: [], forEach: { stepId: 'a', fieldId: 'f', concurrency: 1, workflowId: null, inputMap: {}, name: 'Inner' } }] } }] };
+		ids.steps.set('row-10', 'server-inner');
+		forgetGone(f, ids);
+		expect(ids.steps.get('row-10')).toBe('server-inner');
 	});
 });

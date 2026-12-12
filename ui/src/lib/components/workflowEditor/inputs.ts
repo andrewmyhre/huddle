@@ -1,5 +1,5 @@
 import type { WorkflowDeclaredInput, WorkflowDeclaredInputIn } from '$lib/api/workflows';
-import type { Flow } from './flow';
+import { steps as flowSteps, type Flow, type Row } from './flow';
 
 /**
  * The workflow's declared inputs as the new editor holds them (IMM-3199): the values a run is started with, which a
@@ -94,8 +94,14 @@ export function renameInText(text: string, from: string, to: string): string {
 
 /** The flow with an input renamed in every step's prompt (IMM-3199). Not in other workflows' input maps. */
 export function renameInFlow(flow: Flow, from: string, to: string): Flow {
+	const rows = renameInRows(flow.rows, from, to);
+	return rows === flow.rows ? flow : { ...flow, rows };
+}
+
+/** The rows with an input renamed in every prompt, for-each bodies included (IMM-3224); the same rows when none mention it. */
+function renameInRows(rows: Row[], from: string, to: string): Row[] {
 	let changed = false;
-	const rows = flow.rows.map((r) => {
+	const out = rows.map((r) => {
 		let rowChanged = false;
 		const steps = r.steps.map((s) => {
 			const prompt = renameInText(s.prompt, from, to);
@@ -103,11 +109,13 @@ export function renameInFlow(flow: Flow, from: string, to: string): Flow {
 			rowChanged = true;
 			return { ...s, prompt };
 		});
-		if (!rowChanged) return r;
+		const body = r.forEach?.body && renameInRows(r.forEach.body, from, to);
+		const bodyChanged = !!body && body !== r.forEach?.body;
+		if (!rowChanged && !bodyChanged) return r;
 		changed = true;
-		return { ...r, steps };
+		return { ...r, steps, ...(bodyChanged ? { forEach: { ...r.forEach!, body } } : {}) };
 	});
-	return changed ? { ...flow, rows } : flow;
+	return changed ? out : rows;
 }
 
 /**
@@ -131,12 +139,13 @@ const PLACEHOLDER = new RegExp(`\\{\\{${SPACE}([a-z][a-z0-9_]*)${SPACE}\\}\\}`, 
 /** IMM-3199: every name the step prompts write as `{{name}}`, declared as an input or not. */
 export function placeholders(flow: Flow): Set<string> {
 	const names = new Set<string>();
-	for (const r of flow.rows) for (const s of r.steps) for (const m of s.prompt.matchAll(PLACEHOLDER)) names.add(m[1]);
+	// IMM-3224: body prompts too: a body run gets the workflow's inputs (ADR 0006 3.3).
+	for (const s of flowSteps(flow)) for (const m of s.prompt.matchAll(PLACEHOLDER)) names.add(m[1]);
 	return names;
 }
 
 /** The names some step's prompt mentions: an input not among them is shown as unused. */
 export function usedInputs(flow: Flow, inputs: InputDraft[]): Set<string> {
-	const prompts = flow.rows.flatMap((r) => r.steps.map((s) => s.prompt));
+	const prompts = flowSteps(flow).map((s) => s.prompt);
 	return new Set(inputs.filter((i) => prompts.some((p) => mentions(p, i.name))).map((i) => i.name));
 }

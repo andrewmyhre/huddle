@@ -134,6 +134,10 @@ describe('runGraph (IMM-3213)', () => {
 		const unsaved = runGraph({ rows: [...flow.rows, { id: 'row-5', steps: [node('new')] }] }, serverOf, run('running', []));
 		expect(unsaved.changed).toBe(true);
 		expect(unsaved.cards.new).toBeUndefined();
+	
+		// IMM-3224: an unsaved step in a for-each's body counts too.
+		const body = flow.rows.map((r) => (r.forEach ? { ...r, forEach: { ...r.forEach, workflowId: null, body: [{ id: 'row-5', steps: [node('inner')] }] } } : r));
+		expect(runGraph({ rows: body }, serverOf, run('running', [])).changed).toBe(true);
 	});
 });
 

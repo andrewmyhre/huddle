@@ -114,3 +114,33 @@ describe('workflow inputs in the new editor (IMM-3199)', () => {
 		expect(() => storedRenames('wf', off).write([{ from: 'a', to: 'b' }])).not.toThrow();
 	});
 });
+
+describe('inputs in for-each bodies (IMM-3224)', () => {
+	const nested = (): Flow => ({
+		rows: [
+			{ id: 'r0', steps: [{ id: 's0', title: 'Top', prompt: 'Use {{repo}}', outcomes: [] }] },
+			{
+				id: 'r1',
+				steps: [],
+				forEach: { stepId: 's0', fieldId: 'f', concurrency: 1, workflowId: null, inputMap: {}, name: 'Each', body: [{ id: 'r2', steps: [{ id: 's2', title: 'Body', prompt: 'In {{branch}} of {{repo}}', outcomes: [] }] }] }
+			}
+		]
+	});
+
+	it('reads prompts in bodies for placeholders and used inputs', () => {
+		expect([...placeholders(nested())].sort()).toEqual(['branch', 'repo']);
+		expect([...usedInputs(nested(), [input('branch'), input('other')])]).toEqual(['branch']);
+	});
+
+	it('renames an input in body prompts, and leaves a flow that does not mention it as it is', () => {
+		const f = nested();
+		const renamed = renameInFlow(f, 'repo', 'repository');
+		expect(renamed.rows[1].forEach!.body![0].steps[0].prompt).toBe('In {{branch}} of {{repository}}');
+		expect(renamed.rows[0].steps[0].prompt).toBe('Use {{repository}}');
+		expect(renameInFlow(f, 'nothing', 'else')).toBe(f);
+		// Only the body mentions it: the top row is the same object.
+		const onlyBody = renameInFlow(f, 'branch', 'ref');
+		expect(onlyBody.rows[0]).toBe(f.rows[0]);
+		expect(onlyBody.rows[1].forEach!.body![0].steps[0].prompt).toBe('In {{ref}} of {{repo}}');
+	});
+});

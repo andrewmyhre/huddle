@@ -16,11 +16,19 @@
 	import { itemsProgress } from '$lib/workflowRunState';
 	import { flip } from 'svelte/animate';
 	import StepCard from './StepCard.svelte';
+	import WorkflowStepCard from './WorkflowStepCard.svelte';
 	import ForEachBody, { type ForEachCalls } from './ForEachBody.svelte';
 	import { targetAt, type Box, type Snapshot } from './dropZones';
 	import { NAMING, type Naming, type Unnamed } from './history';
 	import {
+		allRows,
+		bodyOf,
+		canAddForEach,
 		canRepeat,
+		isWorkflowStep,
+		moveProblem,
+		moveRow,
+		steps as flowSteps,
 		forEachSource,
 		forEachWarning,
 		giveRepeatOutcomes,
@@ -39,6 +47,7 @@
 		type Flow,
 		type Row,
 		type RowChange,
+		type Scope,
 		type StepChange,
 		type StepNode,
 		type WaitFor
@@ -63,7 +72,10 @@
 	 * output (made from that output's toolbar): its top label names the list and
 	 * how many items run at once, its bottom edge when the flow carries on (all
 	 * must succeed: the engine's only rule), and its body picks the workflow and
-	 * shows it as nested (ForEachBody, IMM-3191). Steps are not dragged into it.
+	 * shows it as nested (ForEachBody, IMM-3191).
+	 * IMM-3224: a for-each's body is a nested flow of its own (Start, its rows, its add buttons), built and dragged into
+	 * like the top level, at any depth; an empty body is a drop target. A container moves by the grip in its top label,
+	 * as a row only, into any body but its own, while bodies nest no deeper than MAX_BODY_DEPTH (the hint says why not).
 	 * A Repeat container (IMM-3194, made from a step's ⋯ menu) runs its steps in
 	 * sequence (arrows from step to step) and back to the first (the return
 	 * arrow along its bottom) until its last step picks the outcome in its top
@@ -81,8 +93,10 @@
 		onchange,
 		ondelete,
 		onmove,
+		onmoverow,
 		onadd,
 		onaddapproval,
+		onaddworkflow,
 		onrowchange,
 		onforeach,
 		onremoveforeach,
@@ -97,9 +111,14 @@
 		onchange: (id: string, change: StepChange, unnamed?: Unnamed) => void;
 		ondelete: (id: string) => void;
 		onmove: (id: string, target: DropTarget) => void;
-		onadd: () => void;
-		/** IMM-3230: add an approval gate at the end; no button when unset. */
-		onaddapproval?: () => void;
+		/** IMM-3224: move a whole row (a container) to a row target; containers have no grip when unset. */
+		onmoverow?: (rowId: string, target: DropTarget) => void;
+		/** Add a step at the end of a scope (IMM-3224: null the top level, else a for-each body by its row id). */
+		onadd: (scope: Scope) => void;
+		/** IMM-3230: add an approval gate at the end of a scope; no button when unset. */
+		onaddapproval?: (scope: Scope) => void;
+		/** IMM-3224: add a Workflow step at the end of a scope; no button when unset. */
+		onaddworkflow?: (scope: Scope) => void;
 		onrowchange: (rowId: string, change: RowChange) => void;
 		/** Fan out over a step's list output. */
 		onforeach: (stepId: string, fieldId: string) => void;
@@ -116,12 +135,16 @@
 		run?: GraphRun;
 	} = $props();
 
-	type Drag = { id: string; step: StepNode; x: number; y: number; dx: number; dy: number; w: number; h: number; target: DropTarget | null; zones: Snapshot };
+	/**
+	 * A drag: of a step (`id` the step's), or IMM-3224 of a whole row (`id` the row's). `problem` is why the point is no
+	 * target (moveProblem), shown under the ghost.
+	 */
+	type Drag = { kind: 'step' | 'row'; id: string; title: string; prompt: string; x: number; y: number; dx: number; dy: number; w: number; h: number; target: DropTarget | null; problem: string | null; zones: Snapshot };
 	let drag = $state<Drag | null>(null);
 	let list: HTMLOListElement | undefined = $state();
 
 	/** What is drawn: the flow, or during a drag with a target, the flow as it would be after the drop. */
-	const shown = $derived(drag?.target ? moveStep(flow, drag.id, drag.target) : flow);
+	const shown = $derived(!drag?.target ? flow : drag.kind === 'row' ? moveRow(flow, drag.id, drag.target) : moveStep(flow, drag.id, drag.target));
 
 	const DRAG_AFTER = 4;
 
@@ -132,21 +155,27 @@
 		first: 'Carry on with the first step to succeed; cancel the rest'
 	};
 
-	/** Where everything is now, relative to the graph, for the drag about to start. */
-	function snapshot(id: string): Snapshot {
+	/**
+	 * Where everything is now, relative to the graph, for the drag about to start. IMM-3224: rows carry their scope and
+	 * bodies their boxes; a dragged row leaves out itself and all it holds, so it never lands in itself.
+	 */
+	function snapshot(kind: Drag['kind'], id: string): Snapshot {
 		const base = list!.getBoundingClientRect();
 		const box = (el: Element): Box => {
 			const r = el.getBoundingClientRect();
 			return { left: r.left - base.left, right: r.right - base.left, top: r.top - base.top, bottom: r.bottom - base.top };
 		};
-		const cards = [...list!.querySelectorAll<HTMLElement>('[data-step-id]')].filter((c) => c.dataset.stepId !== id).map((c) => ({ stepId: c.dataset.stepId!, box: box(c) }));
+		const own = kind === 'row' ? [...list!.querySelectorAll<HTMLElement>('[data-row-id]')].find((r) => r.dataset.rowId === id) : undefined;
+		const outside = (el: Element) => !own?.contains(el);
+		const cards = [...list!.querySelectorAll<HTMLElement>('[data-step-id]')].filter((c) => c.dataset.stepId !== id && outside(c)).map((c) => ({ stepId: c.dataset.stepId!, box: box(c) }));
 		const rows = [...list!.querySelectorAll<HTMLElement>('[data-row-id]')]
-			.filter((r) => r.dataset.foreach !== undefined || [...r.querySelectorAll<HTMLElement>('[data-step-id]')].some((c) => c.dataset.stepId !== id))
+			.filter((r) => outside(r) && (r.dataset.foreach !== undefined || [...r.querySelectorAll<HTMLElement>('[data-step-id]')].some((c) => c.dataset.stepId !== id)))
 			.map((r) => {
 				const b = box(r);
-				return { rowId: r.dataset.rowId!, centre: (b.top + b.bottom) / 2 };
+				return { rowId: r.dataset.rowId!, centre: (b.top + b.bottom) / 2, ...(r.dataset.scope ? { scope: r.dataset.scope } : {}) };
 			});
-		return { cards, rows, width: base.width };
+		const bodies = [...list!.querySelectorAll<HTMLElement>('[data-body]')].filter(outside).map((b) => ({ scope: b.dataset.body!, box: box(b), depth: Number(b.dataset.depth) }));
+		return { cards, rows, bodies, width: base.width };
 	}
 
 	// A press, before it becomes a drag (a mouse must move a few pixels first, so a click still edits).
@@ -156,17 +185,20 @@
 	/** IMM-3201: the page's registry of a name in progress (an added outcome, field or input). */
 	const naming = getContext<Naming | undefined>(NAMING);
 
-	function begin(e: PointerEvent, id: string, el: HTMLElement) {
+	function begin(e: PointerEvent, id: string, el: HTMLElement, kind: Drag['kind'] = 'step') {
 		// IMM-3201: the grip keeps focus, so a name being given to an added item is finished first (its own undo entry,
 		// before the drop's), and drawn before the drag measures where everything is.
 		if (naming) {
 			naming.finish();
 			flushSync();
 		}
-		const step = flow.rows.flatMap((r) => r.steps).find((s) => s.id === id);
-		if (!step) return;
+		// IMM-3224: a step at any depth, or a container.
+		const step = kind === 'step' ? flowSteps(flow).find((s) => s.id === id) : undefined;
+		const row = kind === 'row' ? allRows(flow.rows).find((r) => r.id === id) : undefined;
+		if (!step && !row) return;
 		const r = el.getBoundingClientRect();
-		drag = { id, step, x: e.clientX, y: e.clientY, dx: e.clientX - r.left, dy: e.clientY - r.top, w: r.width, h: r.height, target: null, zones: snapshot(id) };
+		const title = step ? step.title || UNTITLED : containerName(row!);
+		drag = { kind, id, title, prompt: step?.prompt ?? '', x: e.clientX, y: e.clientY, dx: e.clientX - r.left, dy: e.clientY - r.top, w: Math.min(r.width, 320), h: r.height, target: null, problem: null, zones: snapshot(kind, id) };
 		press = null;
 	}
 
@@ -184,6 +216,18 @@
 		if (cell) begin(e, id, cell);
 	}
 
+	/** IMM-3224: a container's grip, which drags its whole row. */
+	function rowGripDown(e: PointerEvent, rowId: string) {
+		e.preventDefault();
+		e.stopPropagation();
+		const el = (e.currentTarget as HTMLElement).closest<HTMLElement>('[data-row-id]');
+		if (el) begin(e, rowId, el, 'row');
+	}
+
+	/** IMM-3224: a container's name, for its grip and its ghost. */
+	const containerName = (row: Row): string =>
+		row.forEach ? row.forEach.name : row.repeat ? `Repeat of ${row.steps.length} ${row.steps.length === 1 ? 'step' : 'steps'}` : `Group of ${row.steps.length} steps`;
+
 	function move(e: PointerEvent) {
 		if (press && !drag) {
 			if (Math.hypot(e.clientX - press.x, e.clientY - press.y) < DRAG_AFTER) return;
@@ -194,8 +238,12 @@
 		drag.x = e.clientX;
 		drag.y = e.clientY;
 		const base = list!.getBoundingClientRect();
-		const next = targetAt(drag.zones, e.clientX - base.left, e.clientY - base.top);
-		if (JSON.stringify(next) !== JSON.stringify(drag.target)) drag.target = next;
+		const next = targetAt(drag.zones, e.clientX - base.left, e.clientY - base.top, drag.kind === 'row');
+		// IMM-3224: a place the move may not go (too deep, or its own body) is no target; the hint says why.
+		const problem = next ? moveProblem(flow, drag.kind === 'row' ? { rowId: drag.id } : { stepId: drag.id }, next) : null;
+		const target = problem ? null : next;
+		if (JSON.stringify(target) !== JSON.stringify(drag.target)) drag.target = target;
+		if (problem !== drag.problem) drag.problem = problem;
 	}
 
 	function end(commit: boolean) {
@@ -205,7 +253,7 @@
 		drag = null;
 		swallowClick = true;
 		setTimeout(() => (swallowClick = false), 0);
-		if (commit && d.target) onmove(d.id, d.target);
+		if (commit && d.target) (d.kind === 'row' ? onmoverow?.(d.id, d.target) : onmove(d.id, d.target));
 	}
 
 	function key(e: KeyboardEvent) {
@@ -233,11 +281,32 @@
 
 <svelte:window onpointermove={move} onpointerup={() => end(true)} onpointercancel={() => end(false)} onkeydown={key} onclickcapture={click} />
 
-<ol class="flow" class:dragging={drag !== null} aria-label="Workflow steps" bind:this={list}>
-	<li class="start-item" data-testid="flow-node" data-kind="start" data-start>
-		<div class="start">Start</div>
+{#snippet rowGrip(row: Row)}
+	<!-- IMM-3224: drags the whole container, into a body or out of one. -->
+	{#if !readonly && onmoverow}
+		<button type="button" class="row-grip" aria-label="Drag {containerName(row)} to move it" onpointerdown={(e) => rowGripDown(e, row.id)}>
+			<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><circle cx="6" cy="4" r="1.3" /><circle cx="10" cy="4" r="1.3" /><circle cx="6" cy="8" r="1.3" /><circle cx="10" cy="8" r="1.3" /><circle cx="6" cy="12" r="1.3" /><circle cx="10" cy="12" r="1.3" /></svg>
+		</button>
+	{/if}
+{/snippet}
+
+{#snippet adds(scope: Scope, name?: string)}
+	<!-- IMM-3224: the add buttons of a scope; in a body they name it, so each reads apart. -->
+	<li class="add-item">
+		<button type="button" class="add" aria-label={name ? `Add a step to ${name}` : undefined} onclick={() => onadd(scope)}>+ Add step</button>
+		{#if onaddapproval}
+			<!-- IMM-3230: a step that waits for a person's answer. -->
+			<button type="button" class="add gate" aria-label={name ? `Add an approval to ${name}` : undefined} title="Add a step that waits for a person to answer" onclick={() => onaddapproval(scope)}>+ Approval</button>
+		{/if}
+		<!-- IMM-3224: in bodies only. At the top level one would pause saving for the whole workflow until IMM-3226 saves Workflow steps; re-enable it there then. -->
+		{#if onaddworkflow && scope !== null}
+			<button type="button" class="add workflow" aria-label={name ? `Add a Workflow step to ${name}` : undefined} title="Add a step that runs another workflow" onclick={() => onaddworkflow(scope)}>+ Workflow step</button>
+		{/if}
 	</li>
-	{#each shown.rows as row (row.id)}
+{/snippet}
+
+{#snippet rowItems(rows: Row[], scope: Scope, depth: number)}
+	{#each rows as row (row.id)}
 		{@const fe = row.forEach}
 		{@const rp = fe ? undefined : row.repeat}
 		{@const group = !fe && !rp && row.steps.length > 1}
@@ -257,6 +326,7 @@
 			class:parallel={group && mode === 'parallel'}
 			class:sequential={(group && mode === 'sequential') || !!rp}
 			data-row-id={row.id}
+			data-scope={scope ?? undefined}
 			data-foreach={fe ? '' : undefined}
 			data-repeat={rp ? '' : undefined}
 			data-mode={group ? mode : undefined}
@@ -286,6 +356,7 @@
 			{#if fe}
 				<div class="group-label foreach-label" class:missing={!source} role="group" aria-label="For each settings">
 					<span class="fe-glyph" aria-hidden="true">⟳</span>
+					{@render rowGrip(row)}
 					<span>For each</span>
 					<span class="fe-list" title={source ? `${source.field.label}, from ${source.step.title || UNTITLED}` : 'The list this ran over is gone, or is no longer a list'}>{source?.field.label || 'missing list'}</span>
 					<select aria-label="Items at a time" value={fe.concurrency} disabled={readonly} onchange={(e) => onrowchange(row.id, { forEach: { ...fe, concurrency: Number(e.currentTarget.value) } })}>
@@ -300,11 +371,33 @@
 				</div>
 				<!-- IMM-3191: the engine's only fan-in for a for-each (ADR 0005 D7), so no picker. -->
 				<span class="join-label" title="After an item fails no more start, and the for-each fails">Continue when all succeed</span>
-				<ForEachBody rowId={row.id} forEach={fe} {warning} {calls} {readonly} onpick={(next) => onrowchange(row.id, { forEach: next })} />
+				{@const body = bodyOf(fe)}
+				{@const callForm = body.length === 0 && fe.workflowId !== null}
+				<!-- IMM-3224: the body as a nested flow; the call form (IMM-3191) shows as its one Workflow card (ADR 0006 3.6). -->
+				<div class="body" data-body={row.id} data-depth={depth + 1} data-testid="foreach-body-flow">
+					<ol class="flow nested" aria-label="Steps of {fe.name}, run for each item of {listName}">
+						<li class="start-item" data-testid="flow-node" data-kind="start">
+							<div class="start">Start</div>
+						</li>
+						{#if body.length > 0}
+							{#if warning}<li class="fe-note"><p class="fe-warning" role="alert">{warning} A for-each runs whatever outcome is chosen, so it needs a list every outcome has.</p></li>{/if}
+							{@render rowItems(body, row.id, depth + 1)}
+						{:else}
+							{#if !callForm && !readonly}
+								<li class="row drop-empty" data-testid="body-drop" class:over={drag?.target?.kind === 'row' && drag.target.scope === row.id}>Drop steps here</li>
+							{/if}
+							<li class="row call">
+								<ForEachBody rowId={row.id} forEach={fe} {warning} {calls} {readonly} onpick={(next) => onrowchange(row.id, { forEach: next })} />
+							</li>
+						{/if}
+						{#if !readonly}{@render adds(row.id, fe.name)}{/if}
+					</ol>
+				</div>
 			{/if}
 			{#if rp}
 				<!-- IMM-3194: what the loop stops on, one of its last step's outcomes; the engine's cap is fixed. -->
 				<div class="group-label repeat-label" class:missing={!until} role="group" aria-label="Repeat settings">
+					{@render rowGrip(row)}
 					<span class="rp-glyph" aria-hidden="true">↻</span>
 					<span>Repeat until</span>
 					{#if choices.length > 0}
@@ -331,6 +424,7 @@
 			{/if}
 			{#if group}
 				<div class="group-label" role="group" aria-label="How this group runs">
+					{@render rowGrip(row)}
 					<button type="button" class="mode" aria-pressed={mode === 'parallel'} aria-label="Parallel" disabled={readonly} title="Parallel: run these steps at the same time" onclick={() => onrowchange(row.id, { mode: 'parallel' })}>⇉</button>
 					<!-- IMM-3193: a sequential group has no fan-in, so it drops the rule. -->
 					<button type="button" class="mode" aria-pressed={mode === 'sequential'} aria-label="Sequential" disabled={readonly} title="Sequential: run these steps one after another, left to right" onclick={() => onrowchange(row.id, { mode: 'sequential', waitFor: undefined })}>→</button>
@@ -357,7 +451,12 @@
 						<div class="slot" data-slot style:width="{drag.w}px" style:height="{drag.h}px" aria-hidden="true"></div>
 					{:else}
 						<div class="card-wrap" class:lifted>
-							<StepCard {step} {readonly} run={run?.graph.cards[step.id]} now={run?.now} runMenu={run?.menu} streaming={run?.streaming !== undefined && run.streaming === step.id} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} onforeach={(fieldId) => onforeach(step.id, fieldId)} onrepeat={onrepeat && canRepeat(flow, step.id) ? () => onrepeat(step.id) : undefined} repeats={rp !== undefined && repeatLast(row)?.id === step.id} />
+							{#if isWorkflowStep(step)}
+								<!-- IMM-3224: a Workflow step's minimal card until IMM-3227. -->
+								<WorkflowStepCard {step} {readonly} {calls} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} />
+							{:else}
+							<StepCard {step} {readonly} run={run?.graph.cards[step.id]} now={run?.now} runMenu={run?.menu} streaming={run?.streaming !== undefined && run.streaming === step.id} onchange={(c, unnamed) => onchange(step.id, c, unnamed)} ondelete={() => ondelete(step.id)} ondragstart={(e) => gripDown(e, step.id)} onforeach={canAddForEach(flow, step.id) ? (fieldId) => onforeach(step.id, fieldId) : undefined} onrepeat={onrepeat && canRepeat(flow, step.id) ? () => onrepeat(step.id) : undefined} repeats={rp !== undefined && repeatLast(row)?.id === step.id} />
+							{/if}
 						</div>
 					{/if}
 					{#if group && mode === 'parallel'}<span class="join" aria-hidden="true"></span>{/if}
@@ -365,22 +464,25 @@
 			{/each}
 		</li>
 	{/each}
-	{#if !readonly}
-	<li class="add-item">
-		<button type="button" class="add" onclick={onadd}>+ Add step</button>
-		{#if onaddapproval}
-			<!-- IMM-3230: a step that waits for a person's answer. -->
-			<button type="button" class="add gate" title="Add a step that waits for a person to answer" onclick={onaddapproval}>+ Approval</button>
-		{/if}
+{/snippet}
+
+<ol class="flow" class:dragging={drag !== null} aria-label="Workflow steps" bind:this={list}>
+	<li class="start-item" data-testid="flow-node" data-kind="start" data-start>
+		<div class="start">Start</div>
 	</li>
-	{/if}
+	{@render rowItems(shown.rows, null, 0)}
+	{#if !readonly}{@render adds(null)}{/if}
 </ol>
 
 {#if drag}
 	<div class="ghost" aria-hidden="true" style:left="{drag.x - drag.dx}px" style:top="{drag.y - drag.dy}px" style:width="{drag.w}px">
-		<strong>{drag.step.title || UNTITLED}</strong>
-		{#if drag.step.prompt.trim()}<span class="ghost-prompt">{drag.step.prompt}</span>{/if}
+		<strong>{drag.title}</strong>
+		{#if drag.prompt.trim()}<span class="ghost-prompt">{drag.prompt}</span>{/if}
 	</div>
+	{#if drag.problem}
+		<!-- IMM-3224: why the pointer is over no target. -->
+		<p class="drop-hint" role="status" data-testid="drop-hint" style:left="{drag.x + 12}px" style:top="{drag.y + 20}px">{drag.problem}</p>
+	{/if}
 {/if}
 
 <style>
@@ -396,6 +498,8 @@
 		--wf-repeat: var(--tone-pink);
 		/* IMM-3230: an approval gate. */
 		--wf-gate: var(--tone-orange);
+		/* IMM-3224: a Workflow step, a step that runs another workflow. */
+		--wf-workflow: var(--tone-blue);
 		--line: var(--border);
 		--node-min: 11rem;
 		--node-max: 24rem;
@@ -424,6 +528,106 @@
 		display: flex;
 		justify-content: center;
 		gap: 0.5rem;
+	}
+
+	/* IMM-3224: a for-each's body, a nested flow inside the container. */
+	.body {
+		display: flex;
+		justify-content: center;
+		min-width: 0;
+		padding: 0.5rem 0.25rem 0;
+	}
+
+	.flow.nested {
+		--gap: 1.75rem;
+		padding: 0;
+	}
+
+	/* IMM-3224: an empty body: where steps are dropped. */
+	.drop-empty {
+		box-sizing: border-box;
+		min-width: var(--node-min);
+		padding: 1rem 1.25rem;
+		border: 1.5px dashed color-mix(in srgb, var(--wf-foreach) 55%, transparent);
+		border-radius: var(--radius-xs);
+		color: var(--ink-dim);
+		font-size: var(--text-s);
+		text-align: center;
+	}
+
+	.drop-empty.over {
+		border-style: solid;
+		background: color-mix(in srgb, var(--wf-foreach) 10%, var(--page));
+		color: var(--wf-foreach);
+	}
+
+	.fe-note {
+		max-width: var(--node-max);
+		font-size: var(--text-s);
+	}
+
+	.fe-warning {
+		margin: 0;
+		color: var(--tone-amber);
+	}
+
+	/* IMM-3224: a container's grip, in its top label. */
+	.row-grip {
+		display: grid;
+		place-items: center;
+		width: 1.4rem;
+		height: 1.4rem;
+		padding: 0;
+		border: 0;
+		border-radius: 999px;
+		background: transparent;
+		color: inherit;
+		fill: currentColor;
+		touch-action: none;
+		cursor: grab;
+	}
+
+	.row-grip:hover,
+	.row-grip:focus-visible {
+		background: var(--hover);
+	}
+
+	/* IMM-3224: why a drag has no target here. */
+	.drop-hint {
+		position: fixed;
+		z-index: 51;
+		max-width: 18rem;
+		margin: 0;
+		padding: 0.375rem 0.625rem;
+		border: 1px solid color-mix(in srgb, var(--red) 45%, transparent);
+		border-radius: var(--radius-xs);
+		background: var(--surface-raised);
+		color: var(--red);
+		font-size: var(--text-s);
+		box-shadow: 0 4px 12px var(--shadow);
+		pointer-events: none;
+	}
+
+	/* IMM-3224: adding a Workflow step, in its colour. */
+	.add.workflow {
+		border-color: color-mix(in srgb, var(--wf-workflow) 55%, transparent);
+		color: var(--wf-workflow);
+	}
+
+	/* IMM-3224: on a phone a body takes less room on each side, so nested cards keep theirs. */
+	@media (max-width: 40rem) {
+		.flow {
+			--group-pad: 0.5rem;
+			--node-min: 9rem;
+		}
+
+		.flow.nested {
+			--col-gap: 0.5rem;
+		}
+
+		.add-item {
+			flex-wrap: wrap;
+		}
 	}
 
 	/* IMM-3230: adding an approval gate, in the gate colour. */

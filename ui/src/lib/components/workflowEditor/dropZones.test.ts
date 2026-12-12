@@ -46,3 +46,49 @@ describe('drop zones (IMM-3184)', () => {
 		for (let i = 0; i < 5; i++) expect(targetAt(snap, 300, 190)).toEqual(a);
 	});
 });
+
+describe('drop zones in for-each bodies (IMM-3224)', () => {
+	// row-1 (a, y 0-100); row-2 a for-each (y 140-700) whose body (y 200-680) holds row-3 (b, 220-320) and row-4, a
+	// nested for-each (360-660) whose empty body is y 400-640; row-5 (d, 740-840).
+	const nested: Snapshot = {
+		width: 600,
+		cards: [
+			{ stepId: 'a', box: { left: 200, right: 400, top: 0, bottom: 100 } },
+			{ stepId: 'b', box: { left: 200, right: 400, top: 220, bottom: 320 } },
+			{ stepId: 'd', box: { left: 200, right: 400, top: 740, bottom: 840 } }
+		],
+		rows: [
+			{ rowId: 'row-1', centre: 50 },
+			{ rowId: 'row-2', centre: 420 },
+			{ rowId: 'row-3', centre: 270, scope: 'row-2' },
+			{ rowId: 'row-4', centre: 510, scope: 'row-2' },
+			{ rowId: 'row-5', centre: 790 }
+		],
+		bodies: [
+			{ scope: 'row-2', box: { left: 100, right: 500, top: 200, bottom: 680 }, depth: 1 },
+			{ scope: 'row-4', box: { left: 150, right: 450, top: 400, bottom: 640 }, depth: 2 }
+		]
+	};
+
+	it('puts a row in the deepest body under the point, before that body’s next row', () => {
+		expect(targetAt(nested, 300, 210)).toEqual({ kind: 'row', before: 'row-3', scope: 'row-2' });
+		expect(targetAt(nested, 300, 340)).toEqual({ kind: 'row', before: 'row-4', scope: 'row-2' });
+		expect(targetAt(nested, 300, 670)).toEqual({ kind: 'row', before: null, scope: 'row-2' });
+		// The nested body is empty: its only place.
+		expect(targetAt(nested, 300, 500)).toEqual({ kind: 'row', before: null, scope: 'row-4' });
+	});
+
+	it('is beside a body card level with it, and at the top level outside every body', () => {
+		expect(targetAt(nested, 410, 270)).toEqual({ kind: 'beside', stepId: 'b', side: 'after' });
+		expect(targetAt(nested, 300, 120)).toEqual({ kind: 'row', before: 'row-2' });
+		// In the for-each's frame but outside its body: the top level.
+		expect(targetAt(nested, 300, 690)).toEqual({ kind: 'row', before: 'row-5' });
+		expect(targetAt(nested, 50, 300)).toEqual({ kind: 'row', before: 'row-2' });
+	});
+
+	it('offers a dragged container rows only', () => {
+		expect(targetAt(nested, 410, 270, true)).toEqual({ kind: 'row', before: 'row-4', scope: 'row-2' });
+		expect(targetAt(nested, 330, 50, true)).toEqual({ kind: 'row', before: 'row-2' });
+		expect(targetAt(nested, 900, 50, true)).toBeNull();
+	});
+});

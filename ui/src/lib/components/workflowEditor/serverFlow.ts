@@ -3,7 +3,7 @@ import { outputsProblem, previewNames, toFields, type FieldRow, type OutputField
 import { workflowGroupErrorText, type WorkflowGroup, type WorkflowGroupsRegistry } from '$lib/api/workflowGroups';
 import { workflowLinkErrorText, type WorkflowLinksRegistry, type WorkflowStepLink } from '$lib/api/workflowLinks';
 import { ANY_ANSWER, workflowStepErrorText, type AnswerInput, type StepFields, type WorkflowStep, type WorkflowStepsRegistry } from '$lib/api/workflowSteps';
-import { forEachSource, forEachWarning, GATE_COMMENT, isGate, MAX_SHOW_OUTPUTS, modeOf, showOutputProblem, repeatLast, steps as flowSteps, UNTITLED, untilChoices, untilOf, type Flow, type GroupMode, type Outcome, type OutputType, type Row, type StepNode, type WaitFor, waitForOf } from './flow';
+import { allRows, bodyOf, forEachSource, isWorkflowStep, forEachWarning, GATE_COMMENT, isGate, MAX_SHOW_OUTPUTS, modeOf, showOutputProblem, repeatLast, steps as flowSteps, UNTITLED, untilChoices, untilOf, type Flow, type GroupMode, type Outcome, type OutputType, type Row, type StepNode, type WaitFor, waitForOf } from './flow';
 import { templateProblem } from './prompts';
 
 /**
@@ -534,6 +534,19 @@ export function markSaved(flow: Flow, ids: Ids): Flow {
 }
 
 /**
+ * IMM-3224: why the flow can't be saved yet, or null. For-each bodies and Workflow steps are built in the editor, but
+ * saving them (parent_step_id, sub_workflow rows, the call-form conversion) comes with IMM-3226; until then nothing
+ * saves while the flow holds one, so no half of a body reaches the server. The call form saves as before.
+ */
+export function notYetSaved(flow: Flow): string | null {
+	const fe = allRows(flow.rows).find((r) => r.forEach && bodyOf(r.forEach).length > 0)?.forEach;
+	if (fe) return `For-each bodies can’t be saved yet. Undo, or move the steps out of “${fe.name}”, to save.`;
+	const step = flowSteps(flow).find(isWorkflowStep);
+	if (step) return `Workflow steps can’t be saved yet. Undo, or remove “${step.title.trim() || UNTITLED}”, to save.`;
+	return null;
+}
+
+/**
  * Forgets the server ids of editor steps the flow no longer has (IMM-3189).
  * Call it on every edit: a new step can reuse a deleted step's editor id
  * before the save runs, and must be created afresh, not patched onto the
@@ -541,8 +554,9 @@ export function markSaved(flow: Flow, ids: Ids): Flow {
  */
 export function forgetGone(flow: Flow, ids: Ids): void {
 	// A for-each is keyed by its row id (IMM-3191).
-	const present = new Set([...flowSteps(flow).map((s) => s.id), ...flow.rows.flatMap((r) => (r.forEach ? [r.id] : []))]);
-	const rows = new Set(flow.rows.map((r) => r.id));
+	// IMM-3224: at every depth, so a for-each moved into a body is not taken for gone.
+	const present = new Set([...flowSteps(flow).map((s) => s.id), ...allRows(flow.rows).flatMap((r) => (r.forEach ? [r.id] : []))]);
+	const rows = new Set(allRows(flow.rows).map((r) => r.id));
 	// A hidden join is kept while its row is (IMM-3190); a row that is gone takes its joins with it, so a new row
 	// reusing its id is not given them (the next save removes them).
 	for (const k of [...ids.steps.keys()]) if (isHiddenKey(k) ? !rows.has(k.slice(k.indexOf(':') + 1)) : !present.has(k)) ids.steps.delete(k);
@@ -560,7 +574,8 @@ export function forgetGone(flow: Flow, ids: Ids): void {
  * settings the editor does not show.
  */
 export function goneRecords(flow: Flow, saved: Saved, ids: Ids): Map<string, WorkflowStep> {
-	const present = new Set([...flowSteps(flow).map((s) => s.id), ...flow.rows.flatMap((r) => (r.forEach ? [r.id] : []))]);
+	// IMM-3224: at every depth, so a for-each moved into a body is not taken for gone.
+	const present = new Set([...flowSteps(flow).map((s) => s.id), ...allRows(flow.rows).flatMap((r) => (r.forEach ? [r.id] : []))]);
 	const out = new Map<string, WorkflowStep>();
 	for (const [k, sid] of ids.steps) {
 		if (isHiddenKey(k) || present.has(k)) continue;
@@ -847,6 +862,8 @@ const cut = (s: string, max: number) => Array.from(s).slice(0, max).join('').tri
  * with one takes back its hidden settings (skill, profile, limits, answer conditions).
  */
 export function planSave(flow: Flow, saved: Saved, ids: Ids, restore?: Map<string, WorkflowStep>): Plan {
+	const unsaved = notYetSaved(flow);
+	if (unsaved) return { problem: unsaved };
 	const order: Unit[] = flow.rows.flatMap((r): Unit[] => (r.forEach ? [{ id: r.id, title: r.forEach.name, row: r }] : r.steps.map((s) => ({ id: s.id, title: s.title, step: s }))));
 	const seen = new Map<string, string>();
 	for (const s of order) {
