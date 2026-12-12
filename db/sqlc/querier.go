@@ -445,6 +445,10 @@ type Querier interface {
 	// The foreign key clears group_id on the group's steps and keeps them.
 	DeleteWorkflowStepGroup(ctx context.Context, arg DeleteWorkflowStepGroupParams) (int64, error)
 	DeleteWorkflowStepLink(ctx context.Context, arg DeleteWorkflowStepLinkParams) (int64, error)
+	// IMM-3217 (ADR 0006 section 3.2): removes the links of the step, from or to
+	// it, whose other end is in another scope (top level, or one for-each's body).
+	// Run after a move of the step to another scope; returns the removed links.
+	DeleteWorkflowStepLinksAcrossScopes(ctx context.Context, arg DeleteWorkflowStepLinksAcrossScopesParams) ([]WorkflowStepLink, error)
 	DirectoryOrganizationExists(ctx context.Context, id pgtype.UUID) (bool, error)
 	DirectoryProjectExists(ctx context.Context, id pgtype.UUID) (bool, error)
 	DirectorySessionExists(ctx context.Context, id pgtype.UUID) (bool, error)
@@ -868,6 +872,8 @@ type Querier interface {
 	// violation, as is a concurrent append that took the same position. group_id
 	// (IMM-3171, import) is a group of the same workflow that already exists, or null.
 	// join_rule (IMM-3193) is all_succeed on every kind but a join.
+	// parent_step_id (IMM-3217) is the for-each whose body the step is in, or null
+	// for top level; the caller has checked it under the workflow's lock.
 	InsertWorkflowStep(ctx context.Context, arg InsertWorkflowStepParams) (WorkflowStep, error)
 	// No rows: the step is not in that workflow of that organization.
 	InsertWorkflowStepAnswer(ctx context.Context, arg InsertWorkflowStepAnswerParams) (WorkflowStepAnswer, error)
@@ -1964,6 +1970,7 @@ type Querier interface {
 	UpdateWorkflow(ctx context.Context, arg UpdateWorkflowParams) (Workflow, error)
 	// Sets the name, the prompt and the skill; the caller sends the
 	// values to keep. The position is not here: ReorderWorkflowSteps moves a step.
+	// parent_step_id (IMM-3217) is checked by the caller under the workflow's lock.
 	UpdateWorkflowStep(ctx context.Context, arg UpdateWorkflowStepParams) (WorkflowStep, error)
 	// The caller sends the values to keep.
 	UpdateWorkflowStepGroup(ctx context.Context, arg UpdateWorkflowStepGroupParams) (WorkflowStepGroup, error)

@@ -912,6 +912,7 @@ type WorkflowStep struct {
 	GroupID        pgtype.UUID
 	ShowOutputs    []byte
 	JoinRule       string
+	ParentStepID   pgtype.UUID
 }
 
 type WorkflowStepAnswer struct {

@@ -143,6 +143,10 @@ type WorkflowRunSnapshot struct {
 	// A workflow that calls itself is in it once. A callee's entry has no called
 	// map of its own. Absent when nothing is called.
 	Called map[string]WorkflowRunSnapshot `json:"called,omitempty" required:"false" doc:"The workflows this run can call, by workflow id, each once; the top workflow too when something calls it back. An entry has no called map of its own."`
+	// HasBody is true when the workflow has for-each body steps (IMM-3217). It
+	// is not stored: the start route refuses such a run until the engine runs
+	// bodies (IMM-3220), so a stored snapshot never has one.
+	HasBody bool `json:"-"`
 }
 
 // WorkflowRun is a run as the list shows it.
@@ -325,6 +329,9 @@ func snapshotOf(w sqlc.Workflow, g workflowGraph) WorkflowRunSnapshot {
 	for _, s := range g.Steps {
 		out := workflowStepOut(s)
 		place[s.ID] = int(s.Position)
+		if s.ParentStepID.Valid {
+			snap.HasBody = true
+		}
 		rs := RunSnapshotStep{
 			ID: out.ID, Name: out.Name, Prompt: out.Prompt, Skill: out.Skill, Profile: out.Profile, MemoryLimit: out.MemoryLimit, MemoryRequest: out.MemoryRequest, CPULimit: out.CPULimit, Position: out.Position, Answers: out.Answers,
 			Kind: out.Kind, ListPath: out.ListPath, CanvasX: out.CanvasX, CanvasY: out.CanvasY,
@@ -426,6 +433,20 @@ func runWarnings(top WorkflowRunSnapshot) []GraphWarning {
 		}
 	}
 	return out
+}
+
+// errBodiesNotRunnable refuses a run of a workflow, or of one it calls, that has
+// for-each body steps (IMM-3217): the snapshot and the engine do not know bodies
+// yet, and would run body steps as top-level ones. IMM-3220 removes it.
+func errBodiesNotRunnable(top WorkflowRunSnapshot) error {
+	has := top.HasBody
+	for _, c := range top.Called {
+		has = has || c.HasBody
+	}
+	if !has {
+		return nil
+	}
+	return huma.Error422UnprocessableEntity("the workflow cannot run: for-each bodies are not runnable yet (the workflow, or one it calls, has a for_each with body steps)")
 }
 
 // blockingWarnings are the warnings that refuse a start: nowhere to start, a
@@ -878,6 +899,9 @@ func (a *WorkflowRunAPI) Start(ctx context.Context, in *StartWorkflowRunInput) (
 		return nil, huma.Error422UnprocessableEntity("the workflow cannot run: a step calls a workflow that is not in this organization")
 	} else if err != nil {
 		return nil, a.internal(ctx, "read workflow", err)
+	}
+	if err := errBodiesNotRunnable(snap); err != nil {
+		return nil, err
 	}
 	if block := runWarnings(snap); len(block) > 0 {
 		details := make([]error, 0, len(block))

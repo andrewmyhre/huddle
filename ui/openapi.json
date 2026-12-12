@@ -2647,7 +2647,7 @@
             "type": "string"
           },
           "to_step_id": {
-            "description": "The step that runs next. Omit for End. 422 if it is not a step of this workflow (a link never crosses workflows).",
+            "description": "The step that runs next. Omit for End. 422 if it is not a step of this workflow (a link never crosses workflows), or if it is in another scope than the from step (IMM-3217: a link stays within the top level or within one for_each body; inside a body, End ends the item).",
             "format": "uuid",
             "type": "string"
           }
@@ -2737,6 +2737,11 @@
               "array",
               "null"
             ]
+          },
+          "parent_step_id": {
+            "description": "The for_each step whose inline body the step joins (IMM-3217, ADR 0006). Omitted is top level. 422 if it is not a step of this workflow, not a for_each, or a for_each that calls a workflow (call_workflow_id set). The step goes last in the workflow's order, like any new step.",
+            "format": "uuid",
+            "type": "string"
           },
           "profile": {
             "description": "The name of the profile the step runs on: lowercase letters, digits and single hyphens, at most 64 characters. Omitted is the project default.",
@@ -7156,6 +7161,14 @@
             },
             "type": [
               "array",
+              "null"
+            ]
+          },
+          "parent_step_id": {
+            "description": "Omit to keep. Null moves the step to the top level; otherwise the for_each step whose body it moves into (IMM-3217). The rules of create apply, and 422 if the target is the step itself or in its own body. A move to another scope drops, in the same transaction, the step's links whose other end is now in another scope; its own body moves with it. 422 if the step is in a group whose other members are in another scope (send group_id null with the move).",
+            "format": "uuid",
+            "type": [
+              "string",
               "null"
             ]
           },
@@ -12472,8 +12485,16 @@
               "null"
             ]
           },
+          "parent_step_id": {
+            "description": "The for_each step whose inline body this step is in (IMM-3217, ADR 0006), or null for a top-level step. A scope is the top level or one body: links and group members stay within one scope.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "position": {
-            "description": "The step's place in the workflow, counting from 0 with no gaps.",
+            "description": "The step's place in the workflow, counting from 0 with no gaps, across every scope. Each scope starts at its lowest-positioned step: a run starts at the lowest top-level step.",
             "format": "int64",
             "type": "integer"
           },
@@ -12533,6 +12554,7 @@
           "show_outputs",
           "output_fields",
           "group_id",
+          "parent_step_id",
           "position",
           "canvas_x",
           "canvas_y",

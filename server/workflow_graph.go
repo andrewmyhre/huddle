@@ -8,7 +8,8 @@ import (
 // The workflow graph check (IMM-2030, epic IMM-1997). A workflow is a graph:
 // its steps are the nodes, and each step has OUTPUTS, one per declared answer
 // plus the implicit Any. A link joins an output to the step that runs next, or
-// to End. The first step (position 0) is where a run starts.
+// to End. The first step (the lowest-positioned top-level step, IMM-3217) is
+// where a run starts.
 //
 // Owner decision (2026-12-02): an unlinked output ENDS THE RUN, so any step can
 // act as an End step and nothing is a "dead end". An answer with no link of its
@@ -98,6 +99,9 @@ type graphStep struct {
 	// Prompt and ShowOutputs are an approval gate's message and shown outputs (IMM-3179).
 	Prompt      string
 	ShowOutputs []string
+	// Parent is the id of the for-each whose body the step is in, "" for top
+	// level (IMM-3217). The run starts at the first top-level step.
+	Parent string
 }
 
 // graphLink joins an output of From to To. Answer "" is the Any output; To ""
@@ -166,9 +170,18 @@ func validateGraph(steps []graphStep, links []graphLink) []GraphWarning {
 		}
 	}
 
+	// The start is the first top-level step (IMM-3217, ADR 0006 section 3.1):
+	// with no body steps, position 0 as before.
+	start := 0
+	for i, s := range steps {
+		if s.Parent == "" {
+			start = i
+			break
+		}
+	}
 	reached := make([]bool, len(steps))
-	reached[0] = true
-	for stack := []int{0}; len(stack) > 0; {
+	reached[start] = true
+	for stack := []int{start}; len(stack) > 0; {
 		i := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 		for _, j := range edges[i] {
@@ -219,19 +232,19 @@ func validateGraph(steps []graphStep, links []graphLink) []GraphWarning {
 	}
 	warnings = append(warnings, kindWarnings(steps)...)
 	warnings = append(warnings, gateWarnings(steps)...)
-	// IMM-3190: a join at position 0 whose Any links to two or more steps is a
+	// IMM-3190: a join at the start whose Any links to two or more steps is a
 	// start split: the run's root passes through it and splits there.
 	startSplit := false
-	if steps[0].Kind == kindJoin {
+	if steps[start].Kind == kindJoin {
 		n := 0
-		for _, to := range linked[key{steps[0].ID, ""}] {
+		for _, to := range linked[key{steps[start].ID, ""}] {
 			if _, ok := index[to]; ok {
 				n++
 			}
 		}
 		startSplit = n >= 2
 	}
-	warnings = append(warnings, joinWarnings(steps, edges, splits, startSplit)...)
+	warnings = append(warnings, joinWarnings(steps, edges, splits, start, startSplit)...)
 	return warnings
 }
 
@@ -313,10 +326,10 @@ func kindWarnings(steps []graphStep) []GraphWarning {
 
 // joinWarnings are the advice on joins and the splits above them. A split is
 // an output that starts two or more branches (splits[i] lists the targets of
-// each such output of step i). startSplit is true when the first step is a
-// join whose Any links to two or more steps: a start split, which raises no
-// join_without_split (IMM-3190).
-func joinWarnings(steps []graphStep, edges [][]int, splits [][][]int, startSplit bool) []GraphWarning {
+// each such output of step i). startSplit is true when the first step (index
+// start) is a join whose Any links to two or more steps: a start split, which
+// raises no join_without_split (IMM-3190).
+func joinWarnings(steps []graphStep, edges [][]int, splits [][][]int, start int, startSplit bool) []GraphWarning {
 	joins := map[int]bool{}
 	for i, s := range steps {
 		if s.Kind == kindJoin {
@@ -374,7 +387,7 @@ func joinWarnings(steps []graphStep, edges [][]int, splits [][][]int, startSplit
 			}
 		}
 		if len(ups) == 0 {
-			if j == 0 && startSplit {
+			if j == start && startSplit {
 				continue
 			}
 			out = append(out, GraphWarning{Kind: warnJoinWithoutSplit, StepID: steps[j].ID,

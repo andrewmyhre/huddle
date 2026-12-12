@@ -50,6 +50,13 @@ import (
 // over and its concurrency. The engine does not run these kinds yet, so
 // starting a run of a workflow that has one is refused (workflow_runs.go).
 //
+// A for-each step may hold an inline body (IMM-3217, ADR 0006 section 3.1):
+// ordinary steps whose parent_step_id names it. A scope is the top level or one
+// body; links and group members stay within one scope (checkStepScope,
+// checkLinkEnds). Positions stay global; each scope starts at its
+// lowest-positioned step. The engine does not run bodies yet, so starting a run
+// of a workflow that has one is refused (workflow_runs.go).
+//
 // A step may name a skill, by name, and the name is resolved when the workflow
 // runs, against the running project's skill tiers. The server cannot check
 // that a skill of that name exists: no project is in context while a workflow
@@ -107,6 +114,14 @@ var (
 	errCalleeGone = errors.New("the called workflow no longer exists")
 	// errLayoutStep is a layout entry naming a step that is not in the workflow.
 	errLayoutStep = errors.New("layout names a step that is not in this workflow")
+	// The body rules of ADR 0006 section 3.1 (IMM-3217), checked under the
+	// workflow's lock by checkStepScope.
+	errParentNotFound   = errors.New("parent_step_id is not a step of this workflow")
+	errParentNotForEach = errors.New("parent_step_id is not a for_each step")
+	errParentCalls      = errors.New("parent_step_id is a for_each that calls a workflow")
+	errParentCycle      = errors.New("a step cannot be moved into its own body")
+	errBodyAndCall      = errors.New("a for_each with body steps cannot call a workflow")
+	errGroupScope       = errors.New("a group's members must share a scope")
 )
 
 // answerIn is one entry of a step's answers as the caller sends them: an entry
@@ -161,6 +176,9 @@ type createStepIn struct {
 	// Resources are the step's pod limits (IMM-3094), empty fields unset.
 	Resources runtime.Resources
 	Answers   []answerIn
+	// Parent is the for-each whose body the step joins, invalid for top level
+	// (IMM-3217).
+	Parent pgtype.UUID
 }
 
 type changeStepIn struct {
@@ -188,6 +206,12 @@ type changeStepIn struct {
 	SetGroup bool
 	// Position, when not nil, moves the step to that place.
 	Position *int
+	// Parent is the for-each whose body the step is in, invalid for top level
+	// (IMM-3217). SetParent says it is to be written; otherwise the step keeps
+	// the parent it has when the lock is held. A move to another scope drops the
+	// step's links that would cross scopes.
+	Parent    pgtype.UUID
+	SetParent bool
 }
 
 // workflowStepStore is what the API reads and writes through. Every write of
@@ -340,13 +364,78 @@ func moveOrder(ids []pgtype.UUID, id pgtype.UUID, to int) ([]pgtype.UUID, error)
 	return append(rest[:to], append([]pgtype.UUID{id}, rest[to:]...)...), nil
 }
 
+// checkStepScope holds the body rules of ADR 0006 section 3.1 (IMM-3217) over
+// all, the workflow's steps as read under its lock. id is the step written (not
+// in all yet on create); kind, callee, parent and group are what it will have.
+// The parent must be a for_each of this workflow with no called workflow, and
+// not the step itself or one of the step's descendants; a for_each with body
+// steps calls no workflow; and the other members of the step's group are in its
+// scope. A workflow with no body steps passes every rule as before.
+func checkStepScope(all []stepRow, id pgtype.UUID, kind string, callee, parent, group pgtype.UUID) error {
+	by := make(map[pgtype.UUID]*stepRow, len(all))
+	for i := range all {
+		by[all[i].ID] = &all[i]
+	}
+	if parent.Valid {
+		p := by[parent]
+		switch {
+		case parent == id:
+			return errParentCycle
+		case p == nil:
+			return errParentNotFound
+		case p.Kind != kindForEach:
+			return errParentNotForEach
+		case p.CallWorkflowID.Valid:
+			return errParentCalls
+		}
+		// Walk up from the parent: meeting the step means the move puts it
+		// under its own body.
+		seen := map[pgtype.UUID]bool{}
+		for at := parent; at.Valid && !seen[at]; {
+			if at == id {
+				return errParentCycle
+			}
+			seen[at] = true
+			r := by[at]
+			if r == nil {
+				break
+			}
+			at = r.ParentStepID
+		}
+	}
+	if kind == kindForEach && callee.Valid {
+		for _, r := range all {
+			if r.ParentStepID == id {
+				return errBodyAndCall
+			}
+		}
+	}
+	if group.Valid {
+		for _, r := range all {
+			if r.ID != id && r.GroupID == group && r.ParentStepID != parent {
+				return errGroupScope
+			}
+		}
+	}
+	return nil
+}
+
 func (s pgWorkflowStepStore) Create(ctx context.Context, in createStepIn) (stepRow, error) {
 	var out stepRow
 	err := s.locked(ctx, in.Organization, in.Workflow, func(q *sqlc.Queries) error {
+		if in.Parent.Valid {
+			all, err := readSteps(ctx, q, in.Organization, in.Workflow)
+			if err != nil {
+				return err
+			}
+			if err := checkStepScope(all, in.ID, in.Kind, in.CallWorkflow, in.Parent, pgtype.UUID{}); err != nil {
+				return err
+			}
+		}
 		ml, mr, cl := resourceText(in.Resources)
 		st, err := q.InsertWorkflowStep(ctx, sqlc.InsertWorkflowStepParams{ID: in.ID, WorkflowID: in.Workflow, OrganizationID: in.Organization,
 			Kind: in.Kind, Name: in.Name, Prompt: in.Prompt, SkillName: in.Skill, ProfileName: in.Profile, MemoryLimit: ml, MemoryRequest: mr, CpuLimit: cl,
-			CallWorkflowID: in.CallWorkflow, InputMap: inputMapJSON(in.InputMap), ListPath: in.ListPath, Concurrency: concurrencyOf(in.Concurrency), JoinRule: joinRuleOf(in.JoinRule), OutputFields: outputFieldsJSON(in.OutputFields), ShowOutputs: showOutputsJSON(in.ShowOutputs), CreatedBy: in.Actor})
+			CallWorkflowID: in.CallWorkflow, InputMap: inputMapJSON(in.InputMap), ListPath: in.ListPath, Concurrency: concurrencyOf(in.Concurrency), JoinRule: joinRuleOf(in.JoinRule), OutputFields: outputFieldsJSON(in.OutputFields), ShowOutputs: showOutputsJSON(in.ShowOutputs), ParentStepID: in.Parent, CreatedBy: in.Actor})
 		if err != nil {
 			return err
 		}
@@ -459,6 +548,13 @@ func (s pgWorkflowStepStore) Update(ctx context.Context, in changeStepIn) (stepR
 				return groupErr(err)
 			}
 		}
+		parent := cur.ParentStepID
+		if in.SetParent {
+			parent = in.Parent
+		}
+		if err := checkStepScope(all, in.ID, cur.Kind, in.CallWorkflow, parent, group); err != nil {
+			return err
+		}
 		// The fields' answers are settled again against the answers as they
 		// are under the lock (IMM-3195): one removed since the caller read the
 		// step takes its fields with it (IMM-3198).
@@ -468,8 +564,15 @@ func (s pgWorkflowStepStore) Update(ctx context.Context, in changeStepIn) (stepR
 		ml, mr, cl := resourceText(in.Resources)
 		if _, err := q.UpdateWorkflowStep(ctx, sqlc.UpdateWorkflowStepParams{ID: in.ID, WorkflowID: in.Workflow, OrganizationID: in.Organization,
 			Name: in.Name, Prompt: in.Prompt, SkillName: in.Skill, ProfileName: in.Profile, MemoryLimit: ml, MemoryRequest: mr, CpuLimit: cl, GroupID: group,
-			CallWorkflowID: in.CallWorkflow, InputMap: inputMapJSON(in.InputMap), ListPath: in.ListPath, Concurrency: concurrencyOf(in.Concurrency), JoinRule: joinRuleOf(in.JoinRule), OutputFields: outputFieldsJSON(in.OutputFields), ShowOutputs: showOutputsJSON(in.ShowOutputs), UpdatedBy: in.Actor}); err != nil {
+			CallWorkflowID: in.CallWorkflow, InputMap: inputMapJSON(in.InputMap), ListPath: in.ListPath, Concurrency: concurrencyOf(in.Concurrency), JoinRule: joinRuleOf(in.JoinRule), OutputFields: outputFieldsJSON(in.OutputFields), ShowOutputs: showOutputsJSON(in.ShowOutputs), ParentStepID: parent, UpdatedBy: in.Actor}); err != nil {
 			return err
+		}
+		if parent != cur.ParentStepID {
+			// A move to another scope drops the links that would now cross
+			// scopes, in the same transaction (ADR 0006 section 3.2).
+			if _, err := q.DeleteWorkflowStepLinksAcrossScopes(ctx, sqlc.DeleteWorkflowStepLinksAcrossScopesParams{StepID: in.ID, WorkflowID: in.Workflow, OrganizationID: in.Organization}); err != nil {
+				return err
+			}
 		}
 		if in.SetAnswers {
 			if err := setAnswers(ctx, q, in.Organization, in.Workflow, *cur, in.Answers); err != nil {
@@ -673,7 +776,8 @@ type WorkflowStep struct {
 	ShowOutputs    []string          `json:"show_outputs" doc:"For approval steps: up to 10 bare paths to earlier outputs (steps.<step>.output, or one field of it) shown to the person beside the message. Empty on the other kinds."`
 	OutputFields   []OutputField     `json:"output_fields" doc:"For prompt steps: the structured output the step declares, in order. Empty means free output: the agent may return any object. With fields, the engine asks the agent for exactly these, checks the reply and fails the step naming the field that is missing or of the wrong type. For an approval step: the values the person may fill in when answering (the output also holds their comment). Always empty on the other kinds."`
 	GroupID        *string           `json:"group_id" format:"uuid" nullable:"true" doc:"The visual group the step is in (IMM-3170), or null for none. Groups do not change how a run executes."`
-	Position       int               `json:"position" doc:"The step's place in the workflow, counting from 0 with no gaps."`
+	ParentStepID   *string           `json:"parent_step_id" format:"uuid" nullable:"true" doc:"The for_each step whose inline body this step is in (IMM-3217, ADR 0006), or null for a top-level step. A scope is the top level or one body: links and group members stay within one scope."`
+	Position       int               `json:"position" doc:"The step's place in the workflow, counting from 0 with no gaps, across every scope. Each scope starts at its lowest-positioned step: a run starts at the lowest top-level step."`
 	CanvasX        *float64          `json:"canvas_x" nullable:"true" doc:"The step card's x on the graph editor's canvas, from -100000 to 100000, or null when it has not been placed (the editor lays it out). Separate from position, which is the order and marks the first step."`
 	CanvasY        *float64          `json:"canvas_y" nullable:"true" doc:"The step card's y on the canvas; null exactly when canvas_x is."`
 	CreatedBy      string            `json:"created_by" doc:"The OIDC subject of the person who created it."`
@@ -716,8 +820,13 @@ func workflowStepOut(s stepRow) WorkflowStep {
 		g := uuidString(s.GroupID)
 		gid = &g
 	}
+	var parent *string
+	if s.ParentStepID.Valid {
+		p := uuidString(s.ParentStepID)
+		parent = &p
+	}
 	return WorkflowStep{
-		GroupID: gid, CanvasX: cx, CanvasY: cy,
+		GroupID: gid, ParentStepID: parent, CanvasX: cx, CanvasY: cy,
 		Kind: s.Kind, CallWorkflowID: callee, InputMap: inputMapOf(s.InputMap), ListPath: s.ListPath, Concurrency: int(s.Concurrency), JoinRule: joinRuleOf(s.JoinRule), OutputFields: outputFieldsOf(s.OutputFields), ShowOutputs: showOutputsOf(s.ShowOutputs),
 		ID: uuidString(s.ID), WorkflowID: uuidString(s.WorkflowID), Name: s.Name, Prompt: s.Prompt, Answers: answers,
 		Skill: s.SkillName, Profile: s.ProfileName, MemoryLimit: s.MemoryLimit.String, MemoryRequest: s.MemoryRequest.String, CPULimit: s.CpuLimit.String, Position: int(s.Position), CreatedBy: s.CreatedBy, UpdatedBy: s.UpdatedBy,
@@ -774,6 +883,7 @@ type CreateWorkflowStepInput struct {
 		JoinRule       string            `json:"join_rule,omitempty" required:"false" doc:"join only (422 on the other kinds, unless all_succeed): all_succeed, all_finish or first (IMM-3193); 422 for another value. Omitted is all_succeed."`
 		OutputFields   []OutputField     `json:"output_fields,omitempty" required:"false" doc:"Prompt and approval steps only (422 on the other kinds): the structured output the step declares, or the values a person fills in at the gate, at most 20 fields; see the field's own rules. A gate may not declare a field named comment (its output has one already). Omitted is none, which keeps the free output."`
 		ShowOutputs    []string          `json:"show_outputs,omitempty" required:"false" doc:"Approval steps only (422 on the other kinds): at most 10 bare paths to earlier outputs, steps.<step>.output or one field of it, shown beside the message."`
+		ParentStepID   string            `json:"parent_step_id,omitempty" required:"false" format:"uuid" doc:"The for_each step whose inline body the step joins (IMM-3217, ADR 0006). Omitted is top level. 422 if it is not a step of this workflow, not a for_each, or a for_each that calls a workflow (call_workflow_id set). The step goes last in the workflow's order, like any new step."`
 	}
 }
 
@@ -801,6 +911,7 @@ type PatchWorkflowStepInput struct {
 		ShowOutputs    Omittable[[]string]          `json:"show_outputs,omitempty" required:"false" doc:"Omit to keep. Not null; the whole new list. Approval steps only. Otherwise as on create."`
 		GroupID        OmittableNullable[string]    `json:"group_id,omitempty" required:"false" format:"uuid" doc:"Omit to keep. Null puts the step in no group; otherwise the id of a group of this workflow (422 if it is not one). Groups are visual only (IMM-3170)."`
 		Position       Omittable[int]               `json:"position,omitempty" required:"false" doc:"Omit to keep. Moves the step to this place in the list (0 is first); the steps it passes shift by one. 422 if it is not one of the workflow's places."`
+		ParentStepID   OmittableNullable[string]    `json:"parent_step_id,omitempty" required:"false" format:"uuid" doc:"Omit to keep. Null moves the step to the top level; otherwise the for_each step whose body it moves into (IMM-3217). The rules of create apply, and 422 if the target is the step itself or in its own body. A move to another scope drops, in the same transaction, the step's links whose other end is now in another scope; its own body moves with it. 422 if the step is in a group whose other members are in another scope (send group_id null with the move)."`
 	}
 }
 
@@ -860,6 +971,18 @@ func (a *WorkflowStepAPI) storeErr(ctx context.Context, what string, err error) 
 		return huma.Error422UnprocessableEntity("group_id is not a group of this workflow")
 	case errors.Is(err, errCalleeGone):
 		return huma.Error422UnprocessableEntity("call_workflow_id is not a workflow of this organization")
+	case errors.Is(err, errParentNotFound):
+		return huma.Error422UnprocessableEntity("parent_step_id is not a step of this workflow")
+	case errors.Is(err, errParentNotForEach):
+		return huma.Error422UnprocessableEntity("parent_step_id must be a for_each step: only a for_each has a body")
+	case errors.Is(err, errParentCalls):
+		return huma.Error422UnprocessableEntity("parent_step_id is a for_each that calls a workflow: a for_each has either a called workflow or a body, not both")
+	case errors.Is(err, errParentCycle):
+		return huma.Error422UnprocessableEntity("a step cannot be moved into itself or into a step of its own body")
+	case errors.Is(err, errBodyAndCall):
+		return huma.Error422UnprocessableEntity("this for_each has body steps, so it cannot call a workflow: a for_each has either a called workflow or a body, not both")
+	case errors.Is(err, errGroupScope):
+		return huma.Error422UnprocessableEntity("a group's members must be in one scope (the top level or one for_each body): move the step out of its group, or the group's other steps with it")
 	case errors.Is(err, errStepNotFound):
 		return errNoSuchWorkflowStep()
 	case errors.Is(err, errWorkflowNotFound):
@@ -1216,7 +1339,12 @@ func (a *WorkflowStepAPI) Create(ctx context.Context, in *CreateWorkflowStepInpu
 			return nil, err
 		}
 	}
-	s, err := a.store.Create(ctx, createStepIn{ID: id, Organization: org, Workflow: wf, Kind: kind, Name: name, Prompt: prompt, Skill: skill, Profile: profile, Resources: res, Answers: answers, stepKindFields: kf, Actor: actor})
+	// The parent's rules are the store's, under the workflow's lock (IMM-3217).
+	parent, err := bodyUUID("parent_step_id", in.Body.ParentStepID)
+	if err != nil {
+		return nil, err
+	}
+	s, err := a.store.Create(ctx, createStepIn{ID: id, Organization: org, Workflow: wf, Kind: kind, Name: name, Prompt: prompt, Skill: skill, Profile: profile, Resources: res, Answers: answers, stepKindFields: kf, Parent: parent, Actor: actor})
 	if err != nil {
 		return nil, a.storeErr(ctx, "store workflow step", err)
 	}
@@ -1402,6 +1530,15 @@ func (a *WorkflowStepAPI) Patch(ctx context.Context, in *PatchWorkflowStepInput)
 	if in.Body.Position.Sent {
 		pos := in.Body.Position.Value
 		c.Position = &pos
+	}
+	// A move to another scope (IMM-3217); the store checks it under the lock.
+	if in.Body.ParentStepID.Sent {
+		c.SetParent = true
+		if !in.Body.ParentStepID.Null {
+			if c.Parent, err = bodyUUID("parent_step_id", in.Body.ParentStepID.Value); err != nil {
+				return nil, err
+			}
+		}
 	}
 	s, err := a.store.Update(ctx, c)
 	if err != nil {

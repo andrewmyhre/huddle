@@ -42,6 +42,8 @@ var (
 	errLinkDuplicate = errors.New("the output already links to that target")
 	errLinkCap       = errors.New("an output holds at most 10 links")
 	errLinkEndMix    = errors.New("an End link may not share an output with step links")
+	// errLinkScope is a link between two scopes (IMM-3217, ADR 0006 section 3.2).
+	errLinkScope = errors.New("a link joins steps of different scopes")
 )
 
 // maxLinksPerOutput is the most links one output may hold.
@@ -159,24 +161,27 @@ func checkAddLink(have []sqlc.WorkflowStepLink, to pgtype.UUID) error {
 }
 
 // checkLinkEnds is the caller's mistakes in a link: a from step, an answer or a
-// target that is not of this workflow. The foreign keys say the same; this
-// says which.
+// target that is not of this workflow, which the foreign keys say too (this
+// says which), and a target in another scope than the from step (IMM-3217): the
+// top level and each for-each body are separate graphs. End is in every scope.
 func checkLinkEnds(steps []stepRow, in createLinkIn) error {
-	var from *stepRow
-	to := !in.To.Valid
+	var from, to *stepRow
 	for i := range steps {
 		if steps[i].ID == in.From {
 			from = &steps[i]
 		}
 		if in.To.Valid && steps[i].ID == in.To {
-			to = true
+			to = &steps[i]
 		}
 	}
 	if from == nil {
 		return errLinkFrom
 	}
-	if !to {
+	if in.To.Valid && to == nil {
 		return errLinkTarget
+	}
+	if to != nil && to.ParentStepID != from.ParentStepID {
+		return errLinkScope
 	}
 	if in.Answer.Valid {
 		for _, a := range from.Answers {
@@ -284,7 +289,7 @@ type CreateWorkflowLinkInput struct {
 	Body       struct {
 		FromStepID string `json:"from_step_id" format:"uuid" doc:"The step whose output is linked. 422 if it is not a step of this workflow."`
 		AnswerID   string `json:"answer_id,omitempty" required:"false" format:"uuid" doc:"One of the from step's declared answers. Omit for the step's implicit Any output, which is the fall-through when no answer link applies. 422 if it is not an answer of the from step."`
-		ToStepID   string `json:"to_step_id,omitempty" required:"false" format:"uuid" doc:"The step that runs next. Omit for End. 422 if it is not a step of this workflow (a link never crosses workflows)."`
+		ToStepID   string `json:"to_step_id,omitempty" required:"false" format:"uuid" doc:"The step that runs next. Omit for End. 422 if it is not a step of this workflow (a link never crosses workflows), or if it is in another scope than the from step (IMM-3217: a link stays within the top level or within one for_each body; inside a body, End ends the item)."`
 		Add        bool   `json:"add,omitempty" required:"false" doc:"Omitted or false: the link replaces every link of the output (today's meaning). True: it adds one more target to the output, a parallel split. 409 if the output already links to that target, 422 if the output would hold more than 10 links, or if End would share an output with step links."`
 	}
 }
@@ -315,6 +320,8 @@ func (a *WorkflowStepAPI) linkErr(ctx context.Context, what string, err error) e
 		return huma.Error409Conflict("the output already links to that target")
 	case errors.Is(err, errLinkCap):
 		return huma.Error422UnprocessableEntity("an output may hold at most 10 links")
+	case errors.Is(err, errLinkScope):
+		return huma.Error422UnprocessableEntity("from_step_id and to_step_id are in different scopes: a link stays within the top level or within one for_each body")
 	case errors.Is(err, errLinkEndMix):
 		return huma.Error422UnprocessableEntity("an End link may not share an output with step links: an output either ends the run or goes to steps")
 	case errors.Is(err, errLinkNotFound):
@@ -329,7 +336,7 @@ func (a *WorkflowStepAPI) linkErr(ctx context.Context, what string, err error) e
 func graphOf(g workflowGraph, callees map[string]*graphCallee) ([]graphStep, []graphLink) {
 	steps := make([]graphStep, 0, len(g.Steps))
 	for _, s := range g.Steps {
-		gs := graphStep{ID: uuidString(s.ID), Name: s.Name, Kind: s.Kind, ListPath: s.ListPath, InputMap: inputMapOf(s.InputMap), OutputFields: graphFields(s.Kind, outputFieldsOf(s.OutputFields)), Prompt: s.Prompt, ShowOutputs: showOutputsOf(s.ShowOutputs)}
+		gs := graphStep{ID: uuidString(s.ID), Name: s.Name, Kind: s.Kind, ListPath: s.ListPath, InputMap: inputMapOf(s.InputMap), OutputFields: graphFields(s.Kind, outputFieldsOf(s.OutputFields)), Prompt: s.Prompt, ShowOutputs: showOutputsOf(s.ShowOutputs), Parent: uuidString(s.ParentStepID)}
 		if s.CallWorkflowID.Valid {
 			gs.CallWorkflow = uuidString(s.CallWorkflowID)
 			gs.Callee = callees[gs.CallWorkflow]
