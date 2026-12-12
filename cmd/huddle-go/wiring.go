@@ -172,6 +172,19 @@ func coreSetting(fs *pflag.FlagSet, flag, key string) string {
 	return strings.TrimSpace(os.Getenv(settings.Env(key)))
 }
 
+// retiredExtraStorageClassesEnv is the allow-list of project volume classes
+// that IMM-3283 retired: the offer is now the cluster's classes, admitted by
+// the platform and listed in the global Volumes classes.
+const retiredExtraStorageClassesEnv = "HUDDLE_VOLUMES_EXTRA_STORAGE_CLASSES"
+
+// warnRetiredExtraStorageClasses logs one warning when the retired variable is
+// still set; its value is ignored.
+func warnRetiredExtraStorageClasses(log *zap.Logger) {
+	if _, ok := os.LookupEnv(retiredExtraStorageClassesEnv); ok {
+		log.Warn(retiredExtraStorageClassesEnv + " is retired and ignored: project volume classes are the cluster's classes that the platform admits and the global Volumes classes list (Settings, Integrations, Volumes)")
+	}
+}
+
 // checkStartup refuses the settings that need a database when there is none,
 // and a credentials key that does not decode when there is one. It returns
 // the box the key opens, nil without a database.
@@ -300,6 +313,7 @@ func (w *wiring) buildServing(cd app.Deps) error {
 	}
 	w.cfg = cfg
 	log := cd.Log
+	warnRetiredExtraStorageClasses(log)
 	hasDB := cd.Pool != nil
 	box, err := checkStartup(cfg, hasDB)
 	if err != nil {
@@ -316,8 +330,7 @@ func (w *wiring) buildServing(cd app.Deps) error {
 			Files:    volumes.Volume{StorageClass: cfg.FilesStorageClass, Size: cfg.FilesSize, AccessMode: cfg.FilesAccessMode},
 			Sessions: volumes.Volume{StorageClass: cfg.SessionsStorageClass, Size: cfg.SessionsSize, AccessMode: cfg.SessionsAccessMode},
 			// A Claude subscription's auth volume (IMM-2956).
-			ClaudeAuth:          volumes.Volume{StorageClass: cfg.ClaudeAuthStorageClass},
-			ExtraStorageClasses: splitList(cfg.ExtraStorageClasses),
+			ClaudeAuth: volumes.Volume{StorageClass: cfg.ClaudeAuthStorageClass},
 			// Harness pods can only mount claims in their own namespace.
 			Namespace: cfg.AgentsNamespace,
 		})

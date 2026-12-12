@@ -101,10 +101,6 @@ const (
 	// Delete: deleting a subscription must delete its credential. A class
 	// that retains volumes (nfs) is refused at startup.
 	ClaudeAuthStorageClassKey = "claude_auth_storage_class"
-	// ExtraStorageClassesKey is the allow-list of storage classes a project
-	// manager may pick for an extra project volume (IMM-3026), as
-	// class,class. Empty offers none.
-	ExtraStorageClassesKey = "volumes_extra_storage_classes"
 	// AgentsNamespaceKey is the namespace harness pods run in and, because
 	// a pod can only mount claims in its own namespace, the namespace the
 	// project claims are provisioned in. Empty is the API's own namespace.
@@ -324,7 +320,7 @@ var CoreKeys = []string{
 // AppKeys are the settings declared here, in declaration order.
 var AppKeys = []string{
 	SignupKey, CredentialsKeyKey, VolumesEnabledKey, FilesStorageClassKey, SessionsStorageClassKey,
-	FilesAccessModeKey, SessionsAccessModeKey, FilesSizeKey, SessionsSizeKey, RepoWorkspaceClassKey, RepoWorkspaceSizeKey, ClaudeAuthStorageClassKey, ExtraStorageClassesKey, AgentsNamespaceKey, RuntimeDriverKey, KubeImageRepoKey, KubeImagePrefixKey, KubeImageRegistrySchemeKey, KubeTypeImagesKey, KubeHarnessCLIImageKey,
+	FilesAccessModeKey, SessionsAccessModeKey, FilesSizeKey, SessionsSizeKey, RepoWorkspaceClassKey, RepoWorkspaceSizeKey, ClaudeAuthStorageClassKey, AgentsNamespaceKey, RuntimeDriverKey, KubeImageRepoKey, KubeImagePrefixKey, KubeImageRegistrySchemeKey, KubeTypeImagesKey, KubeHarnessCLIImageKey,
 	KubeHubNamespaceKey, KubeHubPodLabelsKey, KubeHubPortKey, KubeEnvKey, KubeMemoryRequestKey, KubePreferredNodesKey, HubListenAddrKey, HubAdvertiseAddrKey,
 	KubeProviderEgressKey, KubePrivateProviderEgressKey, KubeAPIServerEgressKey, KubeEgressFloorCIDRsKey, KubeStartDeadlineKey, KubeLaunchEgressKey,
 	KubeEgressDiscoveryKey, LabClaudeImageKey, LabClaudeCommandKey, PermissionTimeoutKey, SessionsChildRetentionKey, AttachmentOriginsKey,
@@ -433,9 +429,6 @@ type Config struct {
 	// ClaudeAuthStorageClass is the class of a Claude subscription's auth
 	// volume (IMM-2956).
 	ClaudeAuthStorageClass string
-	// ExtraStorageClasses is the allow-list of classes for extra project
-	// volumes, as class,class.
-	ExtraStorageClasses string
 	// AgentsNamespace is where harness pods and project claims live; empty
 	// is the API's own namespace.
 	AgentsNamespace string
@@ -578,7 +571,6 @@ func (st *Set) Declare(i *app.Installer) error {
 		{RepoWorkspaceClassKey, d.RepoWorkspaceClass, "default storage class of a session's repository workspace claim; longhorn by default; the GitHub integration's repo_workspace_class wins when set; must be a class in the platform's admittedStorageClasses, and empty (the cluster default) is refused at startup when volumes are enabled"},
 		{RepoWorkspaceSizeKey, d.RepoWorkspaceSize, "default size of a session's repository workspace claim, as a Kubernetes quantity; the GitHub integration's repo_workspace_size wins when set"},
 		{ClaudeAuthStorageClassKey, d.ClaudeAuthStorageClass, "storage class of a Claude subscription's auth volume: longhorn by default (ReadWriteMany so any node mounts it; reclaim policy Delete, so deleting a subscription deletes its credential); a class that retains volumes is refused at startup"},
-		{ExtraStorageClassesKey, d.ExtraStorageClasses, "storage classes a project manager may pick for an extra project volume, as class,class; empty offers none"},
 		{AgentsNamespaceKey, d.AgentsNamespace, "namespace harness pods and project claims run in; empty is the API's own"},
 		{RuntimeDriverKey, d.RuntimeDriver, "harness runtime driver: local (a child process) or kubernetes (a pod per launch)"},
 		{KubeImageRepoKey, d.KubeImageRepo, "the only image repository the kubernetes driver runs harness images from"},
@@ -670,7 +662,6 @@ func (st *Set) Load() (Config, error) {
 		RepoWorkspaceClass:        strings.TrimSpace(s.String(RepoWorkspaceClassKey)),
 		RepoWorkspaceSize:         strings.TrimSpace(s.String(RepoWorkspaceSizeKey)),
 		ClaudeAuthStorageClass:    s.String(ClaudeAuthStorageClassKey),
-		ExtraStorageClasses:       s.String(ExtraStorageClassesKey),
 		AgentsNamespace:           s.String(AgentsNamespaceKey),
 		RuntimeDriver:             strings.ToLower(s.String(RuntimeDriverKey)),
 		KubeImageRepo:             s.String(KubeImageRepoKey),

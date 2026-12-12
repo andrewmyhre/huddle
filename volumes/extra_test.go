@@ -192,68 +192,11 @@ func class(name, prov string, expand *bool, def bool) *storagev1.StorageClass {
 	return sc
 }
 
-func TestStorageClassesFilteredByAllowList(t *testing.T) {
-	yes := true
-	objs := []runtime.Object{
-		class("longhorn", "driver.longhorn.io", &yes, true),
-		class("nfs", "nfs.csi.k8s.io", nil, false),
-		class("secret-tier", "x.example", &yes, false),
-	}
-	ctx := context.Background()
-
-	k, _ := newKube(t, Config{ExtraStorageClasses: []string{" nfs ", "longhorn", "missing"}}, objs...)
-	got, err := k.StorageClasses(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []StorageClass{
-		{Name: "longhorn", Provisioner: "driver.longhorn.io", AllowVolumeExpansion: true, Default: true},
-		{Name: "nfs", Provisioner: "nfs.csi.k8s.io"},
-	}
-	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
-		t.Errorf("StorageClasses = %+v, want %+v", got, want)
-	}
-
-	for _, empty := range [][]string{nil, {}, {" ", ""}} {
-		k, _ := newKube(t, Config{ExtraStorageClasses: empty}, objs...)
-		if got, err := k.StorageClasses(ctx); err != nil || len(got) != 0 {
-			t.Errorf("allow-list %q: got %+v, %v; want none", empty, got, err)
-		}
-	}
-}
-
-// TestStorageClassesGetsNamesNeverLists: the API's role may get but not list
-// StorageClasses, so only allow-listed names are fetched, a missing one is
-// skipped, and no list verb is used.
-func TestStorageClassesGetsNamesNeverLists(t *testing.T) {
-	k, client := newKube(t, Config{ExtraStorageClasses: []string{"longhorn", "gone"}},
-		class("longhorn", "driver.longhorn.io", nil, false), class("other", "x", nil, false))
-	got, err := k.StorageClasses(context.Background())
-	if err != nil || len(got) != 1 || got[0].Name != "longhorn" {
-		t.Fatalf("got %+v, %v; want only longhorn", got, err)
-	}
-	fetched := map[string]bool{}
-	for _, a := range client.Actions() {
-		if a.GetResource().Resource != "storageclasses" {
-			continue
-		}
-		if a.GetVerb() != "get" {
-			t.Errorf("verb %q used on storageclasses", a.GetVerb())
-		}
-		if g, ok := a.(k8stesting.GetAction); ok {
-			fetched[g.GetName()] = true
-		}
-	}
-	if fetched["other"] || !fetched["longhorn"] || !fetched["gone"] {
-		t.Errorf("fetched %v", fetched)
-	}
-}
-
 func TestStorageClassDefaultAnnotations(t *testing.T) {
 	std, beta, none := class("std", "p", nil, true), class("beta", "p", nil, false), class("none", "p", nil, false)
 	beta.Annotations = map[string]string{defaultClassBetaAnnotation: "true"}
-	k, _ := newKube(t, Config{ExtraStorageClasses: []string{"std", "beta", "none"}}, std, beta, none)
-	got, _ := k.StorageClasses(context.Background())
+	k, _ := newKube(t, Config{}, std, beta, none)
+	got, _ := k.ClusterStorageClasses(context.Background())
 	if len(got) != 3 || got[0].Name != "beta" || !got[0].Default || got[1].Name != "none" || got[1].Default || got[2].Name != "std" || !got[2].Default {
 		t.Errorf("got %+v", got)
 	}
@@ -373,7 +316,7 @@ func TestClusterStorageClassesListsEveryClass(t *testing.T) {
 	lh.ReclaimPolicy, lh.VolumeBindingMode = &del, &imm
 	slow := class("slow", "x.example", nil, true)
 	slow.ReclaimPolicy = &retain
-	k, _ := newKube(t, Config{ExtraStorageClasses: []string{"longhorn"}}, slow, lh)
+	k, _ := newKube(t, Config{}, slow, lh)
 	got, err := k.ClusterStorageClasses(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -387,16 +330,16 @@ func TestClusterStorageClassesListsEveryClass(t *testing.T) {
 	}
 }
 
-// Without the list verb (a platform older than IMM-3146) the answer falls back
-// to the allow-listed classes instead of failing.
-func TestClusterStorageClassesFallsBackWhenListIsForbidden(t *testing.T) {
-	k, client := newKube(t, Config{ExtraStorageClasses: []string{"longhorn"}},
+// Without the list verb the call fails with an error the caller reports; it
+// does not guess a class list (IMM-3283).
+func TestClusterStorageClassesErrorsWhenListIsForbidden(t *testing.T) {
+	k, client := newKube(t, Config{},
 		class("longhorn", "driver.longhorn.io", nil, false), class("other", "x", nil, false))
 	client.PrependReactor("list", "storageclasses", func(k8stesting.Action) (bool, runtime.Object, error) {
 		return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: "storage.k8s.io", Resource: "storageclasses"}, "", errors.New("no"))
 	})
 	got, err := k.ClusterStorageClasses(context.Background())
-	if err != nil || len(got) != 1 || got[0].Name != "longhorn" {
-		t.Fatalf("got %+v, %v; want only the allow-listed longhorn", got, err)
+	if err == nil || !apierrors.IsForbidden(err) || len(got) != 0 {
+		t.Fatalf("got %+v, %v; want a forbidden error and no classes", got, err)
 	}
 }

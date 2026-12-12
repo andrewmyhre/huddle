@@ -47,7 +47,7 @@ func newRig(t *testing.T, global map[string]any) *rig {
 			t.Fatal(err)
 		}
 	}
-	k, err := kv.New(c, "agents", kv.Config{ExtraStorageClasses: []string{"longhorn", "nfs", "ebs"}})
+	k, err := kv.New(c, "agents", kv.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -517,10 +517,10 @@ func (d *deadlineProv) ProvisionExtra(ctx context.Context, p string, vs []kv.Ext
 	return d.ExtraProvisioner.ProvisionExtra(ctx, p, vs)
 }
 
-func (d *deadlineProv) StorageClasses(ctx context.Context) ([]kv.StorageClass, error) {
+func (d *deadlineProv) ClusterStorageClasses(ctx context.Context) ([]kv.StorageClass, error) {
 	_, ok := ctx.Deadline()
 	d.deadlines = append(d.deadlines, ok)
-	return d.ExtraProvisioner.StorageClasses(ctx)
+	return d.ExtraProvisioner.ClusterStorageClasses(ctx)
 }
 
 func TestClusterCallsHaveADeadline(t *testing.T) {
@@ -897,19 +897,37 @@ func TestOfferedClassesWhenAdmissionCannotBeReadAreLonghornOnly(t *testing.T) {
 	}
 }
 
-// A role that may only get StorageClasses falls back to the allow-list.
-func TestOfferedClassesWithAGetOnlyRoleFallBackToTheAllowList(t *testing.T) {
+// A role that may not list StorageClasses makes the offer an error, not a guess.
+func TestOfferedClassesWithAGetOnlyRoleIsAnError(t *testing.T) {
 	r := newRig(t, nil)
 	r.client.PrependReactor("list", "storageclasses", func(k8stesting.Action) (bool, runtime.Object, error) {
 		return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: "storage.k8s.io", Resource: "storageclasses"}, "", errors.New("no list"))
 	})
-	k, err := kv.New(r.client, "agents", kv.Config{ExtraStorageClasses: []string{"nfs"}})
+	r.k.SetAdmission(fakeAdmission{classes: []string{"longhorn", "nfs"}, known: true})
+	if got, err := r.k.offered(context.Background(), limits{classes: map[string]classCfg{"nfs": {}}}); err == nil {
+		t.Errorf("offered = %v, want an error", got)
+	}
+}
+
+// Where the API's role cannot list StorageClasses, a save that needs no class
+// still succeeds and one that adds a volume fails with the list error.
+func TestSaveWithoutListVerbOnlyFailsWhenAClassIsNeeded(t *testing.T) {
+	r := newRig(t, nil)
+	first, err := r.save(nil, volList(v("a", "1Gi", "longhorn")))
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.k = New(k, r.k.global, nil)
-	r.k.SetAdmission(fakeAdmission{classes: []string{"longhorn", "nfs"}, known: true})
-	if got := strings.Join(offerNames(t, r), ","); got != "nfs" {
-		t.Errorf("offered = %s, want nfs", got)
+	r.client.PrependReactor("list", "storageclasses", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: "storage.k8s.io", Resource: "storageclasses"}, "", errors.New("no list"))
+	})
+	if _, err := r.save(first, volList(v("a", "1Gi", "longhorn"))); err != nil {
+		t.Errorf("unchanged save = %v, want success", err)
+	}
+	if _, err := r.save(first, nil); err != nil {
+		t.Errorf("save removing a volume = %v, want success", err)
+	}
+	_, err = r.save(first, volList(v("a", "1Gi", "longhorn"), v("b", "1Gi", "longhorn")))
+	if err == nil || !strings.Contains(err.Error(), "list storage classes") {
+		t.Errorf("save adding a volume = %v, want the list error", err)
 	}
 }

@@ -461,16 +461,10 @@ func (i *Integration) Test(ctx context.Context, _ integrations.Host, _ integrati
 }
 
 // offered is the cluster's StorageClasses that the global config also names
-// (IMM-3282). The env allow-list no longer limits it. Where the API's role may
-// only get classes, the cluster side falls back to the allow-listed ones.
+// (IMM-3282). A failure to list the cluster's classes is returned, not
+// papered over.
 func (i *Integration) offered(ctx context.Context, l limits) ([]kv.StorageClass, error) {
-	var all []kv.StorageClass
-	var err error
-	if cl, ok := i.prov.(clusterLister); ok {
-		all, err = cl.ClusterStorageClasses(ctx)
-	} else {
-		all, err = i.prov.StorageClasses(ctx)
-	}
+	all, err := i.prov.ClusterStorageClasses(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -590,18 +584,31 @@ func (i *Integration) GuardProjectConfig(ctx context.Context, in integrations.Pr
 	if !on {
 		return nil, integrations.Refusal("project volumes are not turned on for this installation")
 	}
-	offered, err := i.offered(ctx, l)
-	if err != nil {
-		return nil, fmt.Errorf("list storage classes: %w", err)
-	}
-	admitted := i.admittedOrLegacy(ctx)
-	offeredSet := map[string]bool{}
-	defaultClass := ""
-	for _, c := range offered {
-		offeredSet[c.Name] = true
-		if ok, _ := admitted(c.Name); ok && c.Default {
-			defaultClass = c.Name
+	// The cluster's classes are listed only when a new volume needs one, so a
+	// save that adds none (a rename, an unchanged list) succeeds even where the
+	// API cannot list StorageClasses.
+	var (
+		offeredSet   map[string]bool
+		defaultClass string
+		admitted     func(string) (bool, string)
+	)
+	loadClasses := func() error {
+		if offeredSet != nil {
+			return nil
 		}
+		offered, err := i.offered(ctx, l)
+		if err != nil {
+			return fmt.Errorf("list storage classes: %w", err)
+		}
+		admitted = i.admittedOrLegacy(ctx)
+		offeredSet = map[string]bool{}
+		for _, c := range offered {
+			offeredSet[c.Name] = true
+			if ok, _ := admitted(c.Name); ok && c.Default {
+				defaultClass = c.Name
+			}
+		}
+		return nil
 	}
 	want, err := volsOf(in.New, "volumes")
 	if err != nil {
@@ -647,6 +654,9 @@ func (i *Integration) GuardProjectConfig(ctx context.Context, in integrations.Pr
 			delete(retained, v.Name)
 			provision = append(provision, v)
 		default:
+			if err := loadClasses(); err != nil {
+				return nil, err
+			}
 			if useDefault {
 				if defaultClass == "" {
 					return nil, integrations.Refusal(fmt.Sprintf("volume %q asks for the default class, but the cluster's default storage class is not one of the allowed ones", v.Name))
@@ -846,22 +856,10 @@ type ClusterClass struct {
 	Reason string
 }
 
-// clusterLister is the optional cluster side that lists every StorageClass.
-type clusterLister interface {
-	ClusterStorageClasses(ctx context.Context) ([]kv.StorageClass, error)
-}
-
 // ClusterClasses lists the cluster's StorageClasses, sorted by name, each
-// marked admitted or not by the platform's policy. Where the provisioner
-// cannot list every class it falls back to the allow-listed ones.
+// marked admitted or not by the platform's policy.
 func (i *Integration) ClusterClasses(ctx context.Context) ([]ClusterClass, error) {
-	var all []kv.StorageClass
-	var err error
-	if l, ok := i.prov.(clusterLister); ok {
-		all, err = l.ClusterStorageClasses(ctx)
-	} else {
-		all, err = i.prov.StorageClasses(ctx)
-	}
+	all, err := i.prov.ClusterStorageClasses(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list storage classes: %w", err)
 	}

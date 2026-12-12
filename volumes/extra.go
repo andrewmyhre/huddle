@@ -112,7 +112,7 @@ type ExtraProvisioner interface {
 	ProvisionExtra(ctx context.Context, projectID string, vols []ExtraVolume) error
 	EnsureExtra(ctx context.Context, projectID string, vols []ExtraVolume) (created, differing []string, err error)
 	RemoveExtras(ctx context.Context, projectID string) error
-	StorageClasses(ctx context.Context) ([]StorageClass, error)
+	ClusterStorageClasses(ctx context.Context) ([]StorageClass, error)
 }
 
 var _ ExtraProvisioner = (*Kube)(nil)
@@ -281,42 +281,16 @@ func (k *Kube) removeExtraClaims(ctx context.Context, projectID string) error {
 	return errors.Join(errs...)
 }
 
-// StorageClasses lists the cluster's StorageClasses that the allow-list
-// (Config.ExtraStorageClasses) names, sorted by name. An empty allow-list
-// returns none.
-func (k *Kube) StorageClasses(ctx context.Context) ([]StorageClass, error) {
-	if len(k.extraClasses) == 0 {
-		return nil, nil
-	}
-	// Get each allow-listed name rather than List: the API's role grants get
-	// on storageclasses, not list.
-	var out []StorageClass
-	for name := range k.extraClasses {
-		sc, err := k.client.StorageV1().StorageClasses().Get(ctx, name, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) {
-			continue
-		}
-		if err != nil {
-			return nil, fmt.Errorf("get storage class %s: %w", name, err)
-		}
-		out = append(out, storageClassOf(sc))
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out, nil
-}
-
-// ClusterStorageClasses lists every StorageClass the cluster has, allow-listed
-// or not, sorted by name (IMM-3146), so an admin can see what could be offered.
-// It needs the list verb on storageclasses. Where the API's role only has get
-// (a platform older than IMM-3146), it answers the allow-listed classes alone,
-// which is what StorageClasses returns.
+// ClusterStorageClasses lists every StorageClass the cluster has, sorted by
+// name (IMM-3146). What a project may pick is these classes, intersected by the
+// caller with the platform's admitted classes and the global Volumes config. It
+// needs the list verb on storageclasses (the huddle-platform chart grants it).
+// Where the API's role lacks it, the call returns an error and the caller
+// reports it; no class is offered rather than a guessed one.
 func (k *Kube) ClusterStorageClasses(ctx context.Context) ([]StorageClass, error) {
 	list, err := k.client.StorageV1().StorageClasses().List(ctx, metav1.ListOptions{})
-	if apierrors.IsForbidden(err) {
-		return k.StorageClasses(ctx)
-	}
 	if err != nil {
-		return nil, fmt.Errorf("list storage classes: %w", err)
+		return nil, fmt.Errorf("list storage classes (the API's role needs the list verb on storageclasses): %w", err)
 	}
 	out := make([]StorageClass, 0, len(list.Items))
 	for i := range list.Items {
