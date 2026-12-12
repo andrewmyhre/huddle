@@ -71,6 +71,9 @@ type StepLaunch struct {
 	// Notices are stored in the new session's stream before it starts
 	// (IMM-3093): the run's start and the step's start.
 	Notices []SessionNotice
+	// PermissionMode is the run's chosen mode (IMM-3235), copied down its run
+	// tree; "" is inherit: the session takes the project's effective default.
+	PermissionMode string
 }
 
 // StepResult is how a step's session ended.
@@ -638,7 +641,8 @@ func (e *WorkflowEngine) runStep(ctx context.Context, run sqlc.WorkflowRun, snap
 		Profile: step.Profile, Skill: step.Skill,
 		Resources: runtime.Resources{MemoryLimit: step.MemoryLimit, MemoryRequest: step.MemoryRequest, CPULimit: step.CPULimit},
 		Prompt:    buildStepPromptIn(step, inputs, declaredInputs(snap), prior, sc), Schema: schema,
-		Notices: withBranch(stepStartNotices(snap, inputs, step, exec.Seq == 0), exec.Branch),
+		Notices:        withBranch(stepStartNotices(snap, inputs, step, exec.Seq == 0), exec.Branch),
+		PermissionMode: run.PermissionMode.String,
 	}
 	if err := e.steps.StartStep(ctx, launch); err != nil {
 		return fail("could not start its session: " + err.Error())

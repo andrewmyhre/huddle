@@ -157,7 +157,7 @@ func (s *SessionStepRunner) StartStep(ctx context.Context, l StepLaunch) error {
 		}
 		return fmt.Errorf("store the session's pod limits: %w", err)
 	}
-	a.inheritDefaultPermissionMode(ctx, row.ID, project.ID, l.StartedBy)
+	a.stepPermissionMode(ctx, row.ID, project.ID, l.StartedBy, l.PermissionMode)
 	// No run of the session is live yet, so these are stored straight.
 	scrub := newLabScrubber(append([][]byte{p.secret}, secretValues(p.projectEnv)...)...)
 	for _, n := range l.Notices {

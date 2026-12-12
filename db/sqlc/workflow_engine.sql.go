@@ -237,7 +237,7 @@ func (q *Queries) FinishWorkflowRunStep(ctx context.Context, arg FinishWorkflowR
 }
 
 const getChildWorkflowRun = `-- name: GetChildWorkflowRun :one
-SELECT id, project_id, workflow_id, workflow_name, status, inputs, snapshot, error, started_by, cancelled_by, created_at, updated_at, finished_at, parent_run_id, parent_step_execution_id, root_run_id, depth, item_index, output, item FROM workflow_runs
+SELECT id, project_id, workflow_id, workflow_name, status, inputs, snapshot, error, started_by, cancelled_by, created_at, updated_at, finished_at, parent_run_id, parent_step_execution_id, root_run_id, depth, item_index, output, item, permission_mode FROM workflow_runs
 WHERE parent_step_execution_id = $1 AND item_index = $2
 `
 
@@ -270,12 +270,13 @@ func (q *Queries) GetChildWorkflowRun(ctx context.Context, arg GetChildWorkflowR
 		&i.ItemIndex,
 		&i.Output,
 		&i.Item,
+		&i.PermissionMode,
 	)
 	return i, err
 }
 
 const getWorkflowRunForEngine = `-- name: GetWorkflowRunForEngine :one
-SELECT id, project_id, workflow_id, workflow_name, status, inputs, snapshot, error, started_by, cancelled_by, created_at, updated_at, finished_at, parent_run_id, parent_step_execution_id, root_run_id, depth, item_index, output, item FROM workflow_runs WHERE id = $1
+SELECT id, project_id, workflow_id, workflow_name, status, inputs, snapshot, error, started_by, cancelled_by, created_at, updated_at, finished_at, parent_run_id, parent_step_execution_id, root_run_id, depth, item_index, output, item, permission_mode FROM workflow_runs WHERE id = $1
 `
 
 func (q *Queries) GetWorkflowRunForEngine(ctx context.Context, id pgtype.UUID) (WorkflowRun, error) {
@@ -302,6 +303,7 @@ func (q *Queries) GetWorkflowRunForEngine(ctx context.Context, id pgtype.UUID) (
 		&i.ItemIndex,
 		&i.Output,
 		&i.Item,
+		&i.PermissionMode,
 	)
 	return i, err
 }
@@ -322,15 +324,15 @@ func (q *Queries) GetWorkflowRunStepScope(ctx context.Context, id pgtype.UUID) (
 
 const insertChildWorkflowRun = `-- name: InsertChildWorkflowRun :one
 INSERT INTO workflow_runs (id, project_id, workflow_id, workflow_name, inputs, snapshot, started_by,
-    parent_run_id, parent_step_execution_id, root_run_id, depth, item_index, item)
+    parent_run_id, parent_step_execution_id, root_run_id, depth, item_index, item, permission_mode)
 SELECT $1, p.project_id, (SELECT w.id FROM workflows w WHERE w.id = $2), $3,
     $4::jsonb, $5::jsonb, p.started_by,
-    p.id, $6, COALESCE(p.root_run_id, p.id), p.depth + 1, $7, $8::jsonb
+    p.id, $6, COALESCE(p.root_run_id, p.id), p.depth + 1, $7, $8::jsonb, p.permission_mode
 FROM workflow_runs p
 WHERE p.id = $9 AND p.status IN ('pending', 'running', 'waiting')
   AND (SELECT count(*) FROM workflow_runs c WHERE c.root_run_id = COALESCE(p.root_run_id, p.id)) < $10::int
 ON CONFLICT (parent_step_execution_id, item_index) DO NOTHING
-RETURNING id, project_id, workflow_id, workflow_name, status, inputs, snapshot, error, started_by, cancelled_by, created_at, updated_at, finished_at, parent_run_id, parent_step_execution_id, root_run_id, depth, item_index, output, item
+RETURNING id, project_id, workflow_id, workflow_name, status, inputs, snapshot, error, started_by, cancelled_by, created_at, updated_at, finished_at, parent_run_id, parent_step_execution_id, root_run_id, depth, item_index, output, item, permission_mode
 `
 
 type InsertChildWorkflowRunParams struct {
@@ -352,7 +354,8 @@ type InsertChildWorkflowRunParams struct {
 // No row also when the tree already has max_children child runs (the tree cap).
 // workflow_id is the callee when it still exists, else null: a callee deleted
 // after the run started still runs from the snapshot. item is the item a for-each
-// body's child runs for (IMM-3220), null for a called workflow.
+// body's child runs for (IMM-3220), null for a called workflow. permission_mode
+// is the parent's (IMM-3235), so a whole run tree runs in the mode its top run chose.
 func (q *Queries) InsertChildWorkflowRun(ctx context.Context, arg InsertChildWorkflowRunParams) (WorkflowRun, error) {
 	row := q.db.QueryRow(ctx, insertChildWorkflowRun,
 		arg.ID,
@@ -388,6 +391,7 @@ func (q *Queries) InsertChildWorkflowRun(ctx context.Context, arg InsertChildWor
 		&i.ItemIndex,
 		&i.Output,
 		&i.Item,
+		&i.PermissionMode,
 	)
 	return i, err
 }
@@ -642,7 +646,7 @@ func (q *Queries) ListChildWorkflowRunsOfStep(ctx context.Context, parentStepExe
 
 const listOpenWorkflowRuns = `-- name: ListOpenWorkflowRuns :many
 
-SELECT id, project_id, workflow_id, workflow_name, status, inputs, snapshot, error, started_by, cancelled_by, created_at, updated_at, finished_at, parent_run_id, parent_step_execution_id, root_run_id, depth, item_index, output, item FROM workflow_runs WHERE status IN ('pending', 'running', 'waiting') ORDER BY created_at, id
+SELECT id, project_id, workflow_id, workflow_name, status, inputs, snapshot, error, started_by, cancelled_by, created_at, updated_at, finished_at, parent_run_id, parent_step_execution_id, root_run_id, depth, item_index, output, item, permission_mode FROM workflow_runs WHERE status IN ('pending', 'running', 'waiting') ORDER BY created_at, id
 `
 
 // IMM-3035: the workflow run engine. Unlike the run API's queries these are not
@@ -680,6 +684,7 @@ func (q *Queries) ListOpenWorkflowRuns(ctx context.Context) ([]WorkflowRun, erro
 			&i.ItemIndex,
 			&i.Output,
 			&i.Item,
+			&i.PermissionMode,
 		); err != nil {
 			return nil, err
 		}

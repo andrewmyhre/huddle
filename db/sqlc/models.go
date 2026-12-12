@@ -863,6 +863,7 @@ type WorkflowRun struct {
 	ItemIndex             pgtype.Int4
 	Output                []byte
 	Item                  []byte
+	PermissionMode        pgtype.Text
 }
 
 type WorkflowRunStep struct {

@@ -9,6 +9,8 @@ WHERE session_id = sqlc.arg(session_id);
 -- same statement, so the two cannot part and the audit's from and to are
 -- the row this write replaced (the DO UPDATE reads the old row under its
 -- lock). subject is 'conversation <id>'; the statement appends the change.
+-- actor is the audit row's actor, usually set_by; a workflow step's mode is
+-- set by 'workflow run' with the run's starter as actor (IMM-3235).
 -- Returns the mode and the one it replaced, which are equal for a repeat.
 WITH up AS (
     INSERT INTO session_permission_modes AS m (session_id, mode, previous_mode, set_by)
@@ -18,7 +20,7 @@ WITH up AS (
     RETURNING mode, previous_mode
 ), audit AS (
     INSERT INTO project_audit_events (id, project_id, actor, kind, action, subject)
-    SELECT sqlc.arg(audit_id)::uuid, sqlc.arg(project_id)::uuid, sqlc.arg(set_by)::text, 'permission_mode', 'set',
+    SELECT sqlc.arg(audit_id)::uuid, sqlc.arg(project_id)::uuid, sqlc.arg(actor)::text, 'permission_mode', 'set',
            sqlc.arg(subject)::text || ': ' || up.previous_mode || ' -> ' || up.mode
     FROM up
     WHERE up.previous_mode <> up.mode

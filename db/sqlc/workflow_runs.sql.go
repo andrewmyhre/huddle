@@ -73,7 +73,7 @@ const cancelWorkflowRun = `-- name: CancelWorkflowRun :one
 UPDATE workflow_runs SET status = 'cancelled', cancelled_by = $1,
     finished_at = now(), updated_at = now()
 WHERE id = $2 AND project_id = $3 AND status IN ('pending', 'running', 'waiting')
-RETURNING id, project_id, workflow_id, workflow_name, status, inputs, snapshot, error, started_by, cancelled_by, created_at, updated_at, finished_at, parent_run_id, parent_step_execution_id, root_run_id, depth, item_index, output, item
+RETURNING id, project_id, workflow_id, workflow_name, status, inputs, snapshot, error, started_by, cancelled_by, created_at, updated_at, finished_at, parent_run_id, parent_step_execution_id, root_run_id, depth, item_index, output, item, permission_mode
 `
 
 type CancelWorkflowRunParams struct {
@@ -108,6 +108,7 @@ func (q *Queries) CancelWorkflowRun(ctx context.Context, arg CancelWorkflowRunPa
 		&i.ItemIndex,
 		&i.Output,
 		&i.Item,
+		&i.PermissionMode,
 	)
 	return i, err
 }
@@ -238,7 +239,7 @@ func (q *Queries) GetWorkflowForProject(ctx context.Context, arg GetWorkflowForP
 }
 
 const getWorkflowRun = `-- name: GetWorkflowRun :one
-SELECT id, project_id, workflow_id, workflow_name, status, inputs, snapshot, error, started_by, cancelled_by, created_at, updated_at, finished_at, parent_run_id, parent_step_execution_id, root_run_id, depth, item_index, output, item FROM workflow_runs
+SELECT id, project_id, workflow_id, workflow_name, status, inputs, snapshot, error, started_by, cancelled_by, created_at, updated_at, finished_at, parent_run_id, parent_step_execution_id, root_run_id, depth, item_index, output, item, permission_mode FROM workflow_runs
 WHERE id = $1 AND project_id = $2
 `
 
@@ -271,6 +272,7 @@ func (q *Queries) GetWorkflowRun(ctx context.Context, arg GetWorkflowRunParams) 
 		&i.ItemIndex,
 		&i.Output,
 		&i.Item,
+		&i.PermissionMode,
 	)
 	return i, err
 }
@@ -317,30 +319,33 @@ func (q *Queries) GetWorkflowRunStepForProject(ctx context.Context, arg GetWorkf
 }
 
 const insertWorkflowRun = `-- name: InsertWorkflowRun :one
-INSERT INTO workflow_runs (id, project_id, workflow_id, workflow_name, inputs, snapshot, started_by)
-SELECT $1, p.id, w.id, w.name, $2::jsonb, $3::jsonb, $4
+INSERT INTO workflow_runs (id, project_id, workflow_id, workflow_name, inputs, snapshot, started_by, permission_mode)
+SELECT $1, p.id, w.id, w.name, $2::jsonb, $3::jsonb, $4, $5::text
 FROM workflows w JOIN projects p ON p.organization_id = w.organization_id
-WHERE w.id = $5 AND p.id = $6
-RETURNING id, project_id, workflow_id, workflow_name, status, inputs, snapshot, error, started_by, cancelled_by, created_at, updated_at, finished_at, parent_run_id, parent_step_execution_id, root_run_id, depth, item_index, output, item
+WHERE w.id = $6 AND p.id = $7
+RETURNING id, project_id, workflow_id, workflow_name, status, inputs, snapshot, error, started_by, cancelled_by, created_at, updated_at, finished_at, parent_run_id, parent_step_execution_id, root_run_id, depth, item_index, output, item, permission_mode
 `
 
 type InsertWorkflowRunParams struct {
-	ID         pgtype.UUID
-	Inputs     []byte
-	Snapshot   []byte
-	StartedBy  string
-	WorkflowID pgtype.UUID
-	ProjectID  pgtype.UUID
+	ID             pgtype.UUID
+	Inputs         []byte
+	Snapshot       []byte
+	StartedBy      string
+	PermissionMode pgtype.Text
+	WorkflowID     pgtype.UUID
+	ProjectID      pgtype.UUID
 }
 
 // Stores a pending run. No rows: the project and the workflow are not of one
 // organization (the guard is repeated here so a handler bug cannot cross it).
+// permission_mode is the mode the starter chose (IMM-3235), NULL for inherit.
 func (q *Queries) InsertWorkflowRun(ctx context.Context, arg InsertWorkflowRunParams) (WorkflowRun, error) {
 	row := q.db.QueryRow(ctx, insertWorkflowRun,
 		arg.ID,
 		arg.Inputs,
 		arg.Snapshot,
 		arg.StartedBy,
+		arg.PermissionMode,
 		arg.WorkflowID,
 		arg.ProjectID,
 	)
@@ -366,6 +371,7 @@ func (q *Queries) InsertWorkflowRun(ctx context.Context, arg InsertWorkflowRunPa
 		&i.ItemIndex,
 		&i.Output,
 		&i.Item,
+		&i.PermissionMode,
 	)
 	return i, err
 }
@@ -567,7 +573,7 @@ func (q *Queries) ListWorkflowRunSteps(ctx context.Context, arg ListWorkflowRunS
 const listWorkflowRuns = `-- name: ListWorkflowRuns :many
 SELECT r.id, r.project_id, r.workflow_id, r.workflow_name, r.status, r.inputs, r.error, r.started_by,
     r.cancelled_by, r.created_at, r.updated_at, r.finished_at,
-    r.parent_run_id, r.parent_step_execution_id, r.root_run_id, r.depth, r.item_index,
+    r.parent_run_id, r.parent_step_execution_id, r.root_run_id, r.depth, r.item_index, r.permission_mode,
     (SELECT count(*) FROM workflow_run_steps g WHERE g.status = 'waiting' AND g.run_id IN (SELECT w.id FROM workflow_runs w WHERE w.id = r.id OR w.root_run_id = r.id))::int AS waiting_gates
 FROM workflow_runs r
 WHERE r.project_id = $1
@@ -608,6 +614,7 @@ type ListWorkflowRunsRow struct {
 	RootRunID             pgtype.UUID
 	Depth                 int32
 	ItemIndex             pgtype.Int4
+	PermissionMode        pgtype.Text
 	WaitingGates          int32
 }
 
@@ -651,6 +658,7 @@ func (q *Queries) ListWorkflowRuns(ctx context.Context, arg ListWorkflowRunsPara
 			&i.RootRunID,
 			&i.Depth,
 			&i.ItemIndex,
+			&i.PermissionMode,
 			&i.WaitingGates,
 		); err != nil {
 			return nil, err

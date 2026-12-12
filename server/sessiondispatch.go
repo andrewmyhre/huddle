@@ -1251,7 +1251,7 @@ func (a *SessionAPI) dispatchChild(ctx context.Context, parent *sessionRun, req 
 		auditID, aerr := newUUID()
 		if aerr == nil {
 			_, aerr = a.q.SetSessionPermissionMode(ctx, sqlc.SetSessionPermissionModeParams{
-				SessionID: row.ID, Mode: mode, SetBy: "dispatch", AuditID: auditID, ProjectID: row.ProjectID,
+				SessionID: row.ID, Mode: mode, SetBy: "dispatch", Actor: "dispatch", AuditID: auditID, ProjectID: row.ProjectID,
 				Subject: "conversation " + uuidString(row.ID), // stored audit subject text: kept as written
 			})
 		}

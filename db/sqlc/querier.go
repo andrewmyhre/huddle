@@ -782,7 +782,8 @@ type Querier interface {
 	// No row also when the tree already has max_children child runs (the tree cap).
 	// workflow_id is the callee when it still exists, else null: a callee deleted
 	// after the run started still runs from the snapshot. item is the item a for-each
-	// body's child runs for (IMM-3220), null for a called workflow.
+	// body's child runs for (IMM-3220), null for a called workflow. permission_mode
+	// is the parent's (IMM-3235), so a whole run tree runs in the mode its top run chose.
 	InsertChildWorkflowRun(ctx context.Context, arg InsertChildWorkflowRunParams) (WorkflowRun, error)
 	InsertClaudeSubscription(ctx context.Context, arg InsertClaudeSubscriptionParams) (UserClaudeSubscription, error)
 	// toolbox is unused since IMM-3112 but written true, so a pod still on the
@@ -867,6 +868,7 @@ type Querier interface {
 	InsertWorkflow(ctx context.Context, arg InsertWorkflowParams) (Workflow, error)
 	// Stores a pending run. No rows: the project and the workflow are not of one
 	// organization (the guard is repeated here so a handler bug cannot cross it).
+	// permission_mode is the mode the starter chose (IMM-3235), NULL for inherit.
 	InsertWorkflowRun(ctx context.Context, arg InsertWorkflowRunParams) (WorkflowRun, error)
 	// Records the start of one execution. Idempotent per (run, seq): a repeat after
 	// a restart is no row (the caller reads the existing one). Only for an open run.
@@ -1870,6 +1872,8 @@ type Querier interface {
 	// same statement, so the two cannot part and the audit's from and to are
 	// the row this write replaced (the DO UPDATE reads the old row under its
 	// lock). subject is 'conversation <id>'; the statement appends the change.
+	// actor is the audit row's actor, usually set_by; a workflow step's mode is
+	// set by 'workflow run' with the run's starter as actor (IMM-3235).
 	// Returns the mode and the one it replaced, which are equal for a repeat.
 	SetSessionPermissionMode(ctx context.Context, arg SetSessionPermissionModeParams) (SetSessionPermissionModeRow, error)
 	// The pull request an agent reported for a session (IMM-2954), fenced like
